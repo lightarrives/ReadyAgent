@@ -263,8 +263,8 @@ void main() {
     expect(find.text('新建数字员工'), findsOneWidget);
     await tester.tap(find.text('联系商务'));
     await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('ReadyAgent 官方社群二维码'), findsOneWidget);
-    Navigator.of(tester.element(find.text('微信扫码加入 ReadyAgent 官方社群，咨询数字员工定制。'))).pop();
+    expect(find.bySemanticsLabel('商务联系微信二维码'), findsOneWidget);
+    Navigator.of(tester.element(find.text('微信扫码添加商务微信，咨询数字员工定制。'))).pop();
     await tester.pumpAndSettle();
     final cards = tester.widgetList<AgentCard>(find.byType(AgentCard));
     expect(cards.firstWhere((c) => c.agent.agentId == BuiltinEmployee.id).canEdit, isFalse);

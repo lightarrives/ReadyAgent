@@ -26,7 +26,7 @@ class CustomEmployeeCard extends StatelessWidget {
             children: [
               UiSheetHeader(
                 title: _action,
-                subtitle: '微信扫码加入 ReadyAgent 官方社群，咨询数字员工定制。',
+                subtitle: '微信扫码添加商务微信，咨询数字员工定制。',
                 onClose: () => Navigator.of(context).pop(),
               ),
               const SizedBox(height: 18),
@@ -34,11 +34,11 @@ class CustomEmployeeCard extends StatelessWidget {
                 color: Colors.white,
                 child: Padding(
                   padding: const EdgeInsets.all(8),
-                  child: Image.asset('assets/images/community_qr.png',
+                  child: Image.asset('assets/images/business_contact_qr.png',
                       package: ClientAssets.packageName,
                       width: 212,
                       height: 212,
-                      semanticLabel: 'ReadyAgent 官方社群二维码'),
+                      semanticLabel: '商务联系微信二维码'),
                 ),
               ),
             ],
