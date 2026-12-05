@@ -78,7 +78,8 @@ class EmployeeModelCatalog {
       // Claude Desktop has an independent configuration. Its service picker
       // applies there, while BYOK profiles are stored under the vendor's CLI target.
       var status = await session.configurationStatus(vendor.desktopTarget);
-      if (status.currentService == LocalCodingCurrentService.official &&
+      if ((status.currentService == LocalCodingCurrentService.official ||
+              status.currentService == LocalCodingCurrentService.external) &&
           !status.pathUnsafe &&
           !status.globalDrifted &&
           !status.policyConflict) {

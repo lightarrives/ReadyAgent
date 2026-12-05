@@ -306,8 +306,12 @@ void main() {
         service.pollResponse = _operation(kind: LocalCodingOperationKind.verify,
           state: verifyFails ? LocalCodingOperationState.failed : LocalCodingOperationState.succeeded,
           stage: 'l2', errorCode: verifyFails ? 'LCT-CODEX_DESKTOP-GATEWAY-UNREACHABLE' : '');
-        await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory);
+        final evidence = <String, bool>{};
+        await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory,
+            onEvidence: (id, done) => evidence[id] = done);
         await tester.pumpAndSettle();
+        expect(service.switchCalls, 0);
+        expect(factory.session.saveCalls, 0);
         await _chooseService(tester, vendor, 'BeeBridge');
         final selector = find.byKey(ValueKey('tool-service-${vendor.name}'));
         expect(find.descendant(of: selector, matching: find.text('切换中…')), findsOneWidget);
@@ -345,6 +349,7 @@ void main() {
           await tester.pumpAndSettle();
         }
         if (!fails && !verifyFails) {
+          expect(evidence['apply.${vendor.name}'], isTrue);
           expect(find.descendant(of: selector, matching: find.text('BeeBridge')), findsOneWidget);
           // Rebuild the page: the name comes from applied global state, not a local optimistic label.
           await tester.pumpWidget(const SizedBox.shrink());
@@ -1325,6 +1330,30 @@ void main() {
       });
     }
   }
+
+  testWidgets('Codex 安装修复只重装程序，即使服务商可用也不写配置', (tester) async {
+    const target = LocalCodingTarget.codexDesktop;
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      targetStates: const {target: LocalCodingToolUiState.repairable},
+      supportedMethods: const {'install.execute', 'operation.get', 'requirements.get'},
+    ));
+    service.startInstallResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.install, state: LocalCodingOperationState.running, stage: 'downloading');
+    service.pollResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.install, state: LocalCodingOperationState.succeeded, stage: 'detecting');
+    await _pumpPage(tester, service, engineProbe: (_) async => true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('修复安装'));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    await tester.pumpAndSettle();
+    expect(service.installedTargets, contains(target));
+    expect(service.installModes, contains(LocalCodingInstallMode.repair));
+    expect(service.switchedTargets, isEmpty);
+    expect(service.enableCalls, 0);
+  });
 
   for (final vendor in LocalCodingVendor.values) {
     testWidgets('${vendor.name}: 已有命令行时只装桌面端且不改模型配置', (tester) async {

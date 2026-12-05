@@ -1317,7 +1317,10 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       },
       onAllSucceeded: (vendor) => LocalCodingPageBanner(
         kind: LocalCodingPageBannerKind.repairComplete,
-        title: '已恢复 ${localCodingVendorName(vendor)} 官方配置',
+        title: targets.any((target) => state.value?.snapshot.configurations[target]?.currentService !=
+                LocalCodingCurrentService.official)
+            ? '已恢复 ${localCodingVendorName(vendor)} 原有配置'
+            : '已恢复 ${localCodingVendorName(vendor)} 官方配置',
         text: localCodingRelaunchHint,
       ),
       refreshOnSuccess: false,

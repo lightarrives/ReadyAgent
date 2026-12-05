@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 const taskEvidenceIds = [
   'install.codex',
   'install.claude',
-  'service.bee',
+  'service.configured',
   'apply.codex',
   'apply.claude',
   'open.codex',
@@ -22,7 +22,7 @@ class NewUserTasksState {
   final bool dismissed;
   bool get installed =>
       evidence['install.codex'] == true && evidence['install.claude'] == true;
-  bool get connected => evidence['service.bee'] == true;
+  bool get connected => evidence['service.configured'] == true;
   bool get applied =>
       connected &&
       installed &&
@@ -49,7 +49,8 @@ class NewUserTasksNotifier extends AsyncNotifier<NewUserTasksState> {
   @override
   Future<NewUserTasksState> build() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getStringList(newUserTasksStorageKey) ?? [];
+    final saved = (prefs.getStringList(newUserTasksStorageKey) ?? []).toSet();
+    if (saved.remove('service.bee')) saved.add('service.configured');
     final progress = NewUserTasksState(
         evidence: {
           for (final id in taskEvidenceIds)

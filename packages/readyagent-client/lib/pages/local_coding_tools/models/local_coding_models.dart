@@ -514,6 +514,7 @@ class LocalCodingConfigurationStatus {
 enum LocalCodingCurrentService {
   official('official'),
   readyagent('readyagent'),
+  external('external'),
   unknown('unknown');
 
   const LocalCodingCurrentService(this.value);

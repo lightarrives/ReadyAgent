@@ -391,7 +391,7 @@ class _RowView {
   bool get repairHostOnly =>
       target == LocalCodingTarget.claudeDesktop &&
       state == _RowState.componentMissing &&
-      config.currentService == LocalCodingCurrentService.official &&
+      !config.switchedToReadyAgent &&
       !config.pathUnsafe;
 
   /// 卡级「恢复官方配置」可作用的形态:配置仍指向ReadyAgent的,需要处理的也算
@@ -663,9 +663,8 @@ class _ToolCardHeader extends ConsumerWidget {
       }
     }
     if (enabled && value != null) {
-      final beeSelected = enabledProviders.any((p) =>
-          p.catalogId == 'beebridge' && value == 'provider:${p.id}');
-      TaskGuideScope.report(context, 'apply.${vendor.name}', guideApplied && beeSelected);
+      TaskGuideScope.report(context, 'apply.${vendor.name}',
+          guideApplied && value.startsWith('provider:'));
     }
     final brand = Row(children: [
       _BrandTile(brand: meta, size: 60, markSize: 34),
@@ -912,7 +911,8 @@ class _CardFacts {
       return const _Fact('无法判断', _DotColor.muted);
     }
     if (installedRows.any(
-        (r) => r.config.currentService == LocalCodingCurrentService.unknown)) {
+        (r) => r.config.currentService == LocalCodingCurrentService.unknown ||
+               r.config.currentService == LocalCodingCurrentService.external)) {
       return const _Fact('自定义配置', _DotColor.muted);
     }
     return const _Fact('官方服务', _DotColor.success);
@@ -1447,6 +1447,15 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             key: null,
           );
         }
+        if (_attentionIsDamage && !_attentionRows.first.config.switchedToReadyAgent) {
+          return (
+            label: '修复安装',
+            icon: CupertinoIcons.wrench_fill,
+            onPressed: !_checkingInstall && snapshot.canInstall ? _installMissing : null,
+            key: null,
+          );
+        }
+        if (!_attentionRows.any((r) => r.config.switchedToReadyAgent)) return recheck;
         return (
           label: '修复配置',
           icon: CupertinoIcons.wrench_fill,
@@ -1702,7 +1711,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final ok = await showUiConfirmDialog(
       context,
       title: '恢复官方配置',
-      description: '将按切换时的备份恢复 $names 原有配置，之后使用官方服务。ReadyAgent 不再自动更新版本，已安装的版本保留。',
+      description: '将按切换时的备份恢复 $names 原有配置。如果切换前已使用其他服务商，也会恢复该配置。ReadyAgent 不再自动更新版本，已安装的版本保留。',
       confirmLabel: '恢复',
     );
     if (!ok || !context.mounted) return;
@@ -1741,7 +1750,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   Future<void> _repairAll(BuildContext context) async {
     final notifier = ref.read(localCodingToolsProvider.notifier);
     final rows = _attentionRows
-        .where((r) => r.relayFailure == null && !r.config.pathUnsafe)
+        .where((r) => r.config.switchedToReadyAgent && r.relayFailure == null && !r.config.pathUnsafe)
         .toList();
     if (rows.isEmpty) return;
     if (rows.any((r) => r.proxyRepairSuggested)) {
@@ -2119,7 +2128,7 @@ class _ConnectConfirmDialog extends StatelessWidget {
               const _NumberedStep(
                 index: 1,
                 icon: CupertinoIcons.archivebox,
-                label: '备份原有官方配置',
+                label: '备份原有配置',
                 connector: true,
               ),
               const _NumberedStep(
@@ -2420,7 +2429,7 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
         break;
       case LocalCodingBatchKind.restore:
         title = '正在恢复 $name 官方配置';
-        subtitle = '按切换时的备份恢复原有配置，完成后使用官方服务';
+        subtitle = '按切换前的备份恢复原有配置';
         footer = '恢复通常在几秒内完成';
         cancelLabel = '取消';
         break;

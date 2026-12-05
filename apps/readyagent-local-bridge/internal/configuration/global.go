@@ -58,6 +58,7 @@ const (
 	ServiceOfficial = "official"
 	ServiceReadyAgent   = "readyagent"
 	ServiceUnknown  = "unknown"
+	ServiceExternal = "external"
 
 	CodexGlobalProviderID = "readyagent_ai_managed"
 
@@ -507,16 +508,23 @@ func (m *Manager) detectService(targetID string, content []byte) (string, error)
 		if strings.HasSuffix(helper, " credential get --target claude_cli") && m.isReadyAgentGateway(targetID, baseURL) {
 			return ServiceReadyAgent, nil
 		}
+		if helper != "" || (baseURL != "" && strings.TrimRight(baseURL, "/") != "https://api.anthropic.com") {
+			return ServiceExternal, nil
+		}
 		return ServiceOfficial, nil
 	case familyCodex:
 		top, _ := splitCodexTopLevel(string(content))
 		for _, line := range top {
 			if codexTopLevelProvider.MatchString(line) {
-				value := strings.TrimSpace(strings.SplitN(line, "=", 2)[1])
-				if unquoted, err := strconv.Unquote(value); err == nil && unquoted == CodexGlobalProviderID {
+				value, _, _ := strings.Cut(strings.SplitN(line, "=", 2)[1], "#")
+				switch strings.TrimSpace(value) {
+				case `"` + CodexGlobalProviderID + `"`, "'" + CodexGlobalProviderID + "'":
 					return ServiceReadyAgent, nil
+				case `"openai"`, "'openai'":
+					return ServiceOfficial, nil
+				default:
+					return ServiceExternal, nil
 				}
-				return ServiceOfficial, nil
 			}
 		}
 		return ServiceOfficial, nil

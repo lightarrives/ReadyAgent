@@ -111,7 +111,7 @@ func TestGlobalSwitchRewritesClaudeSettingsAndRestoresExactly(t *testing.T) {
 	mustWriteFile(t, settingsPath, []byte(original), 0o600)
 
 	before, err := f.manager.Status(context.Background(), TargetClaudeCLI)
-	if err != nil || before.CurrentService != ServiceOfficial || before.GlobalSwitched {
+	if err != nil || before.CurrentService != ServiceExternal || before.GlobalSwitched {
 		t.Fatalf("Status() before switch = %+v, %v", before, err)
 	}
 
@@ -154,7 +154,7 @@ func TestGlobalSwitchRewritesClaudeSettingsAndRestoresExactly(t *testing.T) {
 	}
 
 	restored := f.restore(t, TargetClaudeCLI)
-	if restored.CurrentService != ServiceOfficial || restored.GlobalSwitched {
+	if restored.CurrentService != ServiceExternal || restored.GlobalSwitched {
 		t.Fatalf("Status() after restore = %+v", restored)
 	}
 	if got := string(mustReadFile(t, settingsPath)); got != original {
@@ -671,7 +671,7 @@ func TestGlobalClaudeReswitchAfterHandEditKeepsFirstBackupForRestore(t *testing.
 	edited, _ := json.MarshalIndent(written, "", "  ")
 	mustWriteFile(t, settingsPath, edited, 0o600)
 	status, err := f.manager.Status(context.Background(), TargetClaudeCLI)
-	if err != nil || status.CurrentService != ServiceOfficial {
+	if err != nil || status.CurrentService != ServiceExternal {
 		t.Fatalf("Status() after deleting the helper = %+v, %v", status, err)
 	}
 
@@ -696,7 +696,7 @@ func TestGlobalClaudeLeftoversWithoutRecordAreStrippedOnSwitch(t *testing.T) {
 	settingsPath := filepath.Join(f.claudeDir, "settings.json")
 	mustWriteFile(t, settingsPath, []byte(leftover), 0o600)
 	status, err := f.manager.Status(context.Background(), TargetClaudeCLI)
-	if err != nil || status.CurrentService != ServiceOfficial || status.GlobalSwitched {
+	if err != nil || status.CurrentService != ServiceExternal || status.GlobalSwitched {
 		t.Fatalf("Status() with leftovers = %+v, %v", status, err)
 	}
 	f.switchTo(t, TargetClaudeCLI)
@@ -717,5 +717,28 @@ func TestGlobalClaudeLeftoversWithoutRecordAreStrippedOnSwitch(t *testing.T) {
 	}
 	if _, has := restored["apiKeyHelper"]; has {
 		t.Fatalf("helper survived restore: %v", restored)
+	}
+}
+
+func TestCodexServiceDetectionPreservesFirstLaunchConfiguration(t *testing.T) {
+	for _, tc := range []struct{ config, service string }{
+		{"", ServiceOfficial},
+		{"model_provider = 'openai' # publisher default", ServiceOfficial},
+		{"model_provider = \"my_relay\"", ServiceExternal},
+	} {
+		f := newGlobalFixture(t)
+		if tc.config != "" {
+			mustWriteFile(t, f.codexPath, []byte(tc.config), 0600)
+		}
+		for _, target := range []string{TargetCodexCLI, TargetCodexDesktop} {
+			status, err := f.manager.Status(context.Background(), target)
+			if err != nil || status.CurrentService != tc.service || status.GlobalSwitched {
+				t.Fatalf("%s: status=%+v err=%v", target, status, err)
+			}
+		}
+		data, err := os.ReadFile(f.codexPath)
+		if tc.config == "" && !errors.Is(err, os.ErrNotExist) || string(data) != tc.config {
+			t.Fatal("inspection changed the user's configuration")
+		}
 	}
 }

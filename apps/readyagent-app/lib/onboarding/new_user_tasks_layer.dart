@@ -82,20 +82,27 @@ class _NewUserTasksLayerState extends ConsumerState<NewUserTasksLayer> {
     final revision = ++_providerRevision;
     final store = ref.read(modelServiceStoreProvider);
     var configured = false;
-    try {
-      for (final provider
-          in providers.where((p) => p.catalogId == 'beebridge' && p.enabled)) {
-        if (provider.models.any((m) => m.enabled) &&
-            provider.baseUrl.isNotEmpty &&
-            (await store.getApiKey(provider.id))?.trim().isNotEmpty == true) {
-          configured = true;
-        }
+    var unreadable = false;
+    for (final provider in providers) {
+      if (!provider.enabled || !provider.keyVerified ||
+          provider.baseUrl.trim().isEmpty || !provider.models.any((m) => m.enabled)) {
+        continue;
       }
-      if (!mounted || _replaying || revision != _providerRevision) return;
-      await ref
-          .read(newUserTasksProvider.notifier)
-          .record('service.bee', configured);
-    } catch (_) {/* Unknown is not a successful configuration. */}
+      try {
+        final key = await store.getApiKey(provider.id);
+        if (key != null && key.trim().isNotEmpty) {
+          configured = true;
+          break;
+        }
+      } catch (_) {
+        unreadable = true;
+      }
+    }
+    if (!mounted || _replaying || revision != _providerRevision ||
+        (!configured && unreadable)) {
+      return;
+    }
+    await ref.read(newUserTasksProvider.notifier).record('service.configured', configured);
   }
 
   void _record(String id, bool complete) {
@@ -479,11 +486,11 @@ class _NewUserTasksLayerState extends ConsumerState<NewUserTasksLayer> {
           textStyle: const WidgetStatePropertyAll(
               TextStyle(fontSize: 13, fontWeight: FontWeight.w500)));
 
-  static const _titles = ['安装开发工具', '连接模型服务', '应用到开发工具', '打开桌面端'];
+  static const _titles = ['安装开发工具', '配置模型服务', '应用到开发工具', '打开桌面端'];
   static const _descriptions = [
     '安装 Codex、Claude 桌面端',
-    '使用蜂桥账号登录，或配置 API Key',
-    '将 Codex 或 Claude 任意一个切换为蜂桥',
+    '启用一个模型服务，可登录蜂桥或填写服务商的 API Key',
+    '为 Codex 或 Claude 选择已配置的服务商',
     '打开已切换配置的 Codex 或 Claude 桌面端'
   ];
 
@@ -697,18 +704,18 @@ class _NewUserTasksLayerState extends ConsumerState<NewUserTasksLayer> {
         ? _titles[step]
         : menu
             ? (step == 1
-                ? '连接模型服务'
+                ? '配置模型服务'
                 : step == 0
                     ? '安装开发工具'
                     : step == 3 ? '打开桌面端' : '应用模型服务')
             : step == 0
                 ? '检查桌面端安装状态'
                 : step == 1
-                    ? (_manual ? '配置 API Key' : '使用蜂桥账号登录')
-                    : step == 3 ? '打开桌面端' : '选择蜂桥模型服务';
+                    ? (_manual ? '配置 API Key' : '配置模型服务')
+                    : step == 3 ? '打开桌面端' : '选择模型服务';
     final body = _replaying ? const [
       '在这里安装、检测和打开 Codex 或 Claude。已安装的工具无需重复安装。',
-      '在模型服务中配置蜂桥：使用账号授权登录，或填写请求地址和 API Key，并启用可用模型。',
+      '引导默认打开蜂桥账号授权。也可以退出引导，填写其他服务商的 API Key 并启用模型。',
       '从模型服务下拉菜单选择蜂桥或其他已开启的服务，系统会自动应用并验证配置。任选一个工具配置即可。',
       '切换成功后，点击对应工具的「打开桌面端」。若应用已运行，请退出后重新打开以使用新配置。',
     ][step] : complete
@@ -720,10 +727,10 @@ class _NewUserTasksLayerState extends ConsumerState<NewUserTasksLayer> {
                 : step == 1
                     ? _manual
                         ? '填写请求地址和 API Key，并添加可用模型。'
-                        : '点击登录按钮，前往蜂桥完成授权。也可以使用 API Key 配置。'
+                        : '点击登录按钮完成蜂桥授权。也可以退出引导，配置 deepseek 等其他模型服务，同样能完成这一步。'
                     : step == 3
                         ? '点击高亮的「打开桌面端」，打开已配置的工具。若应用已运行，请退出后重新打开以使用新配置。'
-                        : '为 Codex 或 Claude 选择蜂桥，切换成功后继续打开对应桌面端。';
+                        : '安装后默认使用官方账号。需要第三方服务时，在下拉菜单选中已配置的服务商，再打开桌面端。';
     return Material(
         color: Colors.transparent,
         child: Padding(

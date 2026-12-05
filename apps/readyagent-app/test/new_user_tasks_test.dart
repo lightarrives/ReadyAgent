@@ -22,13 +22,25 @@ class EmptyStore extends ModelServiceStore {
   Future<List<AiProviderConfig>> loadProviders() async => [];
 }
 
+class DeepSeekStore extends EmptyStore {
+  bool configured = false;
+  @override
+  Future<List<AiProviderConfig>> loadProviders() async => !configured ? [] : const [
+    AiProviderConfig(id: 'deepseek', name: '深度求索', catalogId: 'deepseek',
+      baseUrl: 'https://api.deepseek.com', enabled: true, keyVerified: true,
+      models: [AiModelConfig(id: 'chat', modelId: 'deepseek-chat', displayName: 'Chat')]),
+  ];
+  @override
+  Future<String?> getApiKey(String providerId) async => 'fixture-key';
+}
+
 class ConnectedStore extends EmptyStore {
   ConnectedStore({this.key = 'fixture-key'});
   final String? key;
   @override
   Future<List<AiProviderConfig>> loadProviders() async => const [
     AiProviderConfig(id: 'bee', name: 'BeeBridge', catalogId: 'beebridge',
-      baseUrl: 'https://api.beeaicloud.com/v1', enabled: true,
+      baseUrl: 'https://api.beeaicloud.com/v1', enabled: true, keyVerified: true,
       authorizedAccountId: 'account', authorizedKeyId: 12,
       models: [AiModelConfig(id: 'model', modelId: 'model', displayName: 'Model')]),
   ];
@@ -43,7 +55,7 @@ void main() {
   test('completion requires installs and either real application result', () {
     const evidence = {
       'install.codex': true,
-      'service.bee': true,
+      'service.configured': true,
       'apply.codex': true
     };
     const progress = NewUserTasksState(evidence: evidence);
@@ -61,7 +73,7 @@ void main() {
       final evidence = <String, bool>{
         'install.codex': true,
         'install.claude': true,
-        'service.bee': true,
+        'service.configured': true,
         'apply.$vendor': true,
       };
       final progress = NewUserTasksState(evidence: evidence);
@@ -71,7 +83,7 @@ void main() {
       expect(progress.copyWith(evidence: {...evidence, 'open.$vendor': true}).completed, 4);
       expect(
           progress
-              .copyWith(evidence: {...evidence, 'service.bee': false}).applied,
+              .copyWith(evidence: {...evidence, 'service.configured': false}).applied,
           isFalse);
       expect(
           progress.copyWith(
@@ -225,6 +237,27 @@ void main() {
     return (container: container, router: router);
   }
 
+  testWidgets('配置深度求索也能完成模型服务任务，无需蜂桥授权或切换本地工具', (tester) async {
+    final store = DeepSeekStore();
+    final setup = await mount(tester, firstLaunch: true, store: store);
+    final tasks = setup.container.read(newUserTasksProvider.notifier);
+    await tasks.record('install.codex', true);
+    await tasks.record('install.claude', true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('使用蜂桥账号登录'), findsOneWidget);
+    await tester.tap(find.text('退出引导'));
+    await tester.pumpAndSettle();
+    expect(setup.container.read(newUserTasksProvider).value!.connected, isFalse);
+    store.configured = true;
+    setup.container.invalidate(modelProvidersProvider);
+    await tester.pumpAndSettle();
+    final progress = setup.container.read(newUserTasksProvider).value!;
+    expect(progress.connected, isTrue);
+    expect(progress.applied, isFalse);
+  });
+
   for (final hasLocalKey in [true, false]) {
     testWidgets('蜂桥模型与新手任务按本地凭证显示状态（有密钥：$hasLocalKey）', (tester) async {
       final store = ConnectedStore(key: hasLocalKey ? 'fixture-key' : null);
@@ -233,7 +266,7 @@ void main() {
             ? const SizedBox()
             : ProviderDetailPanel.existing(providerId: 'bee', onMaterialized: (_) {}),
       ));
-      expect(setup.container.read(newUserTasksProvider).value!.evidence['service.bee'] == true, hasLocalKey);
+      expect(setup.container.read(newUserTasksProvider).value!.evidence['service.configured'] == true, hasLocalKey);
       expect(find.text(hasLocalKey ? '管理蜂桥连接' : '重新连接蜂桥'), findsOneWidget);
       if (hasLocalKey) {
         await tester.tap(find.byTooltip('显示密钥'));
@@ -446,7 +479,7 @@ void main() {
         (tester) async {
       String? selected;
       final setup = await mount(tester, onSelect: (value) => selected = value);
-      for (final id in ['install.codex', 'install.claude', 'service.bee']) {
+      for (final id in ['install.codex', 'install.claude', 'service.configured']) {
         await setup.container
             .read(newUserTasksProvider.notifier)
             .record(id, true);
@@ -459,7 +492,7 @@ void main() {
           .tap(find.text('${vendor == 'codex' ? 'Codex' : 'Claude'} 官方账号'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('选择蜂桥模型服务'), findsOneWidget);
+      expect(find.text('选择模型服务'), findsOneWidget);
       expect(find.text('蜂桥 BeeBridge'), findsOneWidget);
       expect(find.text('新手任务'), findsNothing);
       // Real menu barrier still closes on an outside click.
@@ -473,7 +506,7 @@ void main() {
       await tester.tap(find.text('蜂桥 BeeBridge'));
       await tester.pumpAndSettle();
       expect(selected, 'bee');
-      expect(find.text('选择蜂桥模型服务'), findsNothing);
+      expect(find.text('选择模型服务'), findsNothing);
       expect(setup.container.read(newUserTasksProvider).value!.completed, 2);
       // Selecting a provider alone is insufficient; only the verified apply signal counts.
       await setup.container
