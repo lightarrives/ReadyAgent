@@ -30,7 +30,8 @@ export async function sync(bucket, asset, get = fetch) {
     const current = await previous.json();
     const order = compareVersion(version, current.version);
     if (order < 0 || (order === 0 && current.assetId > assetId)) return "older release skipped";
-    if (order === 0 && current.sha256 === sha256 && current.assetId === assetId) return "already synced";
+    if (order === 0 && current.sha256 === sha256 && current.assetId === assetId &&
+        matches(await bucket.head(current.path), size, sha256)) return "already synced";
   }
 
   const filename = `ReadyAgent_${version}_${suffixes.get(target)}`;

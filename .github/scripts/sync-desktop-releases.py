@@ -47,6 +47,7 @@ def main():
     for asset in select_installers(releases()):
         req = Request(SYNC, data=json.dumps(asset).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["RELEASE_SYNC_TOKEN"],
+            "User-Agent": "ReadyAgent-Release-Sync/1.0 (+https://github.com/lightarrives/ReadyAgent)",
         })
         for attempt in range(3):
             try:
