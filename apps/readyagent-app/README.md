@@ -227,6 +227,8 @@ node scripts/community_update_feed.mjs .\ReadyAgent_1.0.6_windows_x64.exe C:\sig
 
 脚本在安装包旁生成 `appcast-macos-arm64.xml`、`appcast-macos-x64.xml` 或 `appcast-windows-x64.xml`。在 `lightarrives/ReadyAgent` 的同一个版本标签（如 `v1.0.6`）下，先上传安装包，再上传对应清单，并在对外发布时将该 Release 设为 Latest。各架构可以分批上传，对应清单就绪后该架构的用户才会看到新版。修改安装包后要重新生成清单。
 
+官网安装包由 [Sync desktop installers to R2](https://github.com/lightarrives/ReadyAgent/actions/workflows/sync-desktop-releases.yml) 自动同步。发布正式 Release 后，流程按版本号分别选择 Mac Apple Silicon、Mac Intel 和 Windows x64 最新的安装包，核对 GitHub 的 SHA-256 并检查公开下载地址后才更新该架构的官网链接。草稿和预发布版本会跳过。晚些时候补传的安装包由每半小时的补查接入，也可以在 Actions 中点 **Run workflow** 立即同步。
+
 ### EdDSA 签名密钥迁移（新 Mac 首次配置）
 
 社区版从 1.0.6 起使用钥匙串账户 `ReadyAgentCommunity` 的 Sparkle Ed25519 私钥。发布脚本自动选择该账户。更换打包机时，使用 Sparkle 自带工具安全迁移同一把私钥：

@@ -1,0 +1,30 @@
+name: Sync desktop installers to R2
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+  # Also reconcile assets attached after publication or releases created by GITHUB_TOKEN.
+  schedule:
+    - cron: "13,43 * * * *"
+
+permissions:
+  contents: read
+concurrency:
+  group: stable-desktop-installers
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'lightarrives/ReadyAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Mirror published installers and update platform links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SYNC_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+        run: python3 .github/scripts/sync-desktop-releases.py
