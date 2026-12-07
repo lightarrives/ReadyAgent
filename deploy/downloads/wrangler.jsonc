@@ -1,0 +1,9 @@
+{
+  "name": "readyagent-downloads",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "downloads.lightarrives.com", "custom_domain": true }],
+  "r2_buckets": [{ "binding": "INSTALLERS", "bucket_name": "readyagent-installers" }]
+}
