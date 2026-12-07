@@ -7,10 +7,9 @@ String? formatBeeBridgeBalance(Object? quota, Object? unit) {
   final dollars = quota / unit;
   if (!dollars.isFinite) return null;
   final absolute = dollars.abs();
-  final precision = absolute > 0 && absolute < 1 ? 4 : 2;
-  final amount = absolute.toStringAsFixed(precision);
-  if (absolute > 0 && double.parse(amount) == 0) {
-    return dollars < 0 ? '>-\$0.0001' : '<\$0.0001';
+  final amount = absolute.toStringAsFixed(2);
+  if (absolute > 0 && amount == '0.00') {
+    return dollars < 0 ? '>-\$0.01' : '<\$0.01';
   }
   return '${dollars < 0 ? '-' : ''}\$$amount';
 }

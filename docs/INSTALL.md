@@ -22,7 +22,7 @@ macOS 和 Windows 均使用 `services/community-runtime/package-lock.json` 打�
 
 桌面使用 Flutter、Xcode、CocoaPods 与原生 DingRTC SDK。DingRTC 二进制不随源码分发；进入 `apps/readyagent-app` 后先执行 `flutter pub get`，再执行 `./scripts/install_dingrtc_macos_sdk.sh`，脚本从阿里云官方地址下载 3.9.0 SDK 并执行 pod install，最后执行 `flutter build macos --debug` （无需 Bus 地址参数）。SDK 使用受阿里云原授权约束。跳过安装步骤会在 DingRtcBridge.swift 报找不到 DingRTC 模块。详细 SDK 说明位于 `apps/readyagent-app/macos/Frameworks/DingRTC/README.md`。
 
-Windows 安装器复用系统级 WebView2。缺少时由微软 Evergreen 引导程序联网安装，供内嵌授权页和文件预览使用。
+Windows 安装器复用系统级 WebView2。缺少时由微软 Evergreen 引导程序联网安装，供内嵌网页和文件预览使用。
 
 ### 首次使用技能组件
 

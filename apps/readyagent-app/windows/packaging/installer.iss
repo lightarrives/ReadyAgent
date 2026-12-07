@@ -108,6 +108,11 @@ Type: filesandordirs; Name: "{app}\local-agent\dsh-runtime"
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "\local-agent\dsh-runtime\*,\.local-agent-*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyWebView2Installer}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\readyagent-community"; ValueType: string; ValueData: "URL:ReadyAgent Community"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\readyagent-community"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKLM; Subkey: "Software\Classes\readyagent-community\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --return-from-beebridge"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon

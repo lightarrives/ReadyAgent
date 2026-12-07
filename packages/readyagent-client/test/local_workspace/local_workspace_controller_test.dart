@@ -65,10 +65,15 @@ void main() {
         factory: databaseFactoryFfi, path: inMemoryDatabasePath, skills: []);
     final checking = Completer<void>();
     final ready = Completer<void>();
-    final controller = LocalWorkspaceController(store, ensureTools: (_) {
-      checking.complete();
-      return ready.future;
-    });
+    var finishedTurns = 0;
+    final controller = LocalWorkspaceController(
+      store,
+      ensureTools: (_) {
+        checking.complete();
+        return ready.future;
+      },
+      onTurnFinished: () => finishedTurns++,
+    );
     await store.ensureBuiltinEmployee();
     await controller.refresh();
     final employee = controller.employees.single;
@@ -88,9 +93,11 @@ void main() {
     expect(rows.first['content'], '输入反馈测试');
     expect(rows.last['status'], 'pending');
     expect(await controller.send(employee, '重复点击'), isNull);
+    expect(finishedTurns, 0);
     ready.completeError(const LocalModelException('引擎检测失败'));
     final reply = await turn;
     expect(reply?['status'], 'failed');
+    expect(finishedTurns, 1);
     expect(reply?['content'], '引擎检测失败');
     expect(controller.busy(id), isFalse);
     await ModelServiceUsage.change('engine:codex', () async {});
@@ -170,7 +177,9 @@ void main() {
           {'id': 's', 'name': '总结', 'description': '总结', 'prompt': '绑定技能内容'},
         ]);
     final model = RecordingClient();
-    final controller = LocalWorkspaceController(store, modelClient: model);
+    var finishedTurns = 0;
+    final controller = LocalWorkspaceController(store,
+        modelClient: model, onTurnFinished: () => finishedTurns++);
     final employee = <String, Object?>{
       'id': 'e',
       'name': '助手',
@@ -264,9 +273,14 @@ void main() {
           await File('${dir.path}/input.txt').writeAsString('附件独立发送内容');
       final attachment = await LocalAttachmentService().read(source.path);
       var accepted = false;
+      final beforeFileTurn = finishedTurns;
       await controller.send(employee, '',
-          attachments: [attachment], onAccepted: () => accepted = true);
+          attachments: [attachment], onAccepted: () {
+        accepted = true;
+        expect(finishedTurns, beforeFileTurn);
+      });
       expect(accepted, isTrue);
+      expect(finishedTurns, beforeFileTurn + 1);
       expect(model.contextMessages!.last['content'], contains('附件独立发送内容'));
       final rows = await store.messages('e');
       final stored =
@@ -286,6 +300,7 @@ void main() {
               onAccepted: () => overflowAccepted = true),
           throwsA(isA<LocalModelException>()));
       expect(overflowAccepted, isFalse);
+      expect(finishedTurns, beforeFileTurn + 1);
       expect((await store.messages('e')).length, beforeOverflow);
       await controller.deleteEmployee('e');
       expect(await File(stored.path).exists(), isFalse);

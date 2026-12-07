@@ -1,12 +1,15 @@
+import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/model_service/providers/model_service_providers.dart';
 import 'package:readyagent_client/pages/model_service/providers/provider_balance_provider.dart';
+import 'package:readyagent_client/pages/model_service/services/provider_recharge.dart';
 import 'package:readyagent_client/pages/model_service/widgets/add_provider_dialog.dart'
     show ProviderIcon;
 import 'package:readyagent_ui/widgets/ui_sheet_header.dart';
+import 'package:readyagent_ui/widgets/ui_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 final _visibleBalances = Provider.autoDispose<List<AiProviderConfig>>((ref) {
@@ -139,6 +142,43 @@ class _BalanceRow extends ConsumerWidget {
   const _BalanceRow({required this.provider, this.compact = false});
   final bool compact;
   final AiProviderConfig provider;
+
+  Future<void> _openRecharge(
+      BuildContext context, WidgetRef ref, Uri? url) async {
+    if (url == null) {
+      final input = await showUiInputDialog(context,
+          title: '设置${provider.name}充值链接',
+          hintText: '粘贴该服务商的充值页面地址',
+          confirmLabel: '保存并打开',
+          validator: (value) => ProviderRecharge.webUrl(value) == null
+              ? '请输入有效的 HTTP 或 HTTPS 网址'
+              : null);
+      if (input == null || !context.mounted) return;
+      final current = ref
+          .read(modelProvidersProvider)
+          .value
+          ?.where((p) => p.id == provider.id && p.enabled)
+          .firstOrNull;
+      if (current == null || current.baseUrl != provider.baseUrl) return;
+      url = ProviderRecharge.webUrl(input);
+      if (url == null) return;
+      try {
+        await ref
+            .read(modelProvidersProvider.notifier)
+            .updateProvider(current.copyWith(rechargeUrl: url.toString()));
+      } catch (_) {
+        BotToast.showText(text: '充值链接未保存，请重试');
+        return;
+      }
+    }
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // The system browser can also report a launch failure via an exception.
+    }
+    BotToast.showText(text: '无法打开${provider.name}充值页面');
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
@@ -155,9 +195,11 @@ class _BalanceRow extends ConsumerWidget {
         provider.catalogId == 'beebridge' && provider.name == '蜂桥 BeeBridge'
             ? '蜂桥'
             : provider.name;
-    final characters = name.characters;
+    final catalogName = entry?.name ?? '';
     final displayName =
-        compact && characters.length > 4 ? '${characters.take(4)}…' : name;
+        compact && catalogName.isNotEmpty && name.startsWith('$catalogName ')
+            ? catalogName
+            : name;
     final site = Uri.tryParse(provider.website.isNotEmpty
         ? provider.website
         : (entry?.websiteUrl ?? entry?.docsUrl ?? ''));
@@ -175,79 +217,88 @@ class _BalanceRow extends ConsumerWidget {
     final updated = status?.updated;
     final time =
         updated == null ? '' : TimeOfDay.fromDateTime(updated).format(context);
-    final subtitle = reading == null || reading.kind == '账户余额'
-        ? ''
-        : status?.label == '暂未更新'
-            ? '上次 $time'
-            : reading.kind;
     final link = fallback && canOpen;
+    final recharge = ProviderRecharge.destination(provider, entry,
+        balanceKind: reading?.kind);
+    final canRecharge = status?.label != '本地服务' || recharge != null;
     final content = Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: OverflowBar(
-            alignment: MainAxisAlignment.spaceBetween,
-            overflowAlignment: OverflowBarAlignment.end,
-            spacing: 2,
-            overflowSpacing: 2,
-            children: [
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: ColoredBox(
-                    color: scheme.surface,
-                    child: Transform.scale(
-                      // Compensate for whitespace inside the original SVGs.
-                      // Wide wordmarks that already fill the tile stay at 1×.
-                      scale: switch (entry?.id) {
-                        'beebridge' => 0.83,
-                        'deepseek' ||
-                        'ovms' ||
-                        'fireworks' ||
-                        'silicon' ||
-                        'modelscope' =>
-                          1.25,
-                        'xirang' || 'qiniu' || 'nvidia' || 'aionly' => 1.15,
-                        _ => 1.0,
-                      },
-                      child: ProviderIcon(
-                          iconAssetPath: entry?.iconAssetPath,
-                          name: name,
-                          size: 24),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                    child: Text(displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 14,
-                            letterSpacing: 0,
-                            fontWeight: FontWeight.w400))),
-              ]),
-              Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(displayAmount,
-                        maxLines: 2,
-                        textAlign: TextAlign.end,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 14,
-                            letterSpacing: 0,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            fontWeight: FontWeight.w400,
-                            height: 1.15,
-                            color: link ? scheme.primary : scheme.onSurface)),
-                    if (subtitle.isNotEmpty)
-                      Text(subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 12, color: scheme.onSurfaceVariant)),
-                  ]),
-            ]));
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(5),
+          child: ColoredBox(
+            color: scheme.surface,
+            child: Transform.scale(
+              // Compensate for whitespace inside the original SVGs.
+              // Wide wordmarks that already fill the tile stay at 1×.
+              scale: switch (entry?.id) {
+                'beebridge' => 0.83,
+                'deepseek' ||
+                'ovms' ||
+                'fireworks' ||
+                'silicon' ||
+                'modelscope' =>
+                  1.25,
+                'xirang' || 'qiniu' || 'nvidia' || 'aionly' => 1.15,
+                _ => 1.0,
+              },
+              child: ProviderIcon(
+                  iconAssetPath: entry?.iconAssetPath,
+                  name: name,
+                  size: compact ? 18 : 22),
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  TextStyle(fontSize: compact ? 12.5 : 14, letterSpacing: 0)),
+        ),
+        const SizedBox(width: 3),
+        if (!compact && reading != null && reading.kind != '账户余额')
+          Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Text(reading.kind,
+                  style:
+                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant))),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: compact ? 70 : 130),
+          child: Text(displayAmount,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                  fontSize: compact ? 13 : 14,
+                  letterSpacing: 0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontWeight: FontWeight.w400,
+                  color: link ? scheme.primary : scheme.onSurface)),
+        ),
+        const SizedBox(width: 3),
+        Tooltip(
+          message: '为$name充值',
+          child: TextButton(
+            onPressed: canRecharge
+                ? () => _openRecharge(context, ref, recharge)
+                : null,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 26),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              foregroundColor: scheme.primary,
+              textStyle: TextStyle(
+                  fontSize: compact ? 13 : 14,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: 0),
+            ),
+            child: const Text('充值', maxLines: 1, softWrap: false),
+          ),
+        ),
+      ]),
+    );
     return Tooltip(
         message: [
           provider.name,

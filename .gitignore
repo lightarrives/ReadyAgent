@@ -20,3 +20,6 @@ node_modules/
 /.claude/launch.json
 .DS_Store
 flutter_*.log
+
+# Wrangler local account and deployment cache
+/.wrangler/cache/

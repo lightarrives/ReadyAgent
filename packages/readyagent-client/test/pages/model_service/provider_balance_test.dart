@@ -35,7 +35,13 @@ void main() {
     }));
     Future<BalanceReading> fetch() =>
         ProviderBalance.fetch(dio, config, uri, 'test-key', CancelToken());
-    expect(await fetch(), (amount: r'-$0.0148', kind: '账户余额'));
+    expect(await fetch(), (amount: r'-$0.01', kind: '账户余额'));
+    balance = -1;
+    expect(await fetch(), (amount: r'>-$0.01', kind: '账户余额'));
+    balance = 1;
+    expect(await fetch(), (amount: r'<$0.01', kind: '账户余额'));
+    balance = 8750;
+    expect(await fetch(), (amount: r'$0.02', kind: '账户余额'));
     unlimited = false;
     balance = 0;
     expect(await fetch(), (amount: r'$0.00', kind: '账户余额'));

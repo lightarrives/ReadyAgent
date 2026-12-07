@@ -11,6 +11,7 @@ class AiProviderConfig {
     this.baseUrl = '',
     this.remark = '',
     this.website = '',
+    this.rechargeUrl = '',
     this.authorizedAccountId = '',
     this.authorizedAccountName = '',
     this.authorizedKeyId,
@@ -29,6 +30,7 @@ class AiProviderConfig {
   final String baseUrl;
   final String remark;
   final String website;
+  final String rechargeUrl;
   /// Display metadata only; the inference credential stays in ModelServiceStore.
   final String authorizedAccountId;
   final String authorizedAccountName;
@@ -54,6 +56,7 @@ class AiProviderConfig {
     String? baseUrl,
     String? remark,
     String? website,
+    String? rechargeUrl,
     String? authorizedAccountId,
     String? authorizedAccountName,
     int? authorizedKeyId,
@@ -72,6 +75,7 @@ class AiProviderConfig {
       baseUrl: baseUrl ?? this.baseUrl,
       remark: remark ?? this.remark,
       website: website ?? this.website,
+      rechargeUrl: rechargeUrl ?? this.rechargeUrl,
       authorizedAccountId: authorizedAccountId ?? this.authorizedAccountId,
       authorizedAccountName: authorizedAccountName ?? this.authorizedAccountName,
       authorizedKeyId: authorizedAccountId == '' ? null : authorizedKeyId ?? this.authorizedKeyId,
@@ -93,6 +97,7 @@ class AiProviderConfig {
     'baseUrl': baseUrl,
     'remark': remark,
     'website': website,
+    if (rechargeUrl.isNotEmpty) 'rechargeUrl': rechargeUrl,
     if (authorizedAccountId.isNotEmpty) 'authorizedAccountId': authorizedAccountId,
     if (authorizedAccountName.isNotEmpty)
       'authorizedAccountName': authorizedAccountName,
@@ -127,6 +132,7 @@ class AiProviderConfig {
       baseUrl: baseUrl,
       remark: json['remark'] as String? ?? '',
       website: json['website'] as String? ?? '',
+      rechargeUrl: json['rechargeUrl'] as String? ?? '',
       authorizedAccountId: json['authorizedAccountId'] as String? ?? '',
       authorizedAccountName: json['authorizedAccountName'] as String? ?? '',
       authorizedKeyId: json['authorizedKeyId'] as int?,

@@ -1,8 +1,10 @@
 import Cocoa
 import FlutterMacOS
 import PDFKit
+import WebKit
 
 class MainFlutterWindow: NSWindow {
+  private weak var clickedWebView: WKWebView?
   private var documentChannel: FlutterMethodChannel?
   private var updateChannel: FlutterMethodChannel?
   private var localCodingProjectChannel: FlutterMethodChannel?
@@ -22,6 +24,17 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    // desktop_drop 0.5 adds its full-window file-drop target above Flutter's
+    // rendering view, intercepting clicks even over an embedded WKWebView.
+    // Keep it on the Flutter surface, below native platform views added later.
+    if let surface = flutterViewController.registrar(forPlugin: "DesktopDropPlugin").view,
+       let dropTarget = flutterViewController.view.subviews.first(where: {
+         NSStringFromClass(type(of: $0)) == "desktop_drop.DropTarget"
+       }) {
+      dropTarget.removeFromSuperview()
+      dropTarget.frame = surface.bounds
+      surface.addSubview(dropTarget, positioned: .below, relativeTo: nil)
+    }
     documentChannel = FlutterMethodChannel(name: "com.lightarrives.readyagent/local-documents", binaryMessenger: flutterViewController.engine.binaryMessenger)
     documentChannel?.setMethodCallHandler { call, result in
       guard call.method == "extractPdf" else { result(FlutterMethodNotImplemented); return }
@@ -192,6 +205,43 @@ class MainFlutterWindow: NSWindow {
   }
 
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .leftMouseDown || event.type == .leftMouseUp {
+      let root = contentView
+      let hit = root?.superview.flatMap {
+        root?.hitTest($0.convert(event.locationInWindow, from: nil))
+      }
+      let web = hit as? WKWebView
+      if event.type == .leftMouseDown {
+        clickedWebView = web
+        if let web, !isKeyWindow, !web.acceptsFirstMouse(for: event) {
+          // AppKit uses this click to activate the window. Focus only the
+          // clicked editor; replaying the click could submit the form.
+          let point = web.convert(event.locationInWindow, from: nil)
+          super.sendEvent(event)
+          if isKeyWindow && web.window === self {
+            makeFirstResponder(web)
+            let y = web.isFlipped ? point.y : web.bounds.height - point.y
+            web.callAsyncJavaScript("""
+              const field = document.elementFromPoint(x, y);
+              if (field instanceof HTMLTextAreaElement || field?.isContentEditable ||
+                  (field instanceof HTMLInputElement &&
+                   ['text', 'email', 'password', 'tel', 'url', 'search', 'number'].includes(field.type))) {
+                field.focus({preventScroll: true});
+              }
+              """, arguments: ["x": point.x / web.pageZoom, "y": y / web.pageZoom],
+              in: nil, in: .defaultClient, completionHandler: nil)
+          }
+          return
+        }
+      } else {
+        // Flutter can reclaim the responder between activation and mouse-up.
+        if let web, clickedWebView === web, isKeyWindow,
+           firstResponder !== web, (firstResponder as? NSView)?.isDescendant(of: web) != true {
+          makeFirstResponder(web)
+        }
+        clickedWebView = nil
+      }
+    }
     if event.type == .leftMouseUp, event.clickCount == 2 {
       let titleBarHeight: CGFloat = 40
       if event.locationInWindow.y >= self.frame.height - titleBarHeight {

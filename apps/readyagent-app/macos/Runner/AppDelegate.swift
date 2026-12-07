@@ -200,6 +200,19 @@ class AppDelegate: FlutterAppDelegate, SPUUpdaterDelegate {
     return true
   }
 
+  override func application(_ application: NSApplication, open urls: [URL]) {
+    let returnURL = "readyagent-community://beebridge/return"
+    if urls.contains(where: { $0.absoluteString == returnURL }) {
+      if let window = application.windows.first(where: { $0 is MainFlutterWindow }) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+      }
+      application.activate(ignoringOtherApps: true)
+    }
+    let remaining = urls.filter { $0.absoluteString != returnURL }
+    if !remaining.isEmpty { super.application(application, open: remaining) }
+  }
+
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
   }

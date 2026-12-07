@@ -1,4 +1,5 @@
 import '../services/model_service_usage.dart';
+import '../services/provider_recharge.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -65,6 +66,7 @@ class _RequestConfigDialog extends ConsumerStatefulWidget {
 class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
   late final TextEditingController _imageGenController;
   late final TextEditingController _imageEditController;
+  late final TextEditingController _rechargeController;
   late List<_HeaderRow> _headerRows;
   bool _saving = false;
 
@@ -76,6 +78,7 @@ class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
         TextEditingController(text: provider.imageGenerationBaseUrl);
     _imageEditController =
         TextEditingController(text: provider.imageEditBaseUrl);
+    _rechargeController = TextEditingController(text: provider.rechargeUrl);
     _headerRows = [
       for (final entry in provider.customHeaders.entries)
         _HeaderRow(key: entry.key, value: entry.value),
@@ -86,6 +89,7 @@ class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
   void dispose() {
     _imageGenController.dispose();
     _imageEditController.dispose();
+    _rechargeController.dispose();
     for (final row in _headerRows) {
       row.dispose();
     }
@@ -93,6 +97,11 @@ class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
   }
 
   Future<void> _save() async {
+    final rechargeUrl = _rechargeController.text.trim();
+    if (rechargeUrl.isNotEmpty && ProviderRecharge.webUrl(rechargeUrl) == null) {
+      BotToast.showText(text: '请输入有效的 HTTP 或 HTTPS 充值链接');
+      return;
+    }
     setState(() => _saving = true);
     final headers = <String, String>{
       for (final row in _headerRows)
@@ -111,6 +120,7 @@ class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
           current.copyWith(
             imageGenerationBaseUrl: _imageGenController.text.trim(),
             imageEditBaseUrl: _imageEditController.text.trim(),
+            rechargeUrl: rechargeUrl,
             customHeaders: headers,
           ),
         );
@@ -170,6 +180,12 @@ class _RequestConfigDialogState extends ConsumerState<_RequestConfigDialog> {
                     UiInputField(
                       controller: _imageEditController,
                       hintText: 'https://example.com',
+                    ),
+                    const SizedBox(height: 18),
+                    UiInputField(
+                      label: '充值页面链接',
+                      controller: _rechargeController,
+                      hintText: '留空使用服务商默认地址',
                     ),
                     const SizedBox(height: 18),
                     Text(

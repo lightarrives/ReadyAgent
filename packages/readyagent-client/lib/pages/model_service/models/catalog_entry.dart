@@ -12,6 +12,8 @@ class CatalogProviderEntry {
     this.iconAssetPath,
     this.docsUrl,
     this.websiteUrl,
+    this.rechargeUrl,
+    this.planUrl,
     this.anthropicBasePath,
   });
 
@@ -35,6 +37,8 @@ class CatalogProviderEntry {
 
   /// 厂商官网或开放平台，供用户申请 API 密钥。
   final String? websiteUrl;
+  final String? rechargeUrl;
+  final String? planUrl;
 
   factory CatalogProviderEntry.fromJson(Map<String, dynamic> json) {
     final icon = json['icon'] as String?;
@@ -47,6 +51,8 @@ class CatalogProviderEntry {
       iconAssetPath: icon == null ? null : 'assets/icons/providers/$icon.svg',
       docsUrl: json['docsUrl'] as String?,
       websiteUrl: json['websiteUrl'] as String?,
+      rechargeUrl: json['rechargeUrl'] as String?,
+      planUrl: json['planUrl'] as String?,
       anthropicBasePath: json['anthropicBasePath'] as String?,
     );
   }

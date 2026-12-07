@@ -99,6 +99,17 @@ class _HttpTransport implements BeeBridgeOAuthTransport {
       request.write(Uri(queryParameters: form).query);
     }
     final response = await request.close();
+    // The official initial grant returns the consent request as a redirect.
+    if (uri.origin == 'https://beeaicloud.com' &&
+        uri.path == '/oauth/authorize' &&
+        form == null &&
+        bearer == null &&
+        (response.statusCode == 302 || response.statusCode == 303)) {
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      if (location == null) throw const BeeBridgeOAuthFailure();
+      await response.drain<void>();
+      return {'authorization_url': uri.resolve(location).toString()};
+    }
     if (response.statusCode != 200 && response.statusCode != 201) {
       throw BeeBridgeOAuthFailure(status: response.statusCode);
     }
@@ -378,28 +389,37 @@ class _PkceAttempt implements BeeBridgeAuthorizationAttempt {
           .replaceAll('=', ''),
       'code_challenge_method': 'S256'
     };
-    if (upgrade == null) {
-      authorizationUri = config.issuer
-          .resolve('/oauth/authorize')
-          .replace(queryParameters: params);
-    } else {
-      final response = await transport.request(
-          config.issuer.resolve('/oauth/authorize/upgrade'),
-          bearer: upgrade!.pat,
-          form: params);
-      _ensureActive();
-      final uri = Uri.parse(_string(response, 'authorization_url', 4096));
-      if (!BeeBridgeOAuthConfig._https(uri) ||
-          uri.origin != config.issuerId ||
-          uri.path != '/oauth/consent' ||
-          uri.queryParametersAll.length != 1 ||
-          uri.queryParametersAll['request_id']?.length != 1 ||
-          !RegExp(r'^[A-Za-z0-9_-]{43}$')
-              .hasMatch(uri.queryParameters['request_id'] ?? '')) {
-        throw const BeeBridgeOAuthFailure();
-      }
-      authorizationUri = uri;
+    final authorize =
+        config.issuer.resolve('/oauth/authorize').replace(queryParameters: params);
+    final session = upgrade;
+    if (session == null && config.issuerId != 'https://beeaicloud.com') {
+      authorizationUri = authorize;
+      return;
     }
+
+    final response = session == null
+        ? await transport.request(authorize)
+        : await transport.request(config.issuer.resolve('/oauth/authorize/upgrade'),
+            bearer: session.pat, form: params);
+    _ensureActive();
+    final uri = Uri.parse(_string(response, 'authorization_url', 4096));
+    if (!BeeBridgeOAuthConfig._https(uri) ||
+        uri.origin != config.issuerId ||
+        uri.path != '/oauth/consent' ||
+        uri.queryParametersAll.length != 1 ||
+        uri.queryParametersAll['request_id']?.length != 1 ||
+        !RegExp(r'^[A-Za-z0-9_-]{43}$')
+            .hasMatch(uri.queryParameters['request_id'] ?? '')) {
+      throw const BeeBridgeOAuthFailure();
+    }
+    // BeeBridge's sign-in page saves return_to across login and registration.
+    authorizationUri = session == null
+        ? config.issuer.resolve('/a-login').replace(queryParameters: {
+            'lang': 'zh-CN',
+            'aff': 'I0jx',
+            'return_to': '/oauth/consent?${uri.query}',
+          })
+        : uri;
   }
 
   final BeeBridgeOAuthConfig config;
@@ -426,11 +446,12 @@ class _PkceAttempt implements BeeBridgeAuthorizationAttempt {
   @override
   Future<BeeBridgeSession> get result => _completion.future;
 
-  Future<void> _reply(HttpRequest request, int status, String message) async {
+  Future<void> _reply(HttpRequest request, int status, String message,
+      {bool returnPage = false}) async {
     try {
       request.response.statusCode = status;
       request.response.headers.contentType =
-          ContentType('text', 'plain', charset: 'utf-8');
+          ContentType('text', returnPage ? 'html' : 'plain', charset: 'utf-8');
       request.response.headers.set('Cache-Control', 'no-store');
       request.response.headers.set('Referrer-Policy', 'no-referrer');
       request.response.headers.set('X-Content-Type-Options', 'nosniff');
@@ -438,7 +459,26 @@ class _PkceAttempt implements BeeBridgeAuthorizationAttempt {
         'Content-Security-Policy',
         "default-src 'none'; frame-ancestors 'none'",
       );
-      request.response.write(message);
+      if (returnPage) {
+        request.response.headers.set('Content-Security-Policy',
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+        request.response.write('''<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蜂桥授权 · ReadyAgent</title>
+<style>
+:root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center }
+main { padding: 2rem; text-align: center }
+h1 { font-size: 1.5rem; margin: 0 }
+p { margin: .5rem 0 1.5rem }
+a { display: inline-block; background: #245bc7; color: white; padding: .6rem 1.3rem; border-radius: .6rem; text-decoration: none }
+</style>
+<main><h1>$message</h1><p>返回客户端查看连接状态。</p>
+<a href="readyagent-community://beebridge/return">返回 ReadyAgent</a></main></html>''');
+      } else {
+        request.response.write(message);
+      }
       await request.response.close();
     } catch (_) {
       /* A browser disconnect must not expose protocol errors. */
@@ -488,7 +528,8 @@ class _PkceAttempt implements BeeBridgeAuthorizationAttempt {
     await _reply(
       request,
       200,
-      '已收到蜂桥授权结果，可以关闭此页面并返回 ReadyAgent。',
+      errors == null ? '已收到蜂桥授权结果' : '本次蜂桥授权未完成',
+      returnPage: true,
     );
     unawaited(server.close(force: true));
     try {

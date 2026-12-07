@@ -7,13 +7,13 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:go_router/go_router.dart';
 import 'package:readyagent_client/routes/route_paths.dart';
 import 'add_provider_dialog.dart' show ProviderIcon;
 import 'package:readyagent_ui/widgets/ui_dialog_shell.dart';
 import 'package:readyagent_ui/widgets/ui_content_dialog.dart';
 import 'package:readyagent_ui/widgets/ui_select.dart';
-import 'beebridge_authorization_browser.dart';
 import '../services/beebridge_oauth.dart';
 import 'package:readyagent_ui/widgets/ui_field_style.dart';
 import 'package:readyagent_ui/widgets/ui_sheet_header.dart';
@@ -194,6 +194,9 @@ class _BeeBridgeAuthorizationDialogState
     extends State<BeeBridgeAuthorizationDialog> {
   _Stage _stage = _Stage.starting;
   BeeBridgeAuthorizationAttempt? _attempt;
+  bool _browserLaunchFailed = false;
+  bool _openingBrowser = false;
+
   int _revision = 0;
   bool get _preview => kDebugMode && widget.preview;
 
@@ -238,15 +241,37 @@ class _BeeBridgeAuthorizationDialogState
     }
     setState(() {
       _stage = _Stage.waiting;
+      _browserLaunchFailed = false;
+      _openingBrowser = false;
     });
+    unawaited(_openBrowser(attempt, revision));
     try {
       return await attempt.result.timeout(
         const Duration(minutes: 5),
         onTimeout: () => throw const BeeBridgeAuthorizationTimedOut(),
       );
     } finally {
+      if (identical(attempt, _attempt)) _attempt = null;
       attempt.cancel();
     }
+  }
+
+  Future<void> _openBrowser(
+      BeeBridgeAuthorizationAttempt attempt, int revision) async {
+    if (_openingBrowser) return;
+    setState(() => _openingBrowser = true);
+    bool opened;
+    try {
+      opened = await launchUrl(attempt.authorizationUri,
+          mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!_active(revision) || !identical(attempt, _attempt)) return;
+    setState(() {
+      _openingBrowser = false;
+      _browserLaunchFailed = !opened;
+    });
   }
 
   Future<void> _start(
@@ -279,10 +304,14 @@ class _BeeBridgeAuthorizationDialogState
       if (!_active(revision)) return;
       setState(() {
         _keys = keys;
-        _selected =
-            keys.any((key) => key.id == _currentKeyId) ? _currentKeyId : null;
+        _selected = widget.configuredAccountId.isEmpty
+            ? keys.firstOrNull?.id
+            : keys.where((key) => key.id == _currentKeyId).firstOrNull?.id;
         _stage = _Stage.selecting;
       });
+      if (widget.configuredAccountId.isEmpty && keys.length == 1) {
+        await _enableKey();
+      }
     } on BeeBridgeAuthorizationUnavailable {
       if (_active(revision)) setState(() => _stage = _Stage.unavailable);
     } catch (e) {
@@ -373,7 +402,7 @@ class _BeeBridgeAuthorizationDialogState
     }
     if (_keys.isEmpty) return '此账号没有可用的 Key。请在蜂桥创建或启用 Key 后刷新。';
     if (current == null) return '请选择要在 ReadyAgent 使用的 Key。';
-    return current == _selected ? '当前使用的 Key' : '保存后将使用所选 Key。';
+    return '';
   }
 
   Widget _buildKeyPicker(BuildContext context, String title, String hint) {
@@ -430,32 +459,38 @@ class _BeeBridgeAuthorizationDialogState
                           .where((s) => s.isNotEmpty)
                           .join(' · ')),
               ],
-              onChanged: (value) => setState(() => _selected = value),
+              onChanged: (value) {
+                if (value == null || value == _selected) return;
+                setState(() => _selected = value);
+                if (widget.configuredAccountId.isNotEmpty) {
+                  unawaited(_enableKey());
+                }
+              },
             ),
-            const SizedBox(height: 6),
-            Text(hint,
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
-            const SizedBox(height: 24),
-            Align(
-              alignment: Alignment.centerRight,
-              child: hasKeys
-                  ? FilledButton(
-                      onPressed: _selected == null || _selected == _currentKeyId
-                          ? null
-                          : _enableKey,
-                      style: FilledButton.styleFrom(
-                          backgroundColor: theme.primaryColor,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8))),
-                      child: Text(widget.configuredAccountId.isEmpty
-                          ? '使用所选 Key'
-                          : '保存更改'),
-                    )
-                  : OutlinedButton(
-                      onPressed: () => _start(),
-                      child: const Text('刷新 Key 列表')),
-            ),
+            if (hint.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(hint,
+                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
+            ],
+            if (!hasKeys || widget.configuredAccountId.isEmpty) ...[
+              const SizedBox(height: 24),
+              Align(
+                alignment: Alignment.centerRight,
+                child: hasKeys
+                    ? FilledButton(
+                        onPressed: _selected == null ? null : _enableKey,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: theme.primaryColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8))),
+                        child: const Text('使用所选 Key'),
+                      )
+                    : OutlinedButton(
+                        onPressed: () => _start(),
+                        child: const Text('刷新 Key 列表')),
+              ),
+            ],
           ],
         ),
       ),
@@ -471,6 +506,10 @@ class _BeeBridgeAuthorizationDialogState
               '返回 Key 列表',
               () => setState(() {
                     _failure = null;
+                    if (widget.configuredAccountId.isNotEmpty) {
+                      _selected = _keys.where((key) => key.id == _currentKeyId)
+                          .firstOrNull?.id;
+                    }
                     _stage = _Stage.selecting;
                   })
             )
@@ -504,22 +543,33 @@ class _BeeBridgeAuthorizationDialogState
     final attempt = _attempt;
     if (_stage == _Stage.waiting && !_preview && attempt != null) {
       return UiContentDialog(
-        size: UiDialogSize.wide,
-        maxHeight: 780,
+        size: UiDialogSize.compact,
         child: Padding(
-          padding: const EdgeInsets.all(20),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            UiSheetHeader(
-              title: '蜂桥账号授权',
-              subtitle: attempt.authorizationUri.origin,
-              onClose: _cancelConsent,
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-                child: BeeBridgeAuthorizationBrowser(
-                    key: ObjectKey(attempt), attempt: attempt)),
-          ]),
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              UiSheetHeader(
+                title: _browserLaunchFailed ? '未能打开默认浏览器' : '等待浏览器授权',
+                onClose: _cancelConsent,
+              ),
+              const SizedBox(height: 12),
+              Text(_browserLaunchFailed
+                  ? '请检查系统默认浏览器设置，然后重试。'
+                  : '请在浏览器中完成蜂桥登录或注册，再确认授权。如需更换已登录的账号，请在蜂桥授权页点击「切换账号」。'),
+              const SizedBox(height: 20),
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton(
+                  onPressed: _openingBrowser
+                      ? null
+                      : () => _openBrowser(attempt, _revision),
+                  child: const Text('重新打开浏览器'),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }

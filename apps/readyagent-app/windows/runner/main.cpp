@@ -7,6 +7,22 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  constexpr wchar_t kMainWindowMarker[] = L"ReadyAgent.Community.MainWindow";
+  auto command_line_arguments = GetCommandLineArguments();
+  if (command_line_arguments.size() == 1 &&
+      command_line_arguments.front() == "--return-from-beebridge") {
+    HWND window = nullptr;
+    while ((window = ::FindWindowExW(nullptr, window,
+                                    L"FLUTTER_RUNNER_WIN32_WINDOW", nullptr))) {
+      if (::GetPropW(window, kMainWindowMarker)) {
+        ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
+        ::SetForegroundWindow(window);
+        return EXIT_SUCCESS;
+      }
+    }
+    command_line_arguments.clear();
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -24,9 +40,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 #endif
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
-
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
@@ -35,6 +48,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"ReadyAgent", origin, size)) {
     return EXIT_FAILURE;
   }
+  ::SetPropW(window.GetHandle(), kMainWindowMarker, window.GetHandle());
   window.SetQuitOnClose(true);
 
   ::MSG msg;

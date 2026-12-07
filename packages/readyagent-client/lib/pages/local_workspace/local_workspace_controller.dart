@@ -14,6 +14,7 @@ import 'package:readyagent_core/chat/chat_models.dart';
 import 'package:readyagent_core/utils/error_utils.dart';
 import '../model_service/models/ai_endpoint_type.dart';
 import '../model_service/models/ai_provider_config.dart';
+import '../model_service/providers/provider_balance_provider.dart';
 import 'services/community_runtime.dart';
 import 'services/employee_cli.dart';
 
@@ -38,7 +39,11 @@ final localWorkspaceProvider = FutureProvider<LocalWorkspaceController>((
   final store = await LocalWorkspaceStore.open();
   await store.ensureBuiltinEmployee();
   if (!ref.mounted) throw StateError('本地工作区已关闭');
-  final controller = LocalWorkspaceController(store, ensureTools: ref.read(ensureEmployeeToolsProvider));
+  final controller = LocalWorkspaceController(
+    store,
+    ensureTools: ref.read(ensureEmployeeToolsProvider),
+    onTurnFinished: () => ref.invalidate(providerBalanceProvider),
+  );
   ref.onDispose(controller.dispose);
   await controller.refresh();
   // Listen without rebuilding the workspace/controller when configuration changes.
@@ -82,10 +87,15 @@ class LocalWorkspaceController extends ChangeNotifier {
           toolResult: item['result'] as String?,
         );
       }).toList();
-  LocalWorkspaceController(this.store, {LocalModelClient? modelClient, this.ensureTools})
-      : _client = modelClient ?? LocalModelClient(),
+  LocalWorkspaceController(
+    this.store, {
+    LocalModelClient? modelClient,
+    this.ensureTools,
+    this.onTurnFinished,
+  }) : _client = modelClient ?? LocalModelClient(),
         _runtime = modelClient == null ? CommunityRuntime() : null;
   final Future<void> Function(String)? ensureTools;
+  final VoidCallback? onTurnFinished;
   final LocalWorkspaceStore store;
   LocalTaskService? _tasks;
   CommunityApproval? taskApproval;
@@ -828,6 +838,7 @@ class LocalWorkspaceController extends ChangeNotifier {
           release();
         }
         if (executionToken == null) _execution.release(id, cancel);
+        if (replyId != null && !_disposed) onTurnFinished?.call();
       }
       await refresh();
     }

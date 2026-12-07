@@ -113,6 +113,59 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     files = LocalApiKeyFileStore(root: root);
   });
+  test('official browser login carries the invitation and resumes the PKCE grant', () async {
+    final official = BeeBridgeOAuthConfig(
+        issuer: Uri.parse('https://beeaicloud.com'),
+        clientId: 'zhiban-desktop',
+        apiBase: config.apiBase);
+    final consent = '/oauth/consent?request_id=${'a' * 43}';
+    final fake = FakeTransport()
+      ..overrides['/oauth/authorize'] = {'authorization_url': '${official.issuerId}$consent'};
+    final service = PkceBeeBridgeAuthorization(official, fileStore: files, transportFactory: () => fake);
+    addTearDown(service.dispose);
+    final attempt = await service.begin();
+    final login = attempt.authorizationUri;
+    expect(login.origin, official.issuerId);
+    expect(login.path, '/a-login');
+    expect(login.queryParameters, {'aff': 'I0jx', 'lang': 'zh-CN', 'return_to': consent});
+    final params = fake.calls.single.uri.queryParameters;
+    expect(params['code_challenge_method'], 'S256');
+    expect(params.containsKey('aff'), isFalse);
+    expect(await callback(attempt, authParams: params, query: {
+      'state': params['state']!, 'iss': official.issuerId, 'code': 'fixture',
+    }), 200);
+    expect((await attempt.result).accountId, '123');
+    fake.overrides['/oauth/authorize'] = {'authorization_url': 'https://other.example$consent'};
+    await expectLater(service.begin(), throwsA(isA<BeeBridgeOAuthFailure>()));
+  });
+
+  test('verified callback offers a credential-free return to the desktop app', () async {
+    final service = PkceBeeBridgeAuthorization(config,
+        fileStore: files, transportFactory: FakeTransport.new);
+    addTearDown(service.dispose);
+    final attempt = await service.begin();
+    final state = attempt.authorizationUri.queryParameters['state']!;
+    final http = HttpClient();
+    addTearDown(() => http.close(force: true));
+    for (final verified in [false, true]) {
+      final uri = attempt.redirect.replace(queryParameters: {
+        'state': verified ? state : 'wrong',
+        'iss': config.issuerId,
+        'code': 'sample-authorization-code',
+      });
+      final response = await (await http.getUrl(uri)).close();
+      final body = await utf8.decoder.bind(response).join();
+      expect(response.statusCode, verified ? 200 : 400);
+      expect(response.headers.contentType?.mimeType, verified ? 'text/html' : 'text/plain');
+      expect(response.headers.value('Referrer-Policy'), 'no-referrer');
+      const link = 'href="readyagent-community://beebridge/return"';
+      expect(body, verified ? contains(link) : isNot(contains(link)));
+      expect(body, isNot(contains('sample-authorization-code')));
+      expect(body, isNot(contains(state)));
+    }
+    expect((await attempt.result).accountId, '123');
+  });
+
   test(
     'wallet uses the connected account and public USD conversion scale',
     () async {
@@ -144,7 +197,7 @@ void main() {
         'success': true,
         'data': {'quota_per_unit': 500000},
       };
-      expect(await service.accountBalance('123'), r'-$0.0148');
+      expect(await service.accountBalance('123'), r'-$0.01');
       expect(fake.calls.map((c) => c.bearer), ['nap_fixture', null]);
       fake.overrides['/api/status'] = {
         'success': true,
