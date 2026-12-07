@@ -45,7 +45,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = (await tester.runAsync(() => LocalWorkspaceStore.open(
         factory: databaseFactoryFfi, path: inMemoryDatabasePath)))!;
-    final controller = LocalWorkspaceController(store);
+    // The chat landing page can independently refresh the public skill catalog.
+    final controller = LocalWorkspaceController(store)..catalogAttempted = true;
     final network = NoNetwork();
     await HttpOverrides.runWithHttpOverrides(() async {
       await tester.pumpWidget(ProviderScope(

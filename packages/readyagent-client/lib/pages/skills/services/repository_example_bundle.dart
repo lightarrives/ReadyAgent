@@ -14,6 +14,7 @@ class RepositoryExampleBundle extends CachingAssetBundle {
   final Dio dio;
   final Map<String, String> digests;
   final Directory? cacheDirectory;
+  final _pending = <String, Future<ByteData>>{};
 
   static String resourceUrl(String base, String name) {
     if (!RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*$').hasMatch(name) ||
@@ -39,7 +40,13 @@ class RepositoryExampleBundle extends CachingAssetBundle {
       sha256.convert(bytes).toString() == digest;
 
   @override
-  Future<ByteData> load(String key) async {
+  Future<ByteData> load(String key) => _pending.putIfAbsent(
+      key,
+      () => _load(key).whenComplete(() {
+            _pending.remove(key);
+          }));
+
+  Future<ByteData> _load(String key) async {
     final digest = digests[key];
     // AssetImage consults the application asset manifest before loading a key.
     if (digest == null) {
@@ -78,12 +85,23 @@ class RepositoryExampleBundle extends CachingAssetBundle {
       if (!_matches(bytes, digest)) rethrow;
     }
     if (cache != null) {
+      Directory? stage;
       try {
-        final temporary =
-            File('${cache.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
-        await temporary.writeAsBytes(bytes, flush: true);
+        stage = await cache.parent.createTemp('.example-');
+        final temporary = File('${stage.path}/download');
+        await temporary.writeAsBytes(bytes);
         await temporary.rename(cache.path);
-      } catch (_) {/* Valid bytes remain usable without a writable cache. */}
+      } on FileSystemException {
+        // The verified bytes are still available if the cache is read-only.
+      } finally {
+        if (stage != null) {
+          try {
+            await stage.delete(recursive: true);
+          } on FileSystemException {
+            // A read-only cache must not prevent rendering.
+          }
+        }
+      }
     }
     return ByteData.sublistView(bytes);
   }

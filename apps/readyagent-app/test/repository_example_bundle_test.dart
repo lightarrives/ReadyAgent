@@ -23,6 +23,24 @@ void main() {
           throwsFormatException);
     }
   });
+  test('a failed cache rename removes its staging directory', () async {
+    final cache = await Directory.systemTemp.createTemp('example-rename-');
+    addTearDown(() => cache.delete(recursive: true));
+    final bytes = [1, 2, 3];
+    final digest = sha256.convert(bytes).toString();
+    final occupied = await Directory('${cache.path}/$digest').create();
+    final dio = Dio();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      handler.resolve(Response(
+          requestOptions: options, data: ResponseBody.fromBytes(bytes, 200)));
+    }));
+    const url = 'https://example.com/skills/examples/test.webp';
+    final bundle =
+        RepositoryExampleBundle(dio, {url: digest}, cacheDirectory: cache);
+    expect((await bundle.load(url)).buffer.asUint8List(), bytes);
+    expect(await occupied.exists(), isTrue);
+    expect(await cache.list().length, 1);
+  });
   testWidgets(
       'existing preview renders repository bytes and rejects corrupt refresh',
       (tester) async {
@@ -56,13 +74,24 @@ void main() {
         bundle: bundle,
         pages: [(image: url, thumbnail: url)],
         files: {});
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final context = tester.element(find.byType(SizedBox).last);
+    await tester.runAsync(() async {
+      final first = bundle.load(url);
+      final thumbnail = bundle.load(url);
+      expect(identical(first, thumbnail), isTrue);
+      await Future.wait([first, thumbnail]);
+      await precacheImage(AssetImage(url, bundle: bundle), context,
+          onError: (error, stack) => fail('预览解码失败: $error'));
+    });
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: SkillArtifactPreview(artifact: artifact))));
-    await tester.runAsync(() async {
-      await bundle.load(url);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
     await tester.pumpAndSettle();
+    expect(
+        tester
+            .widgetList<RawImage>(find.byType(RawImage))
+            .where((image) => image.image != null),
+        isNotEmpty);
     expect(find.text('此页预览加载失败，请下载成品查看'), findsNothing);
     expect(tester.takeException(), isNull);
     final previous = requests;
@@ -76,6 +105,7 @@ void main() {
       corrupt = true;
       await expectLater(bundle.load(url), throwsA(anything));
       expect(await File('${cache.path}/$digest').readAsBytes(), [7]);
+      expect(await cache.list().length, 1);
     });
   });
 }

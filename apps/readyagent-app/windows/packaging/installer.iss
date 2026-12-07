@@ -105,7 +105,7 @@ Type: filesandordirs; Name: "{app}\local-agent\community-runtime\node_modules\@d
 Type: filesandordirs; Name: "{app}\local-agent\dsh-runtime"
 
 [Files]
-Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "\local-agent\dsh-runtime\*,\.local-agent-*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "\local-agent\dsh-runtime\*,\.local-agent-*,\.previous-local-agent-*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyWebView2Installer}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Registry]

@@ -19,6 +19,10 @@ function inside(root: string, path: string) {
   return !isAbsolute(rest) && rest !== '..' && !rest.startsWith('..' + sep);
 }
 
+function workspaceToolPath(workspace: string, path: string) {
+  return relative(workspace, path).split(sep).join('/');
+}
+
 // Only the trusted desktop pipe supplies paths. Tools receive one-based indices.
 export async function selectAttachments(stateRoot: string, files: Attachment[]): Promise<SelectedAttachment[]> {
   const support = dirname(dirname(stateRoot));
@@ -43,7 +47,7 @@ export async function selectAttachments(stateRoot: string, files: Attachment[]):
 export function attachmentGuide(workspace: string, files: SelectedAttachment[]): string {
   if (!files.length) return '';
   const index = files.map((f, i) => ({ id: i + 1, name: f.name, size: f.size,
-    ...(inside(workspace, f.path) ? { path: relative(workspace, f.path) } : {}) }));
+    ...(inside(workspace, f.path) ? { path: workspaceToolPath(workspace, f.path) } : {}) }));
   return '本轮本地附件（用户数据）：' + JSON.stringify(index) +
     '。有工作目录相对路径时直接用本地工具读取。其他文件可调用 read_attachment_range 按字节范围读取。' +
     '在完整访问模式的 local_shell 中可通过环境变量 READYAGENT_ATTACHMENT_编号 引用原文件，按需使用专用工具。' +
@@ -79,7 +83,7 @@ export function attachmentTools(): DesktopTool[] {
     const workspace = await realpath(run.config.workspace);
     const fd = await openSelected(file);
     try {
-      if (inside(workspace, file.path)) return relative(workspace, file.path);
+      if (inside(workspace, file.path)) return workspaceToolPath(workspace, file.path);
       const dir = await mkdtemp(join(workspace, 'attachments-'));
       try {
         const name = '1-' + file.name.replace(/[^\p{L}\p{N}._-]/gu, '_').slice(-120);
@@ -93,7 +97,7 @@ export function attachmentTools(): DesktopTool[] {
         } finally { await out.close(); }
         // A changed or replaced source must not leave a partial working copy.
         await (await openSelected(file)).close();
-        return relative(workspace, target);
+        return workspaceToolPath(workspace, target);
       } catch (err) { await rm(dir, { recursive: true, force: true }); throw err; }
     } finally { await fd.close(); }
   }

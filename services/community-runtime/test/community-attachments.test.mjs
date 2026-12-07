@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, open, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 const root = process.env.COMMUNITY_RUNTIME_TEST_ROOT;
 const { selectAttachments, attachmentGuide, attachmentInput, attachmentTools } =
   await import(pathToFileURL(join(root, 'dist/desktop/community-attachments.js')));
+const { authorizedPath } = await import(pathToFileURL(join(root, 'dist/desktop/artifacts.js')));
 const [range, prepare] = attachmentTools();
 const signal = new AbortController().signal;
 
@@ -19,8 +21,10 @@ test('5 GiB external attachment sends metadata only, supports random access and 
     const path = join(temp, 'recording.mp3');
     const size = 5 * 1024 ** 3 + 17;
     const fd = await open(path, 'wx');
-    await fd.write(Buffer.from('tail'), 0, 4, size - 4);
-    await fd.close();
+    try {
+      if (process.platform === 'win32') execFileSync('fsutil.exe', ['sparse', 'setflag', path]);
+      await fd.write(Buffer.from('tail'), 0, 4, size - 4);
+    } finally { await fd.close(); }
     const file = attachmentInput.parse({name: basename(path), path, size});
     const attachments = await selectAttachments(state, [file]);
     const run = {config: {workspace, attachments}};
@@ -32,8 +36,9 @@ test('5 GiB external attachment sends metadata only, supports random access and 
     assert.deepEqual(await readdir(workspace), []);
     await assert.rejects(range.call({config: {workspace}}, {id: 1}, signal));
     await assert.rejects(selectAttachments(state, [{...file, size: size - 1}]));
-    const link = join(temp, 'link');
-    await symlink(path, link);
+    const linkDirectory = join(workspace, 'linked-directory');
+    await symlink(temp, linkDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+    const link = join(linkDirectory, basename(path));
     await assert.rejects(selectAttachments(state, [{...file, path: link}]));
     await writeFile(path, 'moved');
     await assert.rejects(range.call(run, {id: 1}, signal));
@@ -47,19 +52,23 @@ test('workspace tools get original relative paths or one on-demand external copy
     await mkdir(workspace);
     await mkdir(state, {recursive: true});
     const files = [];
-    for (const path of [join(workspace, 'in.txt'), join(temp, 'out.txt')]) {
+    await mkdir(join(workspace, '资料'));
+    for (const path of [join(workspace, '资料', 'in.txt'), join(temp, 'out.txt')]) {
       const bytes = Buffer.from('a本地文件');
       await writeFile(path, bytes);
       files.push({name: basename(path), path, size: bytes.length});
     }
     const run = {config: {workspace, attachments: await selectAttachments(state, files)}};
-    assert.equal((await prepare.call(run, {id: 1}, signal)).path, 'in.txt');
+    assert(attachmentGuide(workspace, run.config.attachments).includes('"path":"资料/in.txt"'));
+    const original = (await prepare.call(run, {id: 1}, signal)).path;
+    assert.equal(original, '资料/in.txt');
+    assert.equal(await authorizedPath(workspace, original), files[0].path);
     const page = await range.call(run, {id: 2, length: 3}, signal);
     assert.equal(page.content, 'a');
     assert.equal(page.next_offset, 1);
     const copies = await Promise.all([prepare.call(run, {id: 2}, signal), prepare.call(run, {id: 2}, signal)]);
     assert.equal(copies[0].path, copies[1].path);
-    assert.equal(await readFile(join(workspace, copies[0].path), 'utf8'), 'a本地文件');
+    assert.equal(await readFile(await authorizedPath(workspace, copies[0].path), 'utf8'), 'a本地文件');
     const privateFile = join(state, 'private.txt');
     await writeFile(privateFile, 'x');
     await assert.rejects(selectAttachments(state, [{name:'private.txt', path:privateFile, size:1}]));

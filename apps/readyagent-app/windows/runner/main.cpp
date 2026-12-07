@@ -49,6 +49,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   ::SetPropW(window.GetHandle(), kMainWindowMarker, window.GetHandle());
+  RegisterBeeBridgeReturnIfNeeded();
   window.SetQuitOnClose(true);
 
   ::MSG msg;

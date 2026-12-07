@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -135,9 +136,18 @@ func TestCodexDesktopSwitchRequiresTheBundledCore(t *testing.T) {
 	}
 }
 
-func TestClaudeDesktopSwitchSuppliesConfiguredPickerWhenDiscoveryIsEmpty(t *testing.T) {
+func newDesktopPickerFixture(t *testing.T) *globalFixture {
+	t.Helper()
 	f := newGlobalFixture(t)
+	if runtime.GOOS == "windows" {
+		t.Setenv("LOCALAPPDATA", filepath.Join(f.home, "AppData", "Local"))
+	}
 	f.withDesktop(t)
+	return f
+}
+
+func TestClaudeDesktopSwitchSuppliesConfiguredPickerWhenDiscoveryIsEmpty(t *testing.T) {
+	f := newDesktopPickerFixture(t)
 	profile := f.manager.profiles[EnvironmentProd][TargetClaudeDesktop]
 	profile.DesktopModels = []string{"claude-sonnet-5-5", "claude-fable-5-1"}
 	f.manager.profiles[EnvironmentProd][TargetClaudeDesktop] = profile
@@ -155,8 +165,7 @@ func TestClaudeDesktopSwitchSuppliesConfiguredPickerWhenDiscoveryIsEmpty(t *test
 }
 
 func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	ctx := context.Background()
 	const target = TargetClaudeDesktop
 	profile := f.manager.profiles[EnvironmentProd][target]

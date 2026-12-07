@@ -8,7 +8,6 @@ import 'package:readyagent_client/pages/settings/settings_page.dart';
 import 'package:nexwork/layout/widgets/desktop_sidebar.dart';
 import 'package:readyagent_client/layout/models/main_nav_item.dart';
 import 'package:readyagent_client/services/account_info_api.dart';
-import 'package:nexwork/layout/widgets/sidebar_profile_popover.dart';
 
 void main() {
   testWidgets(
@@ -41,7 +40,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   testWidgets(
-      'local mode retains original sidebar and collapse without loading account',
+      'local sidebar navigates to tools and model services without loading account',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(1080, 820));
@@ -68,8 +67,8 @@ void main() {
     ], child: MaterialApp.router(routerConfig: router)));
     await tester.pumpAndSettle();
     final sidebar = find.byKey(const ValueKey('desktop-sidebar'));
-    expect(tester.getSize(sidebar).width, 180);
-    expect(find.text('本地用户'), findsOneWidget);
+    expect(tester.getSize(sidebar).width, 176);
+    expect(find.text('ReadyAgent'), findsOneWidget);
     for (final label in ['对话', '数字员工', '技能广场', '自动任务']) {
       expect(find.text(label), findsOneWidget);
     }
@@ -84,28 +83,15 @@ void main() {
     expect(tester.getSize(sidebar).width, 64);
     await tester.tap(find.byType(SidebarToggleButton));
     await tester.pumpAndSettle();
-    expect(tester.getSize(sidebar).width, 180);
-    await tester.tap(find.text('本地用户'));
-    await tester.pumpAndSettle();
-    expect(find.byType(SidebarProfilePopover), findsOneWidget);
-    expect(find.text('帮助与客服'), findsNothing);
-    expect(find.text('检查更新'), findsNothing);
+    expect(tester.getSize(sidebar).width, 176);
     expect(find.text('本地开发工具'), findsOneWidget);
     await tester.tap(find.text('本地开发工具'));
     await tester.pumpAndSettle();
     expect(find.text('page:/settings/ai-coding-tools'), findsOneWidget);
-    await tester.tap(find.text('本地用户'));
-    await tester.pumpAndSettle();
     expect(find.text('退出登录'), findsNothing);
-    await tester.tapAt(const Offset(600, 400));
+    await tester.tap(find.text('模型服务'));
     await tester.pumpAndSettle();
-    expect(find.byType(SidebarProfilePopover), findsNothing);
-    await tester.tap(find.text('本地用户'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.descendant(
-        of: find.byType(SidebarProfilePopover), matching: find.text('设置')));
-    await tester.pumpAndSettle();
-    expect(find.text('page:/settings'), findsOneWidget);
+    expect(find.text('page:/settings/model-service'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     router.dispose();

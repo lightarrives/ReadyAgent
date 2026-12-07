@@ -19,12 +19,24 @@ func writeFakeBundle(t *testing.T, path string) string {
 }
 
 func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("macOS/POSIX fixture; Windows uses its platform-specific tests")
-	}
 	t.Parallel()
 	home := t.TempDir()
-	bundle := writeFakeBundle(t, filepath.Join(home, "Applications", "Claude.app"))
+	var bundle, requiredPath string
+	if runtime.GOOS == "windows" {
+		bundle = filepath.Join(home, "WindowsApps", "Claude_1.46388.4.0_x64__pzs8sxrjxfjjc")
+		if err := os.MkdirAll(bundle, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bundle = mustRealPath(t, bundle)
+		requiredPath = filepath.Join(bundle, "AppxManifest.xml")
+		const manifest = `<Package><Identity Name="Claude" Version="1.46388.4.0" ProcessorArchitecture="x64"/><Applications><Application Id="Claude"/></Applications></Package>`
+		if err := os.WriteFile(requiredPath, []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		bundle = writeFakeBundle(t, filepath.Join(home, "Applications", "Claude.app"))
+		requiredPath = filepath.Join(bundle, "Contents", "MacOS")
+	}
 	var opened []string
 	refreshed := false
 	terminalOpened := false
@@ -79,7 +91,7 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(bundle, "Contents", "MacOS")); err != nil {
+	if err := os.Remove(requiredPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.Execute(context.Background(), plan.LaunchPlanID); !errors.Is(err, ErrInstallationChanged) {

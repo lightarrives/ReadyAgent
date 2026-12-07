@@ -128,7 +128,7 @@ void _replaceSkill(Directory destination, Map<String, Uint8List> files) {
     for (final entry in files.entries) {
       final file = File('${next.path}/${entry.key}');
       file.parent.createSync(recursive: true);
-      file.writeAsBytesSync(entry.value, flush: true);
+      file.writeAsBytesSync(entry.value);
     }
     if (destination.existsSync()) destination.renameSync(previous.path);
     try {

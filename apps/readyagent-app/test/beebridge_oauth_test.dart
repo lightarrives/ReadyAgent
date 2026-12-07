@@ -16,10 +16,14 @@ class FakeTransport implements BeeBridgeOAuthTransport {
   String? failAt;
   Map<String, dynamic>? tokenOverride;
   Completer<Map<String, dynamic>>? delayedToken;
+  final tokenRequested = Completer<void>();
   @override
   Future<Map<String, dynamic>> request(Uri uri,
       {Map<String, String>? form, String? bearer}) async {
     calls.add((uri: uri, form: form, bearer: bearer));
+    if (uri.path == '/oauth/token' && !tokenRequested.isCompleted) {
+      tokenRequested.complete();
+    }
     if (revoked && uri.path == '/api/user/self') {
       throw const BeeBridgeOAuthFailure(status: 401);
     }
@@ -398,6 +402,7 @@ void main() {
     final failure =
         expectLater(attempt.result, throwsA(isA<BeeBridgeOAuthFailure>()));
     await callback(attempt);
+    await transport.tokenRequested.future;
     attempt.cancel();
     transport.delayedToken!.complete({'access_token': 'late-fixture'});
     await failure;

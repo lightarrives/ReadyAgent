@@ -54,7 +54,7 @@ class CommunitySkillInstaller {
       for (final entry in (parsed['files'] as Map<String, Uint8List>).entries) {
         final file = File('${stage.path}/${entry.key}');
         await file.parent.create(recursive: true);
-        await file.writeAsBytes(entry.value, flush: true);
+        await file.writeAsBytes(entry.value);
         hashes[entry.key] = sha256.convert(entry.value).toString();
       }
       await stage.rename(destination);

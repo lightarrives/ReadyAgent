@@ -6,6 +6,64 @@
 #include <windows.h>
 
 #include <iostream>
+#include <shlobj.h>
+
+void RegisterBeeBridgeReturnIfNeeded() {
+  constexpr wchar_t scheme[] = L"readyagent-community";
+  constexpr wchar_t user_key[] = L"Software\\Classes\\readyagent-community";
+  constexpr wchar_t handler[] = L"shell\\open\\command";
+  constexpr wchar_t owner[] = L"ReadyAgentPortableHandler";
+  // An installed copy registers in HKLM. Drop only our temporary override on
+  // the first launch after installation. Preserve unrelated user associations.
+  DWORD marker = 0;
+  DWORD size = sizeof(marker);
+  const bool owned =
+      RegGetValueW(HKEY_CURRENT_USER, user_key, owner, RRF_RT_REG_DWORD,
+                   nullptr, &marker, &size) == ERROR_SUCCESS && marker == 1;
+  if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                   L"Software\\Classes\\readyagent-community\\shell\\open\\command",
+                   nullptr, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+    if (owned) {
+      RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\readyagent-community\\shell\\open\\command");
+      RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\readyagent-community\\shell\\open");
+      RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\readyagent-community\\shell");
+      RegDeleteKeyW(HKEY_CURRENT_USER, user_key);
+      SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
+    return;
+  }
+  if (!owned && RegGetValueW(HKEY_CLASSES_ROOT, scheme, L"URL Protocol",
+                             RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS) return;
+
+  wchar_t executable[32768];
+  const DWORD length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+  if (!length || length >= ARRAYSIZE(executable)) return;
+  const std::wstring command = L"\"" + std::wstring(executable, length) +
+                               L"\" --return-from-beebridge";
+  HKEY key;
+  DWORD disposition;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, user_key, 0, nullptr, REG_OPTION_VOLATILE,
+                      KEY_READ | KEY_WRITE, nullptr, &key, &disposition) != ERROR_SUCCESS) return;
+  if (disposition == REG_CREATED_NEW_KEY || owned) {
+    marker = 1;
+    RegSetValueExW(key, owner, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&marker), sizeof(marker));
+    const wchar_t label[] = L"URL:ReadyAgent Community";
+    HKEY leaf;
+    // All children of a volatile key must also be volatile.
+    if (RegCreateKeyExW(key, handler, 0, nullptr, REG_OPTION_VOLATILE, KEY_WRITE,
+                        nullptr, &leaf, nullptr) == ERROR_SUCCESS) {
+      const auto bytes = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
+      if (RegSetValueExW(leaf, nullptr, 0, REG_SZ,
+                         reinterpret_cast<const BYTE*>(command.c_str()), bytes) == ERROR_SUCCESS) {
+        RegSetValueExW(key, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(label), sizeof(label));
+        RegSetValueExW(key, L"URL Protocol", 0, REG_SZ, reinterpret_cast<const BYTE*>(L""), sizeof(wchar_t));
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+      }
+      RegCloseKey(leaf);
+    }
+  }
+  RegCloseKey(key);
+}
 
 void CreateAndAttachConsole() {
   if (::AllocConsole()) {
