@@ -28,49 +28,85 @@ var (
 
 // List returns the distinct model ids of GET {baseURL}/models, in response order.
 func List(ctx context.Context, client *http.Client, baseURL, token string) ([]string, error) {
+	ids, err := ListAvailable(ctx, client, baseURL, token)
+	if err == nil && len(ids) == 0 {
+		return nil, ErrInvalid
+	}
+	return ids, err
+}
+
+// ListAvailable accepts an explicitly empty data array. Only a complete response
+// can replace the desktop's last successful model list.
+func ListAvailable(ctx context.Context, client *http.Client, baseURL, token string) ([]string, error) {
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
 	if err != nil || base.Scheme != "https" || base.Host == "" || strings.TrimSpace(token) == "" || client == nil {
 		return nil, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String()+"/models", nil)
+	base.Path += "/models"
+	seen := map[string]bool{}
+	cursors := map[string]bool{}
+	ids := []string{}
+	for page := 0; page < 100; page++ {
+		body, err := readPage(ctx, client, base.String(), token)
+		if err != nil {
+			return nil, err
+		}
+		validRows := 0
+		for _, item := range body.Data {
+			id := strings.TrimSpace(item.ID)
+			if id == "" || len(id) > maxModelIDLen {
+				continue
+			}
+			validRows++
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		if len(body.Data) > 0 && validRows == 0 {
+			return nil, ErrInvalid
+		}
+		if !body.HasMore {
+			return ids, nil
+		}
+		if body.LastID == "" || cursors[body.LastID] {
+			return nil, ErrInvalid
+		}
+		cursors[body.LastID] = true
+		base.RawQuery = url.Values{"after": {body.LastID}}.Encode()
+	}
+	return nil, ErrInvalid
+}
+
+type modelPage struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+	HasMore bool   `json:"has_more"`
+	LastID  string `json:"last_id"`
+}
+
+func readPage(ctx context.Context, client *http.Client, endpoint, token string) (modelPage, error) {
+	var page modelPage
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, ErrUnavailable
+		return page, ErrUnavailable
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, ErrUnavailable
+		return page, ErrUnavailable
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, ErrUnavailable
+		return page, ErrUnavailable
 	}
-	var body struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))
+	if err != nil || len(raw) > maxBodyBytes || json.Unmarshal(raw, &page) != nil || page.Data == nil {
+		return page, ErrInvalid
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxBodyBytes)).Decode(&body); err != nil {
-		return nil, ErrInvalid
-	}
-	seen := make(map[string]struct{}, len(body.Data))
-	ids := make([]string, 0, len(body.Data))
-	for _, item := range body.Data {
-		id := strings.TrimSpace(item.ID)
-		if id == "" || len(id) > maxModelIDLen {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil, ErrInvalid
-	}
-	return ids, nil
+	return page, nil
 }

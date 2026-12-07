@@ -16,19 +16,21 @@ import (
 
 // BYOKSettings is accepted only over the local stdio RPC, never an HTTP API.
 type BYOKSettings struct {
-	Revision string `json:"revision,omitempty"`
-	TargetID string `json:"target_id"`
-	BaseURL  string `json:"base_url"`
-	Model    string `json:"model"`
-	APIKey   string `json:"api_key,omitempty"`
-	Save     bool   `json:"save,omitempty"`
-	Delete   bool   `json:"delete,omitempty"`
+	DesktopModels []string `json:"desktop_models,omitempty"`
+	Revision      string   `json:"revision,omitempty"`
+	TargetID      string   `json:"target_id"`
+	BaseURL       string   `json:"base_url"`
+	Model         string   `json:"model"`
+	APIKey        string   `json:"api_key,omitempty"`
+	Save          bool     `json:"save,omitempty"`
+	Delete        bool     `json:"delete,omitempty"`
 }
 type BYOKInfo struct {
-	ProfileVersion string `json:"profile_version"`
-	BaseURL        string `json:"base_url"`
-	Model          string `json:"model"`
-	KeyConfigured  bool   `json:"key_configured"`
+	DesktopModels  []string `json:"desktop_models,omitempty"`
+	ProfileVersion string   `json:"profile_version"`
+	BaseURL        string   `json:"base_url"`
+	Model          string   `json:"model"`
+	KeyConfigured  bool     `json:"key_configured"`
 }
 
 // CommunityManager uses separate secure items from platform device credentials.
@@ -89,6 +91,11 @@ func ValidBYOK(v BYOKSettings) bool {
 			return false
 		}
 	}
+	for _, id := range v.DesktopModels {
+		if id == "" || len(id) > 256 || strings.IndexFunc(id, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0 {
+			return false
+		}
+	}
 	return true
 }
 func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKInfo, error) {
@@ -128,7 +135,7 @@ func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKIn
 		v.Save = false
 		v.Delete = false
 		raw, e := json.Marshal(v)
-		if e != nil {
+		if e != nil || len(raw) > maxKeychainItemBytes {
 			return BYOKInfo{}, ErrInvalidData
 		}
 		defer zeroBytes(raw)
@@ -143,8 +150,19 @@ func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKIn
 	if err != nil {
 		return BYOKInfo{}, ErrKeychainUnavailable
 	}
-	return BYOKInfo{ProfileVersion: stored.Revision, BaseURL: stored.BaseURL, Model: stored.Model, KeyConfigured: stored.APIKey != ""}, nil
+	return BYOKInfo{ProfileVersion: stored.Revision, BaseURL: stored.BaseURL, Model: stored.Model, DesktopModels: stored.DesktopModels, KeyConfigured: stored.APIKey != ""}, nil
 }
+
+// KeyForProfile reads the key and its destination in one snapshot, so a concurrent
+// provider switch cannot send the newly selected key to the previous gateway.
+func (m *CommunityManager) KeyForProfile(ctx context.Context, target, baseURL, revision string) (string, error) {
+	v, err := m.load(ctx, target)
+	if err != nil || v.BaseURL != baseURL || v.Revision != revision {
+		return "", ErrAuthorizationMissing
+	}
+	return v.APIKey, nil
+}
+
 func (m *CommunityManager) ExchangeToken(ctx context.Context, target string) (string, error) {
 	v, e := m.load(ctx, target)
 	if e != nil {

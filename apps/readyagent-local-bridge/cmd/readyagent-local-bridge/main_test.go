@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -89,17 +90,11 @@ func TestConfigurationProfilesAreLockedAcrossEnvironments(t *testing.T) {
 		locks[install.TargetClaudeDesktop] != install.LockedClaudeDesktopVersionWindows {
 		t.Fatalf("Windows locks = %v", locks)
 	}
-	if dev, exists := profiles[configuration.EnvironmentDev]; !exists ||
-		dev[configuration.TargetCodexCLI] != production[configuration.TargetCodexCLI] ||
-		dev[configuration.TargetClaudeCLI] != production[configuration.TargetClaudeCLI] ||
-		dev[configuration.TargetClaudeDesktop] != production[configuration.TargetClaudeDesktop] {
+	if dev, exists := profiles[configuration.EnvironmentDev]; !exists || !reflect.DeepEqual(dev, production) {
 		t.Fatalf("dev profiles must use the locked relay with locally issued credentials: %+v", dev)
 	}
 	// The test environment shares the relay profile so test builds can reach L3.
-	if test, exists := profiles[configuration.EnvironmentTest]; !exists ||
-		test[configuration.TargetCodexCLI] != production[configuration.TargetCodexCLI] ||
-		test[configuration.TargetClaudeCLI] != production[configuration.TargetClaudeCLI] ||
-		test[configuration.TargetClaudeDesktop] != production[configuration.TargetClaudeDesktop] {
+	if test, exists := profiles[configuration.EnvironmentTest]; !exists || !reflect.DeepEqual(test, production) {
 		t.Fatalf("test profiles = %+v, want the same relay profiles as production", test)
 	}
 }

@@ -34,6 +34,23 @@ bool localCodingServiceAvailable(
           classifyModelId(m.modelId) == ModelModality.text);
 }
 
+/// Desktop filters gateway discovery results to Claude models. Supply the same
+/// enabled Claude IDs that ReadyAgent already knows for the BeeBridge key.
+List<String>? beeBridgeDesktopModels(
+    LocalCodingVendor vendor, AiProviderConfig provider, String selected) {
+  if (vendor != LocalCodingVendor.claude || provider.catalogId != 'beebridge') {
+    return null;
+  }
+  final ids = {
+    for (final model in provider.models)
+      if (model.enabled && model.modelId.startsWith('claude-') &&
+          classifyModelId(model.modelId) == ModelModality.text)
+        model.modelId,
+  };
+  if (ids.isEmpty) return null;
+  return [if (ids.remove(selected)) selected, ...ids];
+}
+
 /// Prepare credentials from the selected service without a second picker.
 /// Retain its previously selected model, otherwise use its first enabled text model.
 Future<String> prepareLocalCodingService({
@@ -83,6 +100,7 @@ Future<String> prepareLocalCodingService({
         save: true,
         baseUrl: url,
         model: model.modelId,
+        desktopModels: beeBridgeDesktopModels(vendor, provider, model.modelId),
         apiKey: apiKey);
     return provider.name;
   } finally {

@@ -103,6 +103,7 @@ type ManagerConfig struct {
 	Tickets                    TicketStore
 	OpenTerminal               TerminalOpener
 	Execute                    ExecuteFunc
+	BeforeOpenClaudeDesktop    func(context.Context, string)
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
 	Random                     io.Reader
@@ -194,6 +195,7 @@ type Manager struct {
 	tickets                    TicketStore
 	openTerminal               TerminalOpener
 	execute                    ExecuteFunc
+	beforeOpenClaudeDesktop    func(context.Context, string)
 	openApplication            ApplicationOpener
 	now                        func() time.Time
 	random                     io.Reader
@@ -231,7 +233,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		resolveInstallation: config.ResolveInstallation, resolveCurrentInstallation: config.ResolveCurrentInstallation,
 		resolveConfiguration: config.ResolveConfiguration, tickets: config.Tickets,
 		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication,
-		now: now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
+		beforeOpenClaudeDesktop: config.BeforeOpenClaudeDesktop,
+		now:                     now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
 	}, nil
 }
 
@@ -729,6 +732,9 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan) (Execute
 	if err != nil || validateBundleInstallation(installation, plan.Public.TargetID, plan.Installation.InstallationID) != nil ||
 		installationFingerprint(installation) != installationFingerprint(plan.Installation) {
 		return ExecuteResult{}, ErrInstallationChanged
+	}
+	if installation.TargetID == TargetClaudeDesktop && m.beforeOpenClaudeDesktop != nil {
+		m.beforeOpenClaudeDesktop(ctx, installation.InstallationID)
 	}
 	if err := m.openApplication(ctx, installation.Executable); err != nil {
 		return ExecuteResult{}, ErrProcessLaunchFailed

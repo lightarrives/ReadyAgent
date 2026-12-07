@@ -15,10 +15,13 @@ package configuration
 // `credential get --target claude_desktop` arguments.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -32,10 +35,10 @@ const (
 	// 2026-09-17) while Codex shows "ReadyAgent AI" from its provider name.
 	readyagentClaudeDesktopDeploymentName     = "ReadyAgent"
 	readyagentClaudeDesktopDeploymentSubtitle = "ReadyAgent 模型 API"
-	claudeDesktopSupportDir               = "Claude-3p"
-	claudeDesktopLibraryDir               = "configLibrary"
-	claudeDesktopMetaFile                 = "_meta.json"
-	claudeDesktopHelperName               = "claude-desktop-credential"
+	claudeDesktopSupportDir                   = "Claude-3p"
+	claudeDesktopLibraryDir                   = "configLibrary"
+	claudeDesktopMetaFile                     = "_meta.json"
+	claudeDesktopHelperName                   = "claude-desktop-credential"
 	// ClaudeDesktopHelperExecutable is the file name the Bridge copies itself
 	// to for Claude Desktop on Windows. The app executes
 	// inferenceCredentialHelper with execFile and no arguments, so a shell
@@ -65,6 +68,52 @@ type claudeDesktopOriginal struct {
 	PreviousAppliedID string `json:"previous_applied_id"`
 }
 
+type claudeDesktopCatalog struct {
+	ProfileVersion string   `json:"profile_version"`
+	Models         []string `json:"models"`
+}
+
+// RefreshClaudeDesktopModels updates only the already-applied desktop entry.
+// On failure the existing config remains the launcher's last usable catalog.
+func (m *Manager) RefreshClaudeDesktopModels(ctx context.Context, installationID, gateway string, fetch func(context.Context, string) ([]string, error)) {
+	const target = TargetClaudeDesktop
+	status, err := m.GlobalStatus(ctx, target)
+	if err != nil || status.CurrentService != ServiceReadyAgent || !status.SwitchedByReadyAgent || status.Drifted {
+		return
+	}
+	auth, err := m.resolveAuthorization(ctx, target)
+	profile := m.profiles[auth.Environment][target]
+	if err != nil || profile.Version != status.ProfileVersion || profile.Version != auth.ProfileVersion || profile.BaseURL != gateway {
+		return
+	}
+	ids, err := fetch(ctx, profile.Version)
+	if err != nil {
+		return
+	}
+	models := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if strings.HasPrefix(id, "claude-") && strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0 {
+			models = append(models, id)
+		}
+	}
+	if i := slices.Index(models, profile.Model); i > 0 {
+		copy(models[1:i+1], models[:i])
+		models[0] = profile.Model
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models}
+	plan, err := m.planGlobalLocked(ctx, target, installationID, PlanTypeSwitchGlobal, nil, catalog)
+	if err != nil {
+		return
+	}
+	pending := m.plans[plan.PlanID]
+	delete(m.plans, plan.PlanID)
+	if plan.Action != ActionNone {
+		_, _ = m.executeGlobalLocked(ctx, pending)
+	}
+}
+
 // claudeDesktopLibraryDir is the config library under the platform's
 // Claude-3p root (desktop_paths_other.go / desktop_paths_windows.go, which
 // also hold the credential helper's location and how it is written).
@@ -92,17 +141,19 @@ func (m *Manager) renderClaudeDesktopConfig(profile GatewayProfile) ([]byte, err
 		"inferenceCredentialHelper":       m.claudeDesktopHelperPath(),
 		"inferenceCredentialHelperTtlSec": claudeDesktopHelperTTLSeconds,
 		"chatTabEnabled":                  true,
-		// The app fills its model picker from the gateway's model list at
-		// launch: the relay group decides which models appear (contract §2.7.2).
-		// No inferenceModels: when that list is non-empty the app shows only
-		// it and uses discovery just to label its entries (1.49585.0, test Mac
-		// 2026-09-15: "10 found … picker = 1 (inferenceModels)").
-		"modelDiscoveryEnabled": true,
+		"modelDiscoveryEnabled":           true,
 		// Not part of the managed region on purpose: an entry written before
 		// these keys existed is "upgrade available" (the App rewrites it in the
 		// background), never "drifted".
 		"deploymentDisplayName":     readyagentClaudeDesktopDeploymentName,
 		"deploymentDisplaySubtitle": readyagentClaudeDesktopDeploymentSubtitle,
+	}
+	if len(profile.DesktopModels) > 0 {
+		models := make([]map[string]string, 0, len(profile.DesktopModels))
+		for _, id := range profile.DesktopModels {
+			models = append(models, map[string]string{"name": id})
+		}
+		root["inferenceModels"] = models
 	}
 	return encodeJSONObject(root)
 }
@@ -130,12 +181,12 @@ func (m *Manager) claudeDesktopApplied() bool {
 	if err != nil || !meta.Exists {
 		return false
 	}
+	return claudeDesktopEntrySelected(meta)
+}
+
+func claudeDesktopEntrySelected(meta fileSnapshot) bool {
 	root, err := decodeJSONObject(meta.Bytes)
-	if err != nil {
-		return false
-	}
-	applied, _ := root["appliedId"].(string)
-	return applied == ReadyAgentClaudeDesktopConfigID
+	return err == nil && root["appliedId"] == ReadyAgentClaudeDesktopConfigID
 }
 
 // claudeDesktopFingerprint covers the managed keys of ReadyAgent's entry.

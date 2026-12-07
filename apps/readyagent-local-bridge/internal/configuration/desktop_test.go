@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -131,6 +132,86 @@ func TestCodexDesktopSwitchRequiresTheBundledCore(t *testing.T) {
 	}
 	if _, err := f.manager.PlanWithType(context.Background(), TargetCodexDesktop, "codex-desktop-install", PlanTypeSwitchGlobal); !errors.Is(err, ErrInstallationChanged) {
 		t.Fatalf("Plan(switch) without bundled core error = %v", err)
+	}
+}
+
+func TestClaudeDesktopSwitchSuppliesConfiguredPickerWhenDiscoveryIsEmpty(t *testing.T) {
+	f := newGlobalFixture(t)
+	f.withDesktop(t)
+	profile := f.manager.profiles[EnvironmentProd][TargetClaudeDesktop]
+	profile.DesktopModels = []string{"claude-sonnet-5-5", "claude-fable-5-1"}
+	f.manager.profiles[EnvironmentProd][TargetClaudeDesktop] = profile
+	status := f.switchTo(t, TargetClaudeDesktop)
+	if status.GlobalUpgradeAvailable || status.GlobalDrifted {
+		t.Fatalf("Fresh profile should remain current: %+v", status)
+	}
+	var entry struct {
+		Models []struct{ Name string } `json:"inferenceModels"`
+	}
+	if err := json.Unmarshal(mustReadFile(t, f.manager.claudeDesktopConfigPath()), &entry); err != nil ||
+		len(entry.Models) != 2 || entry.Models[0].Name != profile.DesktopModels[0] || entry.Models[1].Name != profile.DesktopModels[1] {
+		t.Fatalf("Desktop picker = %+v, err=%v", entry, err)
+	}
+}
+
+func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
+	f := newGlobalFixture(t)
+	f.withDesktop(t)
+	ctx := context.Background()
+	const target = TargetClaudeDesktop
+	profile := f.manager.profiles[EnvironmentProd][target]
+	profile.DesktopModels = []string{"claude-old"}
+	f.manager.profiles[EnvironmentProd][target] = profile
+	f.switchTo(t, target)
+	var calls int
+	var response = []string{"gpt-other", "claude-new", profile.Model}
+	var failure error
+	refresh := func(gateway string) {
+		f.manager.RefreshClaudeDesktopModels(ctx, f.installs[target].InstallationID, gateway, func(_ context.Context, revision string) ([]string, error) {
+			calls++
+			if revision != profile.Version {
+				t.Fatal("wrong credential revision")
+			}
+			return response, failure
+		})
+	}
+	assertModels := func(want ...string) {
+		t.Helper()
+		var entry struct {
+			Models []struct{ Name string } `json:"inferenceModels"`
+		}
+		if err := json.Unmarshal(mustReadFile(t, f.manager.claudeDesktopConfigPath()), &entry); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, model := range entry.Models {
+			got = append(got, model.Name)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("models %v, want %v", got, want)
+		}
+		status, err := f.manager.GlobalStatus(ctx, target)
+		if err != nil || status.Drifted || status.UpgradeAvailable {
+			t.Fatalf("stale after refresh: %+v, %v", status, err)
+		}
+	}
+	refresh("https://other.example")
+	if calls != 0 {
+		t.Fatal("contacted an unrelated gateway")
+	}
+	refresh(profile.BaseURL)
+	assertModels(profile.Model, "claude-new")
+	failure = errors.New("gateway offline")
+	refresh(profile.BaseURL)
+	assertModels(profile.Model, "claude-new")
+	failure = nil
+	response = []string{}
+	refresh(profile.BaseURL)
+	assertModels()
+	f.restore(t, target)
+	refresh(profile.BaseURL)
+	if calls != 3 {
+		t.Fatalf("gateway requests = %d", calls)
 	}
 }
 

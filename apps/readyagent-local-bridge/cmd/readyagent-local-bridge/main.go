@@ -157,7 +157,7 @@ func main() {
 				os.Exit(1)
 			}
 			if info.KeyConfigured {
-				localProfiles[target] = configuration.GatewayProfile{Version: info.ProfileVersion, BaseURL: info.BaseURL, Model: info.Model}
+				localProfiles[target] = configuration.GatewayProfile{Version: info.ProfileVersion, BaseURL: info.BaseURL, Model: info.Model, DesktopModels: info.DesktopModels}
 			}
 		}
 		profiles = map[configuration.Environment]map[string]configuration.GatewayProfile{configuration.EnvironmentDev: localProfiles}
@@ -246,6 +246,19 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
 		os.Exit(1)
 	}
+	var refreshClaudeDesktop func(context.Context, string)
+	if community != nil {
+		const beeBridgeURL = "https://api.beeaicloud.com"
+		refreshClaudeDesktop = func(ctx context.Context, installationID string) {
+			configurations.RefreshClaudeDesktopModels(ctx, installationID, beeBridgeURL, func(ctx context.Context, revision string) ([]string, error) {
+				key, err := community.KeyForProfile(ctx, credential.TargetClaudeDesktop, beeBridgeURL, revision)
+				if err != nil {
+					return nil, err
+				}
+				return gatewaymodels.ListAvailable(ctx, modelListClient, beeBridgeURL+"/v1", key)
+			})
+		}
+	}
 	launches, err := launch.NewManager(launch.ManagerConfig{
 		HomeDir:           homeDir,
 		SupportedVersions: install.LockedVersions(platform),
@@ -284,10 +297,11 @@ func main() {
 				Arguments: resolved.Arguments,
 			}, nil
 		},
-		Tickets:         tickets,
-		OpenTerminal:    launch.NewMacOSTerminalOpener(homeDir),
-		Execute:         launch.NewMacOSExecutor(),
-		OpenApplication: launch.NewMacOSApplicationOpener(),
+		Tickets:                 tickets,
+		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
+		Execute:                 launch.NewMacOSExecutor(),
+		BeforeOpenClaudeDesktop: refreshClaudeDesktop,
+		OpenApplication:         launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")

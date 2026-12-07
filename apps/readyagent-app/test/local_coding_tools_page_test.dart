@@ -3001,7 +3001,7 @@ class _MetadataSession extends FakeSession {
   final values = <LocalCodingTarget, Map<String, dynamic>>{};
   @override
   Future<Map<String, dynamic>> byokSettings({required LocalCodingTarget target,
-    String? baseUrl, String? model, String? apiKey, bool save = false, bool delete = false}) async {
+    String? baseUrl, String? model, List<String>? desktopModels, String? apiKey, bool save = false, bool delete = false}) async {
     if (save) { saveCalls++; values[target] = {'base_url': baseUrl?.replaceFirst(RegExp(r'/+$'), ''),
       'model': model, 'profile_version': '${target.scopeTarget.id}-v1', 'key_configured': true}; }
     return values[target] ?? {};

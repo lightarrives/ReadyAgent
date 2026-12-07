@@ -55,10 +55,10 @@ const (
 	ActionSwitchGlobal  = "switch_global"
 	ActionRestoreGlobal = "restore_global"
 
-	ServiceOfficial = "official"
-	ServiceReadyAgent   = "readyagent"
-	ServiceUnknown  = "unknown"
-	ServiceExternal = "external"
+	ServiceOfficial   = "official"
+	ServiceReadyAgent = "readyagent"
+	ServiceUnknown    = "unknown"
+	ServiceExternal   = "external"
 
 	CodexGlobalProviderID = "readyagent_ai_managed"
 
@@ -86,7 +86,7 @@ var (
 	codexTopLevelModel    = regexp.MustCompile(`^\s*model\s*=`)
 	codexTopLevelProvider = regexp.MustCompile(`^\s*model_provider\s*=`)
 	codexTableHeader      = regexp.MustCompile(`^\s*\[`)
-	codexReadyAgentTable      = regexp.MustCompile(`^\s*\[model_providers\.readyagent_ai_managed(\.auth)?\]`)
+	codexReadyAgentTable  = regexp.MustCompile(`^\s*\[model_providers\.readyagent_ai_managed(\.auth)?\]`)
 	codexBaseURLKey       = regexp.MustCompile(`^\s*base_url\s*=`)
 	codexTopLevelCatalog  = regexp.MustCompile(`^\s*model_catalog_json\s*=`)
 	// codexTopLevelAnalytics matches the user's own analytics.enabled line so a
@@ -117,15 +117,15 @@ const codexImageGenerationHeaderLine = `http_headers = { "x-openai-actor-authori
 
 // GlobalStatus is the "当前服务" view of the user's own configuration.
 type GlobalStatus struct {
-	TargetID          string `json:"target_id"`
-	CurrentService    string `json:"current_service"`
-	ConfigExists      bool   `json:"config_exists"`
-	SwitchedByReadyAgent  bool   `json:"switched_by_readyagent"`
-	BackupAvailable   bool   `json:"backup_available"`
-	Drifted           bool   `json:"drifted"`
-	ProfileVersion    string `json:"profile_version,omitempty"`
-	VerificationLevel string `json:"verification_level"`
-	LastVerifiedAt    string `json:"last_verified_at,omitempty"`
+	TargetID             string `json:"target_id"`
+	CurrentService       string `json:"current_service"`
+	ConfigExists         bool   `json:"config_exists"`
+	SwitchedByReadyAgent bool   `json:"switched_by_readyagent"`
+	BackupAvailable      bool   `json:"backup_available"`
+	Drifted              bool   `json:"drifted"`
+	ProfileVersion       string `json:"profile_version,omitempty"`
+	VerificationLevel    string `json:"verification_level"`
+	LastVerifiedAt       string `json:"last_verified_at,omitempty"`
 	// UpgradeAvailable: switched, not drifted, but what the current Bridge
 	// writes has moved on (model discovery keys missing, or the Codex
 	// executables changed since the model catalog was validated). The App
@@ -156,7 +156,8 @@ type globalManifest struct {
 	VerifiedManagedSHA256 string          `json:"verified_managed_sha256,omitempty"` // schema 2
 	VerifiedConfigSHA256  string          `json:"verified_config_sha256,omitempty"`  // schema 1 only
 	// ModelCatalog records the last Codex model catalog decision (codex_catalog.go).
-	ModelCatalog *codexCatalogRecord `json:"model_catalog,omitempty"`
+	ModelCatalog   *codexCatalogRecord   `json:"model_catalog,omitempty"`
+	DesktopCatalog *claudeDesktopCatalog `json:"desktop_catalog,omitempty"`
 }
 
 // claudeGlobalOriginal keeps the pre-switch value of every settings.json key
@@ -319,13 +320,25 @@ func (m *Manager) globalUpgradeAvailable(targetID string, item globalManifest, c
 			return false
 		}
 		enabled, _ := root["modelDiscoveryEnabled"].(bool)
-		// An entry switched before 2026-09-15 still pins the picker to the
-		// profile's one model.
-		_, pinned := root["inferenceModels"]
-		// An entry switched before 2026-09-17 shows the machine name instead
-		// of "ReadyAgent" in the app's account area.
 		name, _ := root["deploymentDisplayName"].(string)
-		return !enabled || pinned || name == ""
+		if !enabled || name == "" {
+			return true
+		}
+		for _, targets := range m.profiles {
+			profile, ok := targets[targetID]
+			if ok && profile.Version == item.ProfileVersion && profile.BaseURL == root["inferenceGatewayBaseUrl"] {
+				if item.DesktopCatalog != nil {
+					profile.DesktopModels = item.DesktopCatalog.Models
+				} else if len(profile.DesktopModels) == 0 {
+					continue
+				}
+				desired, err := m.renderClaudeDesktopConfig(profile)
+				return err != nil || !sameManagedRegion(targetID, config.Bytes, desired)
+			}
+		}
+		// Older discovery-only profiles must not pin the picker to one model.
+		_, pinned := root["inferenceModels"]
+		return pinned
 	case familyCodex:
 		return m.codexCatalogStale(item) || codexAnalyticsOffStale(item, config.Bytes) || codexImageGenerationHeaderMissing(config.Bytes)
 	default:
@@ -757,7 +770,7 @@ func (m *Manager) isReadyAgentGateway(targetID, baseURL string) bool {
 }
 
 // planGlobalLocked prepares a switch or restore plan. The caller holds m.mu.
-func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID, planType string, prebuiltCatalog *codexCatalogResult) (Plan, error) {
+func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID, planType string, prebuiltCatalog *codexCatalogResult, refresh *claudeDesktopCatalog) (Plan, error) {
 	configPath := m.globalConfigPath(targetID)
 	manifestPath := m.globalManifestPath(targetID)
 	configBefore, err := m.snapshot(configPath, false)
@@ -808,6 +821,20 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			return Plan{}, ErrProfileUnavailable
 		}
 		recorded, switched := decodeGlobalManifest(targetID, manifestBefore.Bytes)
+		var desktopCatalog *claudeDesktopCatalog
+		if targetID == TargetClaudeDesktop && switched && recorded.ProfileVersion == profile.Version {
+			desktopCatalog = recorded.DesktopCatalog
+		}
+		if refresh != nil {
+			if !switched || recorded.ProfileVersion != refresh.ProfileVersion || profile.Version != refresh.ProfileVersion ||
+				m.globalDrifted(targetID, recorded, configBefore) {
+				return Plan{}, ErrPreconditionChanged
+			}
+			desktopCatalog = refresh
+		}
+		if desktopCatalog != nil {
+			profile.DesktopModels = desktopCatalog.Models
+		}
 		// B3: a ReadyAgent-routed file without a record is taken over. The switch
 		// renders from that file minus ReadyAgent's region, and that is also what
 		// the manifest records as the pre-switch original, so a later restore
@@ -857,6 +884,9 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			if err != nil {
 				return Plan{}, err
 			}
+			if refresh != nil && !claudeDesktopEntrySelected(metaBefore) {
+				return Plan{}, ErrPreconditionChanged
+			}
 			metaDesired, metaOriginal, err := m.claudeDesktopMetaSwitch(metaBefore)
 			if err != nil {
 				return Plan{}, err
@@ -887,7 +917,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			Public: public, ExpiresAt: expiresAt, Installation: installation, Authorization: authorization, HelperInfo: helperInfo,
 			ConfigPath: configPath, ManifestPath: manifestPath, Desired: desired, ConfigBefore: configBefore, ManifestBefore: manifestBefore,
 			Global: true, GlobalOriginal: original, Extra: extra, AdoptedOriginal: adoptedOriginal,
-			CodexCatalog: codexCatalog, CatalogBefore: catalogBefore,
+			DesktopCatalog: desktopCatalog, CodexCatalog: codexCatalog, CatalogBefore: catalogBefore,
 		}
 		return public, nil
 	case PlanTypeRestoreGlobal:
@@ -1045,7 +1075,7 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 		manifest := globalManifest{
 			SchemaVersion: globalManifestSchema, TargetID: manifestOwner(targetID), ProfileVersion: plan.Public.ProfileVersion,
 			FileKind: globalFileKind(targetID), AppliedSHA256: digest(plan.Desired), ManagedSHA256: managed, BackupFile: backupName,
-			OriginalExisted: backupSource.Exists, Original: plan.GlobalOriginal,
+			OriginalExisted: backupSource.Exists, Original: plan.GlobalOriginal, DesktopCatalog: plan.DesktopCatalog,
 		}
 		if plan.CodexCatalog != nil {
 			record := plan.CodexCatalog.Record

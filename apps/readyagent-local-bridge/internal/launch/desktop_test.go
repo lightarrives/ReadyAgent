@@ -26,6 +26,7 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 	home := t.TempDir()
 	bundle := writeFakeBundle(t, filepath.Join(home, "Applications", "Claude.app"))
 	var opened []string
+	refreshed := false
 	terminalOpened := false
 	manager := mustManager(t, ManagerConfig{
 		HomeDir: home,
@@ -38,9 +39,16 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 			}
 			return Installation{TargetID: targetID, InstallationID: installationID, Executable: bundle, Version: "1.46388.4"}, nil
 		},
-		OpenTerminal:    func(context.Context, string) error { terminalOpened = true; return nil },
-		OpenApplication: func(_ context.Context, path string) error { opened = append(opened, path); return nil },
-		Now:             func() time.Time { return time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC) },
+		OpenTerminal:            func(context.Context, string) error { terminalOpened = true; return nil },
+		BeforeOpenClaudeDesktop: func(_ context.Context, installationID string) { refreshed = installationID == "claude-desktop-install" },
+		OpenApplication: func(_ context.Context, path string) error {
+			if !refreshed {
+				t.Fatal("opened Claude before refreshing its catalog")
+			}
+			opened = append(opened, path)
+			return nil
+		},
+		Now: func() time.Time { return time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC) },
 	})
 
 	plan, err := manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeOfficial})

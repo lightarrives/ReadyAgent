@@ -6,6 +6,30 @@ import (
 	"testing"
 )
 
+func TestDesktopModelDiscoveryUsesTheAppliedProfileKey(t *testing.T) {
+	m := &CommunityManager{backend: &memoryItemBackend{}}
+	ctx := context.Background()
+	settings := BYOKSettings{TargetID: TargetClaudeCLI, BaseURL: "https://one.example", Model: "claude-test", APIKey: "key-one", Save: true}
+	first, err := m.Settings(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.APIKey = "key-two"
+	second, err := m.Settings(ctx, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.KeyForProfile(ctx, TargetClaudeDesktop, settings.BaseURL, first.ProfileVersion); !errors.Is(err, ErrAuthorizationMissing) {
+		t.Fatal("stale revision accepted")
+	}
+	if _, err := m.KeyForProfile(ctx, TargetClaudeDesktop, "https://other.example", second.ProfileVersion); !errors.Is(err, ErrAuthorizationMissing) {
+		t.Fatal("wrong gateway accepted")
+	}
+	if key, err := m.KeyForProfile(ctx, TargetClaudeDesktop, settings.BaseURL, second.ProfileVersion); err != nil || key != settings.APIKey {
+		t.Fatal("current desktop key unavailable")
+	}
+}
+
 func TestCommunityKeyStaysBoundToAddress(t *testing.T) {
 	m := &CommunityManager{backend: &memoryItemBackend{}}
 	ctx := context.Background()

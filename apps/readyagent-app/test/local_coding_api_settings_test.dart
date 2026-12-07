@@ -26,10 +26,12 @@ class FakeSession implements LocalCodingBridgeSession, LocalCodingBYOKSession {
       {required LocalCodingTarget target,
       String? baseUrl,
       String? model,
+      List<String>? desktopModels,
       String? apiKey,
       bool save = false,
       bool delete = false}) async {
-    if (save) saved = {'url': baseUrl, 'model': model, 'key': apiKey};
+    if (save) saved = {'url': baseUrl, 'model': model, 'key': apiKey,
+      if (desktopModels != null) 'desktop_models': desktopModels};
     return {
       'base_url': existing ? 'https://model.example/v1' : '',
       'model': existing ? 'gpt-demo' : '',
@@ -119,7 +121,9 @@ void main() {
             enabled: true, keyVerified: true,
             baseUrl: claude ? 'https://api.beeaicloud.com/v1' : 'https://model.example/v1',
             models: [
-              AiModelConfig(id: 'm', modelId: 'gpt-demo', displayName: '测试模型')
+              AiModelConfig(id: 'm', modelId: 'gpt-demo', displayName: '测试模型'),
+              if (claude) AiModelConfig(id: 's', modelId: 'claude-sonnet-5-5', displayName: 'Sonnet'),
+              if (claude) AiModelConfig(id: 'h', modelId: 'claude-haiku-5-5', displayName: 'Haiku', enabled: false)
             ])
       ]);
       if (scenario != 6) await store.setApiKey('api-settings-test', 'test-only-key');
@@ -185,6 +189,7 @@ void main() {
         expect(factory.session.saved, isNull);
       } else {
         expect(factory.session.saved, {
+          if (claude) 'desktop_models': ['claude-sonnet-5-5'],
           'url': expectedUrl,
           'model': 'gpt-demo',
           'key': 'test-only-key'

@@ -99,9 +99,10 @@ const (
 // the alias the managed configuration pins so the CLI never falls back to a
 // publisher default the gateway does not serve.
 type GatewayProfile struct {
-	Version string
-	BaseURL string
-	Model   string
+	DesktopModels []string
+	Version       string
+	BaseURL       string
+	Model         string
 }
 
 type AuthorizationProfile struct {
@@ -249,8 +250,9 @@ type pendingPlan struct {
 	Extra *extraFile
 	// CodexCatalog is the model catalog decision a Codex switch applies, and
 	// CatalogBefore the catalog file it expects to find (codex_catalog.go).
-	CodexCatalog  *codexCatalogResult
-	CatalogBefore fileSnapshot
+	DesktopCatalog *claudeDesktopCatalog
+	CodexCatalog   *codexCatalogResult
+	CatalogBefore  fileSnapshot
 }
 
 // extraFile is a secondary file a global plan writes (or removes) together
@@ -523,7 +525,7 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if planType == PlanTypeSwitchGlobal || planType == PlanTypeRestoreGlobal {
-		return m.planGlobalLocked(ctx, targetID, installationID, planType, codexCatalog)
+		return m.planGlobalLocked(ctx, targetID, installationID, planType, codexCatalog, nil)
 	}
 
 	installation, err := m.resolveInstallation(ctx, targetID, installationID)

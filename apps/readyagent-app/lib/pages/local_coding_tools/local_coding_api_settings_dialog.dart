@@ -21,6 +21,8 @@ import 'package:readyagent_core/chat/chat_models.dart';
 import 'package:go_router/go_router.dart';
 import 'package:readyagent_client/routes/route_paths.dart';
 
+import 'local_coding_service_selection.dart' show beeBridgeDesktopModels;
+
 Future<bool?> showLocalCodingApiSettings(
   BuildContext context,
   LocalCodingVendor vendor, {
@@ -260,6 +262,7 @@ class _ApiSettingsState extends State<_ApiSettings> {
           save: true,
           baseUrl: expectedUrl,
           model: expectedModel,
+          desktopModels: beeBridgeDesktopModels(widget.vendor, option.provider, option.model.modelId),
           apiKey: apiKey);
       if (mounted) Navigator.of(context).pop(true);
     } finally {

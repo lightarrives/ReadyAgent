@@ -43,3 +43,29 @@ func TestListRejectsAnEmptyOrMalformedList(t *testing.T) {
 		server.Close()
 	}
 }
+
+func TestListAvailableReplacesOnlyWithCompleteResults(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		want     []string
+		invalid  bool
+	}{
+		{`{"data":[]}`, []string{"claude-first"}, false},
+		{`{"data":[{"id":"claude-next"}]}`, []string{"claude-first", "claude-next"}, false},
+		{`{"error":"invalid"}`, nil, true},
+		{`{"data":[{"id":"oops"}],"has_more":true,"last_id":"c"}`, nil, true},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("after") == "c" {
+				_, _ = w.Write([]byte(tc.response))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-first"}],"has_more":true,"last_id":"c"}`))
+		}))
+		ids, err := ListAvailable(context.Background(), server.Client(), server.URL+"/v1", "key")
+		server.Close()
+		if (err != nil) != tc.invalid || !reflect.DeepEqual(ids, tc.want) {
+			t.Fatalf("got %v, %v", ids, err)
+		}
+	}
+}
