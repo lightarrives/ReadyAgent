@@ -21,7 +21,7 @@ import (
 func TestRegistrationWorkerProtocol(t *testing.T) {
 	cases := []string{"disconnect", "invalid command", "wrong hash", "unsigned package"}
 	if os.Getenv("ZB_MSIX") != "" {
-		cases = append(cases, "verified package")
+		cases = append(cases, "verified package", "wrong signer")
 	}
 	for _, test := range cases {
 		t.Run(test, func(t *testing.T) {
@@ -44,7 +44,8 @@ func TestRegistrationWorkerProtocol(t *testing.T) {
 			}
 			asset := Asset{PackageName: "OpenAI.Codex", Version: "26.930.7945", Arch: ArchX64, SignerName: "test", Sources: []Source{{Layout: LayoutMSIX, Size: int64(len(payload)), SHA256: digest}}}
 			sentinel := filepath.Join(t.TempDir(), "verified.txt")
-			if test == "verified package" {
+			realPackage := test == "verified package" || test == "wrong signer"
+			if realPackage {
 				path = os.Getenv("ZB_MSIX")
 				identity, err := readAppxIdentity(path)
 				if err != nil {
@@ -56,11 +57,14 @@ func TestRegistrationWorkerProtocol(t *testing.T) {
 				}
 				asset.PackageName, asset.Version, asset.Arch = identity.Name, identity.Version[:strings.LastIndex(identity.Version, ".")], identity.Arch
 				asset.SignerName = os.Getenv("ZB_SIGNER")
+				if test == "wrong signer" {
+					asset.SignerName = "Unexpected Publisher"
+				}
 				asset.Sources = []Source{{Layout: LayoutMSIX, Size: size, SHA256: digest}}
 			}
 			script := packageRegistrationScript(asset, path, ModeInstall, pipeName, account.Uid)
 			script = strings.Replace(script, "    # Only a numeric", "    Write-Output $_.Exception.Message\n    # Only a numeric", 1)
-			if test == "verified package" {
+			if realPackage {
 				// Only the final OS registration is intercepted in this test.
 				script = "function Add-AppxPackage { param($Path, $ErrorAction) $locked=$false; try { $h=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite); $h.Dispose() } catch [IO.IOException] { $locked=$true }; if(-not $locked){throw 'package was writable'}; [IO.File]::WriteAllText(" + psQuote(sentinel) + ",'verified and locked') };\n" + script
 			}
@@ -86,10 +90,17 @@ func TestRegistrationWorkerProtocol(t *testing.T) {
 				t.Fatalf("ready=%q err=%v", line, err)
 			}
 			// No package exists yet. Readiness must precede even the download.
-			if _, err := os.Stat(path); test != "verified package" && !os.IsNotExist(err) {
+			if _, err := os.Stat(path); !realPackage && !os.IsNotExist(err) {
 				t.Fatal("package unexpectedly exists")
 			}
 			switch test {
+			case "wrong signer":
+				if err := worker.Register(ctx); err != registrationSignatureError("publisher mismatch") {
+					t.Fatalf("expected a publisher mismatch, got %v", err)
+				}
+				if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+					t.Fatal("wrong publisher reached registration")
+				}
 			case "verified package":
 				if err := worker.Register(ctx); err != nil {
 					<-done
@@ -115,7 +126,7 @@ func TestRegistrationWorkerProtocol(t *testing.T) {
 				t.Fatal("worker survived cancellation or rejection")
 			case <-done:
 				want := 0
-				if test == "wrong hash" || test == "unsigned package" {
+				if test == "wrong hash" || test == "unsigned package" || test == "wrong signer" {
 					want = 3
 				}
 				if code != want || runErr != nil {

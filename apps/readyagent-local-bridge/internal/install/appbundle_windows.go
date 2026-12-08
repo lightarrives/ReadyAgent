@@ -178,6 +178,12 @@ func processRunsUnder(root string) (bool, error) {
 	if !filepath.IsAbs(root) {
 		return false, errUnsafePath
 	}
+	// A fresh MSIX has no package directory. Starting PowerShell to enumerate
+	// every process here can outlast the client's install.plan deadline on a
+	// cold Windows machine. An inaccessible directory still needs the check.
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return false, nil
+	}
 	prefix := strings.TrimRight(filepath.Clean(root), `\`) + `\`
 	script := "$root = " + psQuote(prefix) + "; $n = 0; " +
 		"foreach ($p in Get-Process) { $path = $null; try { $path = $p.Path } catch { $path = $null }; " +

@@ -36,7 +36,14 @@ try {
     $matches = @($allowed | Where-Object { $_.size -eq $package.Length -and $_.hash -ceq $digest })
     if ($matches.Count -eq 0) { throw 'Package integrity mismatch' }
     $signature = Get-AuthenticodeSignature -LiteralPath __PACKAGE_PATH__
-    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne __SIGNER__) { throw 'Package signature mismatch' }
+    if ($signature.Status -ne 'Valid') {
+        $writer.WriteLine('signature:' + [int]$signature.Status)
+        exit 3
+    }
+    if ($null -eq $signature.SignerCertificate -or $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne __SIGNER__) {
+        $writer.WriteLine('signature:publisher')
+        exit 3
+    }
     Add-Type -AssemblyName System.IO.Compression
     $package.Position = 0
     $archive = New-Object System.IO.Compression.ZipArchive($package, [System.IO.Compression.ZipArchiveMode]::Read, $true)

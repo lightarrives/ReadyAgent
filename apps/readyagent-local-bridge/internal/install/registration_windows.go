@@ -46,12 +46,32 @@ type registrationHRESULT string
 
 func (hr registrationHRESULT) Error() string { return "Windows HRESULT " + string(hr) }
 
+type registrationSignatureError string
+
+func (s registrationSignatureError) Error() string { return "Windows Authenticode: " + string(s) }
+
 func registrationReply(line string) error {
 	if line == "ok" {
 		return nil
 	}
 	if match := workerHRESULT.FindStringSubmatch(line); match != nil {
 		return registrationHRESULT(match[1])
+	}
+	switch line {
+	case "signature:1":
+		return registrationSignatureError("UnknownError")
+	case "signature:2":
+		return registrationSignatureError("NotSigned")
+	case "signature:3":
+		return registrationSignatureError("HashMismatch")
+	case "signature:4":
+		return registrationSignatureError("NotTrusted")
+	case "signature:5":
+		return registrationSignatureError("NotSupportedFileFormat")
+	case "signature:6":
+		return registrationSignatureError("Incompatible")
+	case "signature:publisher":
+		return registrationSignatureError("publisher mismatch")
 	}
 	return errors.New("unexpected package registration response")
 }

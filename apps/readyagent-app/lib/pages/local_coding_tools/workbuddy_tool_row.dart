@@ -195,7 +195,7 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           LayoutBuilder(builder: (context, box) {
-            if (box.maxWidth >= 800) {
+            if (box.maxWidth >= _toolTableMinWidth) {
               return ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 84),
                   child: _ToolColumns(

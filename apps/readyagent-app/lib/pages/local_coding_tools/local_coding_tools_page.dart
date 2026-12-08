@@ -214,7 +214,8 @@ class _ToolsContent extends ConsumerWidget {
             clipBehavior: Clip.antiAlias,
             child: Column(children: [
               LayoutBuilder(builder: (context, constraints) {
-                if (constraints.maxWidth < 840) return const SizedBox.shrink();
+                // The header and each tool have 8 logical pixels on each side.
+                if (constraints.maxWidth - 16 < _toolTableMinWidth) return const SizedBox.shrink();
                 final scheme = Theme.of(context).colorScheme;
                 return Container(
                   margin: const EdgeInsets.fromLTRB(8, 6, 8, 0),
@@ -298,26 +299,32 @@ class _PendingDesktopAction extends StatelessWidget {
   );
 }
 
+const double _toolTableMinWidth = 680;
+
 /// Header and tool rows share column widths; compact windows use labelled rows.
 class _ToolColumns extends StatelessWidget {
   const _ToolColumns({required this.identity, required this.version,
     required this.service, required this.connection, required this.actions});
   final Widget identity, version, service, connection, actions;
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+    final compact = box.maxWidth < 800;
+    final gap = SizedBox(width: compact ? 6 : 10);
+    return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 10),
     child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
       Expanded(flex: 60, child: identity),
-      const SizedBox(width: 10),
-      SizedBox(width: 110, child: version),
-      const SizedBox(width: 10),
-      SizedBox(width: 196, child: service),
-      const SizedBox(width: 10),
+      gap,
+      SizedBox(width: compact ? 86 : 110, child: version),
+      gap,
+      SizedBox(width: compact ? 144 : 196, child: service),
+      gap,
       SizedBox(width: 108, child: connection),
-      const SizedBox(width: 10),
+      gap,
       SizedBox(width: 112, child: actions),
     ]),
   );
+  });
 }
 
 // 配置线索不能代替失败证据;新成功 operation 优先于之前批次的失败。
@@ -503,7 +510,7 @@ class _VendorCard extends ConsumerWidget {
         children: [
           if (source == null)
             LayoutBuilder(builder: (context, box) {
-              if (box.maxWidth < 800) {
+              if (box.maxWidth < _toolTableMinWidth) {
                 return Column(children: [
                   _ToolCardHeader(vendor: vendor),
                   _SkeletonCardBody(vendor: vendor, progress: progress!),
@@ -1116,7 +1123,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final notice = _switchingService ? null : _notice();
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth >= 800) {
+        if (constraints.maxWidth >= _toolTableMinWidth) {
           final meta = _brand(vendor);
           final software = facts.software();
           final note = notice ?? _note();

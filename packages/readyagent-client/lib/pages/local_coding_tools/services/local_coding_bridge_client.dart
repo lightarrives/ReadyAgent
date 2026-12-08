@@ -988,8 +988,11 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
       await _call(
         'operation.get',
         {'operation_id': operationId},
-        // 轮询用短超时,长操作本身由信封表达。
-        timeout: const Duration(seconds: 5),
+        // A timeout tears down the process that owns the running install.
+        // Allow for slow Windows I/O and the transition to the UAC desktop.
+        timeout: Platform.isWindows
+            ? const Duration(minutes: 1)
+            : const Duration(seconds: 5),
       ),
       LocalCodingOperation.fromJson,
     );

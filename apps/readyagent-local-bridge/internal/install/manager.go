@@ -1011,7 +1011,10 @@ func (m *Manager) checkState(state detect.State, chosen selection, mode string) 
 	default:
 		return ErrInvalidInput
 	}
-	if chosen.asset.IsBundle() {
+	// A first MSIX registration can reuse an identical package that another
+	// user is running. Windows owns deployment and checks package use itself.
+	firstMSIXRegistration := mode == ModeInstall && chosen.asset.Primary().Layout == LayoutMSIX
+	if chosen.asset.IsBundle() && !firstMSIXRegistration {
 		if err := m.bundleInUse(chosen.asset, m.layoutFor(chosen.asset)); err != nil {
 			return operation.Fail(installCode(targetID, inUseReason(err)), err)
 		}
@@ -1154,6 +1157,11 @@ func (m *Manager) hasConflict(asset Asset, paths layout, mode string) bool {
 		}
 		if !expectedKind {
 			return true
+		}
+		if paths.locationKind == installLocationKindWindowsApps {
+			// Windows shares the staged MSIX directory across users. AppX handles
+			// registration for this user and verifies the incoming signed package.
+			return false
 		}
 		// A fresh install only tolerates its own leftover: exactly the locked
 		// version, complete, at the locked path (resumed, see Execute).

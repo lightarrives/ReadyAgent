@@ -125,13 +125,9 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 		return nil, m.mapPlaceError(targetID, err)
 	}
 	defer os.Remove(packagePath)
-	if err := m.bundleTools.VerifyBundle(ctx, packagePath, asset.SignerName); err != nil {
-		debugLog("installPackage %s: signature check failed: %v", targetID, err)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, m.mapPlaceError(targetID, errPublisherMismatch)
-	}
+	// Register verifies Authenticode and the pinned signer on the locked
+	// package. Checking here as well ran the same slow Windows trust lookup
+	// twice and reported its shorter process timeout as a publisher mismatch.
 	identity, err := readAppxIdentity(packagePath)
 	debugLog("installPackage %s: identity=%+v err=%v want name=%s version=%s. arch=%s", targetID, identity, err, asset.PackageName, asset.Version, windowsPackageArch(asset.Arch))
 	if err != nil || identity.Name != asset.PackageName || !strings.HasPrefix(identity.Version, asset.Version+".") ||
@@ -145,6 +141,10 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		var signature registrationSignatureError
+		if errors.As(err, &signature) {
+			return nil, operation.FailDetail(installCode(targetID, "PUBLISHER_MISMATCH"), signature.Error(), err)
 		}
 		var hr registrationHRESULT
 		if errors.As(err, &hr) {

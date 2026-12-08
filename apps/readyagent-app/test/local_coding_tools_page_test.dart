@@ -149,7 +149,7 @@ void main() {
     final service = _FakeOperations(inspect: () async => _snapshot(authorized: false));
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    for (final width in [1200.0, 900.0, 700.0]) {
+    for (final width in [1200.0, 900.0, 790.0, 750.0, 700.0]) {
       tester.view.physicalSize = Size(width, 1400);
       await tester.pumpAndSettle();
       expect(find.text('本地开发工具'), findsOneWidget);
@@ -157,12 +157,14 @@ void main() {
       expect(find.text('Claude'), findsOneWidget);
       expect(find.text('打开桌面端'), findsNWidgets(2));
       expect(tester.takeException(), isNull);
-      if (width >= 900) {
+      if (width >= 750) {
         expect(find.text('工具'), findsOneWidget);
         final codex = find.byKey(const ValueKey('tool-service-codex'));
         final claude = find.byKey(const ValueKey('tool-service-claude'));
         expect(tester.getTopLeft(codex).dx, tester.getTopLeft(claude).dx);
         expect(tester.getTopLeft(find.text('模型服务')).dx, tester.getTopLeft(codex).dx);
+      } else {
+        expect(find.text('软件状态'), findsWidgets);
       }
     }
   });

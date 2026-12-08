@@ -52,6 +52,18 @@ func TestWindowsRealPackageVerification(t *testing.T) {
 	}
 }
 
+func TestMissingWindowsPackageDoesNotLaunchProcessScan(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root) // The test fails if the scan tries to start PowerShell.
+	inUse, err := processRunsUnder(filepath.Join(root, "OpenAI.Codex_not_installed"))
+	if err != nil || inUse {
+		t.Fatalf("processRunsUnder(missing) = %v, %v", inUse, err)
+	}
+	if _, err := processRunsUnder(root); err == nil {
+		t.Fatal("existing directory must still be checked")
+	}
+}
+
 func TestWindowsBundleToolsAnswerOnTheRealMachine(t *testing.T) {
 	// An empty scratch folder runs nothing; the signature check refuses an
 	// unsigned file; the elevation probe answers something for this account.

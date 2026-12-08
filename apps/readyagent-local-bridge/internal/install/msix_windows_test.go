@@ -8,8 +8,28 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestStagedMSIXDirectoryAllowsAnotherUserToInstall(t *testing.T) {
+	m := &Manager{}
+	asset := Asset{TargetID: TargetCodexDesktop}
+	paths := layout{baseDir: t.TempDir(), fileName: "OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0", bundle: true, locationKind: installLocationKindWindowsApps}
+	if err := os.Mkdir(paths.finalPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if m.hasConflict(asset, paths, ModeInstall) {
+		t.Fatal("a staged MSIX directory must allow per-user registration")
+	}
+	paths.fileName = "unexpected-file"
+	if err := os.WriteFile(filepath.Join(paths.baseDir, paths.fileName), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.hasConflict(asset, paths, ModeInstall) {
+		t.Fatal("an unexpected file at the package path must remain a conflict")
+	}
+}
 
 func TestRegistrationReportsOnlyNumericWorkerStatus(t *testing.T) {
 	if registrationReply("ok") != nil {
