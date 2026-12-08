@@ -272,3 +272,21 @@ func TestInstallDownloadsFromFastestSourceWhenOfficialIsSlow(t *testing.T) {
 	}
 	f.assertNoScratch(t)
 }
+
+func TestDesktopMirrorStartsBeforeProbingOtherSources(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	client := newDownloadClient(server.Client().Transport, []string{"127.0.0.1"}, "test")
+	sources := []Source{
+		{Kind: SourceKindDesktopMirror, URL: server.URL + "/mirror"},
+		{Kind: SourceKindOfficial, URL: server.URL + "/publisher"},
+	}
+	got := client.rankSources(context.Background(), sources)
+	if requests.Load() != 0 || len(got) != 2 || got[0] != sources[0] || got[1] != sources[1] {
+		t.Fatalf("unexpected desktop download order or probes: %+v, probes %d", got, requests.Load())
+	}
+}

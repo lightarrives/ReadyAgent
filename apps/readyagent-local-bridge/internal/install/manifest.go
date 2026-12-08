@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -85,6 +86,7 @@ const (
 	// rests on it: the fixed size, SHA-256 and the publisher's Developer ID
 	// signature are checked exactly as for the official source.
 	SourceKindCommunityMirror = "community_mirror"
+	SourceKindDesktopMirror   = "desktop_mirror"
 	// SourceKindReadyAgentPackage is a package the platform hosts (object storage
 	// behind a Bus redirect, a CDN, or an external https address an operator
 	// entered) and lists in the signed version catalog. It is never a
@@ -172,7 +174,7 @@ func (s Source) Validate() error {
 		}
 	}
 	if (s.Kind != SourceKindOfficial && s.Kind != SourceKindNPMRegistry && s.Kind != SourceKindNPMMirror &&
-		s.Kind != SourceKindCommunityMirror && s.Kind != SourceKindReadyAgentPackage) ||
+		s.Kind != SourceKindCommunityMirror && s.Kind != SourceKindDesktopMirror && s.Kind != SourceKindReadyAgentPackage) ||
 		s.Size <= 0 || !digestOK {
 		return ErrInvalidManifest
 	}
@@ -444,7 +446,7 @@ func DefaultAssets() []Asset {
 			Sources: []Source{{Kind: SourceKindOfficial, Layout: LayoutAppBundleZip, URL: url, Size: size, SHA256: sha256}},
 		}
 	}
-	return []Asset{
+	assets := []Asset{
 		// Codex CLI is installed as the publisher's package tree (bin/codex,
 		// bin/codex-code-mode-host, codex-path/rg, codex-resources/), which
 		// only the @openai/codex platform tarballs carry; the GitHub release
@@ -555,6 +557,12 @@ func DefaultAssets() []Asset {
 					Size:   141495386,
 					SHA256: "05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca",
 				},
+				{
+					Kind: SourceKindCommunityMirror, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-pc-windows-msvc",
+					URL:    "https://downloads.lightarrives.com/tools/windows/x64/05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca/" + codexNPMWinX64,
+					Size:   141495386,
+					SHA256: "05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca",
+				},
 			},
 		},
 		{
@@ -628,6 +636,36 @@ func DefaultAssets() []Asset {
 			},
 		},
 	}
+	for i := range assets {
+		assets[i].preferWindowsDesktopMirror()
+	}
+	return assets
+}
+
+// Only add an R2 object that has been verified against the selected package.
+// New versions from the signed catalog keep their own sources until mirrored.
+func (a *Asset) preferWindowsDesktopMirror() {
+	if a.PlatformName() != PlatformWindows || a.Arch != ArchX64 {
+		return
+	}
+	var filename, digest string
+	switch a.TargetID {
+	case TargetCodexDesktop:
+		filename, digest = "Codex-26.1201.5006-x64.msix", "e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff"
+	case TargetClaudeDesktop:
+		filename, digest = "Claude-1.49585.0-x64.msix", "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca"
+	default:
+		return
+	}
+	for _, source := range a.Sources {
+		if source.Layout == LayoutMSIX && source.SHA256 == digest {
+			source.Kind = SourceKindDesktopMirror
+			source.URL = "https://downloads.lightarrives.com/tools/windows/x64/" + digest + "/" + filename
+			fallbacks := slices.DeleteFunc(a.Sources, func(s Source) bool { return s.URL == source.URL })
+			a.Sources = append([]Source{source}, fallbacks...)
+			return
+		}
+	}
 }
 
 // HostNPMPin is a build-time pinned npmmirror tarball of the bare Claude Code
@@ -675,6 +713,7 @@ func DefaultAllowedHosts() []string {
 		"downloads.claude.ai",
 		"persistent.oaistatic.com",
 		"download.codebuddy.cn",
+		"downloads.lightarrives.com",
 		"registry.npmjs.org",
 		"registry.npmmirror.com",
 		"cdn.npmmirror.com",

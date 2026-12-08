@@ -39,7 +39,7 @@ type probeResult struct {
 // but crawl at tens of KB/s while npm mirrors deliver at tens of MB/s; a
 // reachability-only fallback chain never leaves the slow source.
 func (d *downloadClient) rankSources(ctx context.Context, sources []Source) []Source {
-	if len(sources) < 2 {
+	if len(sources) < 2 || sources[0].Kind == SourceKindDesktopMirror {
 		return sources
 	}
 	window := d.probeWindow

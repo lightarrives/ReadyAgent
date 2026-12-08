@@ -314,6 +314,7 @@ func (m *Manager) catalogAsset(targetID string, version catalog.Version) (Asset,
 			Layout: layout, Member: member,
 		})
 	}
+	asset.preferWindowsDesktopMirror()
 	if err := asset.Validate(); err != nil {
 		return Asset{}, fmt.Errorf("%w: %s %s: %v", catalog.ErrInvalid, targetID, version.Version, err)
 	}

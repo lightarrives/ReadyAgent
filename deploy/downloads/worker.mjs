@@ -2,6 +2,15 @@
 const installer = /^v(\d{1,8}\.\d{1,8}\.\d{1,8})\/(?:[a-f0-9]{64}\/)?ReadyAgent_\1_(?:macos_(?:arm64|x64)\.dmg|windows_x64\.exe)$/;
 const channel = /^channels\/stable\/(?:arm64|x64|windows)\.json$/;
 
+const codexCLI = "tools/windows/x64/05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca/";
+const publicToolFiles = new Set([
+  codexCLI + "codex-0.153.4-win32-x64.tgz",
+  codexCLI + "LICENSE",
+  codexCLI + "NOTICE",
+  "tools/windows/x64/e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff/Codex-26.1201.5006-x64.msix",
+  "tools/windows/x64/dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca/Claude-1.49585.0-x64.msix",
+]);
+
 function rangeFor(request, etag) {
   const validator = request.headers.get("If-Range");
   if (validator && validator !== etag) return null;
@@ -22,7 +31,7 @@ export default {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
     }
     const key = new URL(request.url).pathname.slice(1);
-    const isFile = installer.test(key);
+    const isFile = installer.test(key) || publicToolFiles.has(key);
     if (!isFile && !channel.test(key)) return new Response(null, { status: 404 });
 
     const head = request.method === "HEAD";
@@ -41,6 +50,9 @@ export default {
     object.writeHttpMetadata(headers);
     headers.set("ETag", isFile ? etag : object.httpEtag);
     headers.set("Content-Length", String(object.size));
+    if (publicToolFiles.has(key) && key.endsWith(".tgz")) {
+      headers.set("Link", `</${codexCLI}LICENSE>; rel="license", </${codexCLI}NOTICE>; rel="related"`);
+    }
     if (isFile) headers.set("Accept-Ranges", "bytes");
     if (range && object.range) {
       const offset = range.suffix !== undefined ? Math.max(0, object.size - range.suffix) : range.offset;
