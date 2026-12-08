@@ -114,12 +114,36 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
     if (state == AppLifecycleState.resumed) unawaited(_refreshAndRestore());
   }
 
+  bool _refreshing = false;
+
   Future<void> _refreshAndRestore() async {
-    await ref.read(localCodingToolsProvider.notifier).refreshQuiet();
-    if (!mounted) return;
-    final data = await ref.read(localCodingToolsProvider.future)
-        .then<LocalCodingToolsPageData?>((value) => value, onError: (_, __) => null);
-    if (mounted && data != null) await _restoreDetectedTools(ref, data);
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final notifier = ref.read(localCodingToolsProvider.notifier);
+      await notifier.refreshQuiet();
+      if (!mounted) return;
+      final data = await ref.read(localCodingToolsProvider.future)
+          .then<LocalCodingToolsPageData?>((value) => value, onError: (_, __) => null);
+      if (!mounted || data == null) return;
+      await _restoreDetectedTools(ref, data);
+      for (final vendor in LocalCodingVendor.profileVendors) {
+        if (!mounted) return;
+        final latest = ref.read(localCodingToolsProvider).value;
+        final target = vendor.desktopTarget;
+        if (latest == null || !latest.snapshot.canVerify ||
+            !latest.snapshot.hasTarget(target) || latest.hasRunningBatch(vendor) ||
+            ref.read(_serviceSwitchesProvider).contains(vendor)) {
+          continue;
+        }
+        final row = _VendorCard._rowView(latest, target, latest.batchFor(vendor));
+        if (row.state == _RowState.switchedUnverified) {
+          await notifier.recheckVendor(vendor, formFactor: LocalCodingFormFactor.desktop);
+        }
+      }
+    } finally {
+      _refreshing = false;
+    }
   }
 
   @override
@@ -548,7 +572,7 @@ class _VendorCard extends ConsumerWidget {
     ));
   }
 
-  _RowView _rowView(
+  static _RowView _rowView(
     LocalCodingToolsPageData source,
     LocalCodingTarget target,
     LocalCodingBatch? batch,

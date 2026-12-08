@@ -194,6 +194,13 @@ func claudeDesktopFingerprint(content []byte) (string, error) {
 	return claudeDesktopKeysFingerprint(content, claudeDesktopManagedKeys)
 }
 
+func sameClaudeDesktopConnection(before, after []byte) bool {
+	keys := slices.DeleteFunc(slices.Clone(claudeDesktopManagedKeys), func(key string) bool { return key == "inferenceModels" })
+	oldHash, oldErr := claudeDesktopKeysFingerprint(before, keys)
+	newHash, newErr := claudeDesktopKeysFingerprint(after, keys)
+	return oldErr == nil && newErr == nil && oldHash == newHash
+}
+
 func claudeDesktopKeysFingerprint(content []byte, keys []string) (string, error) {
 	root, err := decodeJSONObject(content)
 	if err != nil {

@@ -172,6 +172,10 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 	profile.DesktopModels = []string{"claude-old"}
 	f.manager.profiles[EnvironmentProd][target] = profile
 	f.switchTo(t, target)
+	verified, err := f.manager.RecordGlobalVerification(ctx, target, f.installs[target].Version)
+	if err != nil || verified.VerificationLevel != VerificationL2 {
+		t.Fatalf("initial verification: %+v, %v", verified, err)
+	}
 	var calls int
 	var response = []string{"gpt-other", "claude-new", profile.Model}
 	var failure error
@@ -200,7 +204,7 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 			t.Fatalf("models %v, want %v", got, want)
 		}
 		status, err := f.manager.GlobalStatus(ctx, target)
-		if err != nil || status.Drifted || status.UpgradeAvailable {
+		if err != nil || status.Drifted || status.UpgradeAvailable || status.VerificationLevel != VerificationL2 || status.LastVerifiedAt != verified.LastVerifiedAt {
 			t.Fatalf("stale after refresh: %+v, %v", status, err)
 		}
 	}

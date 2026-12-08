@@ -1094,6 +1094,17 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 				// the managed region drifted): what "恢复官方配置" must return to
 				// is the pre-ReadyAgent state the first switch recorded, not the
 				// current ReadyAgent-routed lines and their backup.
+				// Desktop L2 verifies the local runtime, gateway and credential helper.
+				// A picker-only change keeps that evidence for the same key and installation.
+				if targetID == TargetClaudeDesktop && previous.VerificationLevel == VerificationL2 &&
+					previous.ProfileVersion == manifest.ProfileVersion && previous.VerifiedVersion == installation.Version &&
+					m.verifiedRegionIntact(targetID, previous, plan.ConfigBefore) &&
+					sameClaudeDesktopConnection(plan.ConfigBefore.Bytes, plan.Desired) {
+					manifest.VerificationLevel = previous.VerificationLevel
+					manifest.VerifiedAt = previous.VerifiedAt
+					manifest.VerifiedVersion = previous.VerifiedVersion
+					manifest.VerifiedManagedSHA256 = managed
+				}
 				manifest.BackupFile = previous.BackupFile
 				manifest.OriginalExisted = previous.OriginalExisted
 				manifest.Original = previous.Original

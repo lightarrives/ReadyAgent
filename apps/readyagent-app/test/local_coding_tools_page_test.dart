@@ -1782,6 +1782,40 @@ void main() {
     expect(find.text('版本管理'), findsNothing);
   });
 
+  testWidgets('进入页面自动补验待检测的 Claude 桌面端，恢复前台时沿用已验证结果', (tester) async {
+    const target = LocalCodingTarget.claudeDesktop;
+    var verified = false;
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      targetStates: const {LocalCodingTarget.codexDesktop: LocalCodingToolUiState.unsupported},
+      desktopCurrentService: LocalCodingCurrentService.readyagent,
+      desktopGlobalVerificationLevel: verified ? 'l2' : 'l1',
+      supportedMethods: const {'verify.execute'},
+    ));
+    service.startVerifyResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.verify,
+        state: LocalCodingOperationState.running, stage: 'l1');
+    service.pollHandler = () {
+      verified = true;
+      return _operation(target: target, kind: LocalCodingOperationKind.verify,
+          state: LocalCodingOperationState.succeeded, stage: 'l2');
+    };
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(service.verifiedTargets, [target]);
+    expect(service.lastVerifyScope, LocalCodingVerifyScope.global);
+    expect(verified, isTrue);
+    expect(find.text('已切换为自定义模型 API，尚未检测服务连接'), findsNothing);
+    expect(find.widgetWithText(FilledButton, '重新检测'), findsNothing);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(service.verifiedTargets, [target]);
+  });
+
   testWidgets('2026-09-15 · 已切换卡片重新检测:不弹进度弹框,验证服务连接显示在卡片里,结果用浮动通知',
       (tester) async {
     final service = _FakeOperations(
