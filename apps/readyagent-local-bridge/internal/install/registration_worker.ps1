@@ -66,7 +66,12 @@ try {
     # Only a numeric system code crosses into the ordinary client. Native error
     # text may contain profile paths and remains in the Windows deployment log.
     if ($null -ne $writer) {
-        try { $writer.WriteLine(('error:0x{0:X8}' -f $_.Exception.HResult)) } catch {}
+        $code = '0x{0:X8}' -f $_.Exception.HResult
+        # Appx cmdlets may wrap the deployment HRESULT in a PowerShell exception.
+        if ($_.InvocationInfo.MyCommand.Name -eq 'Add-AppxPackage' -and $_.Exception.Message -match 'HRESULT\s*[:：]\s*(0x[0-9A-Fa-f]{8})\b') {
+            $code = $Matches[1]
+        }
+        try { $writer.WriteLine("error:$code") } catch {}
     }
     exit 3
 } finally {

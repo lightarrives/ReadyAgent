@@ -350,8 +350,12 @@ func (m *Manager) requirements(asset Asset) Requirements {
 // damaged binary to still occupy the locked path, so that alone is not a
 // conflict there.
 func (m *Manager) requirementsFor(asset Asset, mode string) Requirements {
+	minOS := minOSVersion()
+	if asset.MinOS != "" && catalog.CompareVersions(asset.MinOS, minOS) > 0 {
+		minOS = asset.MinOS
+	}
 	result := Requirements{
-		TargetID: asset.TargetID, Version: asset.Version, Platform: m.platform, Arch: m.arch, MinOS: minOSVersion(),
+		TargetID: asset.TargetID, Version: asset.Version, Platform: m.platform, Arch: m.arch, MinOS: minOS,
 		DownloadSizeBytes: asset.Primary().Size, RequiredFreeBytes: largestSourceSize(asset) * requiredFreeFactor,
 		DownloadHost: asset.Host(), FallbackHosts: asset.FallbackHosts(),
 		InstallLocationKind: installLocationKindUserHom, Issues: []string{},
@@ -362,7 +366,7 @@ func (m *Manager) requirementsFor(asset Asset, mode string) Requirements {
 	}
 	if version, err := m.osVersion(); err == nil {
 		result.OSVersion = version
-		if !osVersionSupported(version) {
+		if !osVersionSupported(version) || (asset.MinOS != "" && catalog.CompareVersions(version, asset.MinOS) < 0) {
 			result.Issues = append(result.Issues, IssueUnsupportedOS)
 		}
 	} else {

@@ -3,9 +3,96 @@
 package install
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"testing"
 )
+
+func TestRegistrationReportsOnlyNumericWorkerStatus(t *testing.T) {
+	if registrationReply("ok") != nil {
+		t.Fatal("successful registration reported an error")
+	}
+	var hr registrationHRESULT
+	if !errors.As(registrationReply("error:0x80073D02"), &hr) || string(hr) != "0x80073D02" {
+		t.Fatal("lost Windows deployment status")
+	}
+	err := registrationReply("error:0x80073D02 private text")
+	if err == nil || errors.As(err, &hr) {
+		t.Fatal("unexpected worker response must not reach the UI")
+	}
+}
+
+func TestPinnedWindowsDesktopRequirements(t *testing.T) {
+	m := &Manager{
+		homeDir: t.TempDir(), platform: PlatformWindows, arch: ArchX64,
+		writable:  func(string) bool { return true },
+		freeBytes: func(string) (uint64, error) { return 10 << 30, nil },
+	}
+	for _, test := range []struct{ target, minimum, older string }{
+		{TargetCodexDesktop, "10.0.19041", "10.0.19040"},
+		{TargetClaudeDesktop, "10.0.18362", "10.0.18361"},
+	} {
+		found := false
+		for _, asset := range DefaultAssets() {
+			if asset.PlatformName() != PlatformWindows || asset.TargetID != test.target {
+				continue
+			}
+			found = true
+			for _, version := range []string{test.older, test.minimum, "10.0.22631"} {
+				m.osVersion = func() (string, error) { return version, nil }
+				r := m.requirements(asset)
+				if r.MinOS != test.minimum || contains(r.Issues, IssueUnsupportedOS) != (version == test.older) {
+					t.Errorf("%s on %s: minimum %s, issues %v", test.target, version, r.MinOS, r.Issues)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing Windows asset %s", test.target)
+		}
+	}
+}
+
+// Opt in before updating the Windows pin. Exercise the actual downloader and
+// publisher checks without registering an app in the developer's profile.
+func TestPinnedCodexMSIXDownload(t *testing.T) {
+	if os.Getenv("READYAGENT_RUN_INSTALL_SMOKE") != "1" {
+		t.Skip("set READYAGENT_RUN_INSTALL_SMOKE=1 to verify the published Windows MSIX")
+	}
+	for _, asset := range DefaultAssets() {
+		if asset.PlatformName() != PlatformWindows || asset.TargetID != TargetCodexDesktop {
+			continue
+		}
+		client := newDownloadClient(&http.Transport{Proxy: nil, ForceAttemptHTTP2: true}, DefaultAllowedHosts(), "ReadyAgent-release-test")
+		file, err := os.CreateTemp(t.TempDir(), "codex-*.msix")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		err = client.fetch(ctx, asset.Primary(), file, nil)
+		closeErr := file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err := authenticodeVerify(ctx, file.Name(), asset.SignerName); err != nil {
+			t.Fatal(err)
+		}
+		id, err := readAppxIdentity(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.Name != asset.PackageName || id.Version != asset.Version+".0" || id.Arch != windowsPackageArch(asset.Arch) || id.RequiresElevation != asset.RequiresElevation {
+			t.Fatalf("downloaded package does not match the Windows pin: %+v", id)
+		}
+		return
+	}
+	t.Fatal("no Windows Codex desktop asset")
+}
 
 func TestAppxManifestDetectsServiceElevation(t *testing.T) {
 	t.Parallel()

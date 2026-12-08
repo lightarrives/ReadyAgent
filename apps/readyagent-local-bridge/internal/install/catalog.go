@@ -285,6 +285,9 @@ func (m *Manager) catalogAsset(targetID string, version catalog.Version) (Asset,
 		BinarySHA256: version.BinarySHA256, FromCatalog: true,
 	}
 	if base.IsBundle() {
+		if version.Version == base.Version {
+			asset.MinOS = base.MinOS
+		}
 		asset.BundleName, asset.BundleIdentifier, asset.TeamIdentifier = base.BundleName, base.BundleIdentifier, base.TeamIdentifier
 		asset.BundleAliases = base.BundleAliases
 		// Windows packages: identity, signer and the elevation need come from

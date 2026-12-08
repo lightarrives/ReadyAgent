@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,6 +80,83 @@ func TestRankSourcesPrefersClearlyFasterMirrorAndKeepsUnreachableLast(t *testing
 	want := []string{SourceKindNPMRegistry, SourceKindOfficial, SourceKindNPMMirror}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("ranked = %v, want %v", got, want)
+	}
+}
+
+func TestShortHTTP200DoesNotOutrankPinnedPackage(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/blocked", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("blocked page"))
+	})
+	mux.HandleFunc("/mirror", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("valid"))
+	})
+	client, server := rankFixture(t, mux)
+	sources := []Source{{URL: server.URL + "/blocked", Size: 5}, {URL: server.URL + "/mirror", Size: 5}}
+	if got := client.rankSources(context.Background(), sources); got[0] != sources[1] {
+		t.Fatalf("first candidate = %s", got[0].URL)
+	}
+}
+
+func TestDownloadWithoutContentLengthVerifiesActualBytes(t *testing.T) {
+	const payload = "pinned bytes"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte(payload))
+	})
+	client, server := rankFixture(t, mux)
+	for _, test := range []struct {
+		expected string
+		err      error
+	}{
+		{payload, nil},
+		{payload[1:], errSizeMismatch},
+		{payload + "x", errSizeMismatch},
+		{strings.ToUpper(payload), errHashMismatch},
+	} {
+		file, err := os.CreateTemp(t.TempDir(), "package")
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := Source{URL: server.URL, Size: int64(len(test.expected)), SHA256: digestOf([]byte(test.expected))}
+		err = client.fetch(context.Background(), source, file, nil)
+		file.Close()
+		if err != test.err {
+			t.Errorf("expected %q: got %v, want %v", test.expected, err, test.err)
+		}
+	}
+}
+
+func TestInterruptedDownloadRestartsOnce(t *testing.T) {
+	const content = "the complete pinned download"
+	for _, recoverable := range []bool{true, false} {
+		var calls atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			if calls.Add(1) == 1 || !recoverable {
+				_, _ = w.Write([]byte("partial"))
+				return
+			}
+			_, _ = w.Write([]byte(content))
+		})
+		client, server := rankFixture(t, mux)
+		file, err := os.CreateTemp(t.TempDir(), "package")
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := Source{URL: server.URL, Size: int64(len(content)), SHA256: digestOf([]byte(content))}
+		ctx := context.Background()
+		err = client.fetch(ctx, source, file, nil)
+		if recoverable && err == nil {
+			err = verifyFile(ctx, file, source)
+		}
+		file.Close()
+		if calls.Load() != 2 || (recoverable && err != nil) || (!recoverable && err != errDownloadFailed) {
+			t.Fatalf("recoverable=%v: %d attempts, error %v", recoverable, calls.Load(), err)
+		}
+		server.Close()
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -36,6 +37,23 @@ type windowsPackageRegistration struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	result registrationProcessResult // published by closing done
+}
+
+// Only the numeric status sent by the worker is suitable for the UI.
+var workerHRESULT = regexp.MustCompile(`^error:(0x[0-9A-Fa-f]{8})$`)
+
+type registrationHRESULT string
+
+func (hr registrationHRESULT) Error() string { return "Windows HRESULT " + string(hr) }
+
+func registrationReply(line string) error {
+	if line == "ok" {
+		return nil
+	}
+	if match := workerHRESULT.FindStringSubmatch(line); match != nil {
+		return registrationHRESULT(match[1])
+	}
+	return errors.New("unexpected package registration response")
 }
 
 func preparePackageRegistration(ctx context.Context, report *operation.Reporter, asset Asset, path, mode string) (packageRegistration, error) {
@@ -172,10 +190,7 @@ func (w *windowsPackageRegistration) Register(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if line != "ok" {
-		return fmt.Errorf("package registration failed: %s", line)
-	}
-	return nil
+	return registrationReply(line)
 }
 
 func (w *windowsPackageRegistration) Close() {

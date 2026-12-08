@@ -118,6 +118,11 @@ func (d *downloadClient) probe(ctx context.Context, source Source) probeResult {
 		d.validateURL(response.Request.URL, fromCatalog) != nil {
 		return result
 	}
+	// A source ignoring Range describes the whole response. A short block
+	// page or stale binary should not outrank a mirror serving the package.
+	if response.StatusCode == http.StatusOK && source.Size > 0 && response.ContentLength >= 0 && response.ContentLength != source.Size {
+		return result
+	}
 	received, _ := io.Copy(io.Discard, io.LimitReader(response.Body, probeBytes))
 	if received <= 0 {
 		return result

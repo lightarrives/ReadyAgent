@@ -146,6 +146,10 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		var hr registrationHRESULT
+		if errors.As(err, &hr) {
+			return nil, operation.FailDetail(installCode(targetID, "REGISTRATION_FAILED"), hr.Error(), err)
+		}
 		return nil, operation.Fail(installCode(targetID, "REGISTRATION_FAILED"), err)
 	}
 	result, err := m.detectInstalled(ctx, report, targetID, asset)

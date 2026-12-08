@@ -102,7 +102,7 @@ const (
 	// Windows desktop packages (M3-W, spike 2026-09-10). MSIX versions are
 	// four-part (1.49585.0.0); the Bridge compares the first three, which is
 	// what the publishers call the release.
-	LockedCodexDesktopVersionWindows  = "26.903.8094"
+	LockedCodexDesktopVersionWindows  = "26.1201.5006"
 	LockedClaudeDesktopVersionWindows = "1.49585.0"
 )
 
@@ -205,6 +205,7 @@ type Asset struct {
 	Platform string
 	Arch     string
 	Version  string
+	MinOS    string // Minimum declared by this specific pinned package, if known.
 	Source   string
 	// BinarySHA256 is the locked hash of the installed executable itself. When
 	// set, every source must yield exactly these bytes.
@@ -588,15 +589,11 @@ func DefaultAssets() []Asset {
 		claudeDesktop(ArchX64),
 		codexDesktop(ArchARM64, codexDesktopARM, 534731967, "d948dc36b8358f5a2924b033fbf08398eea7860dc9e97cb5ab9b354490283a0a"),
 		codexDesktop(ArchX64, codexDesktopX64, 494464945, "5a8eb9bca0c021b994e56c93ef3502bdbc105975bcb83f99aef40f2ae56d48cc"),
-		// Windows desktop packages (M3-W, 2026-09-10 spike on the Windows test
-		// machine): Claude Desktop is Anthropic's own MSIX (also re-hosted by
-		// the community mirror, same bytes); the Codex desktop on Windows is
-		// the ChatGPT app, a Store-signed MSIX OpenAI publishes for enterprise
-		// deployment on a stable link (its hash moves when OpenAI ships a new
-		// build; the signed version catalog is the durable channel).
+		// Use the versioned MSIX URLs from the publishers. OpenAI's top-level
+		// ChatGPT-x64.msix changes independently of the compiled size and hash.
 		{
 			TargetID: TargetClaudeDesktop, Platform: PlatformWindows, Arch: ArchX64, Version: LockedClaudeDesktopVersionWindows, Source: SourceOfficialAnthropic,
-			PackageName: "Claude", PackagePublisherID: "pzs8sxrjxfjjc", SignerName: "Anthropic, PBC", RequiresElevation: true,
+			MinOS: "10.0.18362", PackageName: "Claude", PackagePublisherID: "pzs8sxrjxfjjc", SignerName: "Anthropic, PBC", RequiresElevation: true,
 			Sources: []Source{
 				{
 					Kind: SourceKindOfficial, Layout: LayoutMSIX,
@@ -620,13 +617,13 @@ func DefaultAssets() []Asset {
 		},
 		{
 			TargetID: TargetCodexDesktop, Platform: PlatformWindows, Arch: ArchX64, Version: LockedCodexDesktopVersionWindows, Source: SourceOfficialOpenAI,
-			PackageName: "OpenAI.Codex", PackagePublisherID: "2p2nqsd0c76g0", SignerName: "50BDFD77-8903-4850-9FFE-6E8522F64D5B",
+			MinOS: "10.0.19041", PackageName: "OpenAI.Codex", PackagePublisherID: "2p2nqsd0c76g0", SignerName: "50BDFD77-8903-4850-9FFE-6E8522F64D5B", RequiresElevation: true,
 			Sources: []Source{
 				{
 					Kind: SourceKindOfficial, Layout: LayoutMSIX,
-					URL:    "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix",
-					Size:   769792128,
-					SHA256: "f8a845dd58f177fbcd71b01c7831d742fc90855e4b207ee2d8ce3ab5f9bcc30f",
+					URL:    "https://persistent.oaistatic.com/codex-app-prod/releases/" + LockedCodexDesktopVersionWindows + ".0/ChatGPT-x64.msix",
+					Size:   727816422,
+					SHA256: "e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff",
 				},
 			},
 		},

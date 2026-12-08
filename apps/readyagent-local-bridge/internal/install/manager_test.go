@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -865,6 +866,25 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 		for _, asset := range DefaultAssets() {
 			if asset.PlatformName() == platform && asset.TargetID == TargetCodexCLI && asset.Arch == ArchX64 && asset.PlatformName() != platform {
 				t.Fatalf("platform filter mismatch for %s", platform)
+			}
+		}
+	}
+}
+
+// Upstream latest links can change while an older ReadyAgent still uses the
+// size and hash from its release. Check mirrors as well as primary sources.
+func TestWindowsEmployeeToolsUseVersionedDownloads(t *testing.T) {
+	for _, asset := range DefaultAssets() {
+		if asset.PlatformName() != PlatformWindows || asset.TargetID == TargetWorkBuddyDesktop {
+			continue
+		}
+		for _, source := range asset.Sources {
+			location, err := url.Parse(source.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(location.Path, asset.Version) {
+				t.Errorf("%s source path %q is missing locked version %s", asset.TargetID, location.Path, asset.Version)
 			}
 		}
 	}

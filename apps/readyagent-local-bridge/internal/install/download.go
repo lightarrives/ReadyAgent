@@ -26,10 +26,11 @@ const (
 )
 
 var (
-	errDownloadFailed = errors.New("install: download failed")
-	errSizeMismatch   = errors.New("install: size mismatch")
-	errHashMismatch   = errors.New("install: hash mismatch")
-	errHostDenied     = errors.New("install: download host denied")
+	errDownloadFailed  = errors.New("install: download failed")
+	errInterruptedBody = errors.New("install: interrupted download body")
+	errSizeMismatch    = errors.New("install: size mismatch")
+	errHashMismatch    = errors.New("install: hash mismatch")
+	errHostDenied      = errors.New("install: download host denied")
 )
 
 type downloadClient struct {
@@ -152,6 +153,30 @@ func (d *downloadClient) validateURL(target *url.URL, catalog bool) error {
 // while reporting whole-percent progress. It returns the parent context error
 // unchanged so the operation registry can classify a cancellation.
 func (d *downloadClient) fetch(ctx context.Context, asset Source, destination *os.File, progress func(int)) error {
+	deadline, cancel := context.WithTimeout(ctx, downloadTotalTimeout)
+	defer cancel()
+	err := d.fetchOnce(deadline, asset, destination, progress)
+	if errors.Is(err, errInterruptedBody) && deadline.Err() == nil {
+		// Restart once after a connection breaks mid-file, including packages
+		// with a single pinned URL. Never reuse bytes from the failed response.
+		if err := destination.Truncate(0); err != nil {
+			return errDownloadFailed
+		}
+		if _, err := destination.Seek(0, io.SeekStart); err != nil {
+			return errDownloadFailed
+		}
+		err = d.fetchOnce(deadline, asset, destination, progress)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errInterruptedBody) || (err != nil && deadline.Err() != nil) {
+		return errDownloadFailed
+	}
+	return err
+}
+
+func (d *downloadClient) fetchOnce(ctx context.Context, asset Source, destination *os.File, progress func(int)) error {
 	parsed, err := url.Parse(asset.URL)
 	if err != nil {
 		return errHostDenied
@@ -160,7 +185,7 @@ func (d *downloadClient) fetch(ctx context.Context, asset Source, destination *o
 	if err := d.validateURL(parsed, fromCatalog); err != nil {
 		return err
 	}
-	requestCtx, cancel := context.WithTimeout(withCatalogSource(ctx, fromCatalog), downloadTotalTimeout)
+	requestCtx, cancel := context.WithCancel(withCatalogSource(ctx, fromCatalog))
 	defer cancel()
 	idle := time.AfterFunc(downloadIdleTimeout, cancel)
 	defer idle.Stop()
@@ -179,7 +204,9 @@ func (d *downloadClient) fetch(ctx context.Context, asset Source, destination *o
 	if response.StatusCode != http.StatusOK {
 		return errDownloadFailed
 	}
-	if response.ContentLength != asset.Size {
+	// Chunked transfers and some HTTP/2 CDNs omit the length. The stream
+	// limit, exact byte count at EOF and pinned digest still apply.
+	if response.ContentLength >= 0 && response.ContentLength != asset.Size {
 		return errSizeMismatch
 	}
 	if err := d.validateURL(response.Request.URL, fromCatalog); err != nil {
@@ -217,6 +244,9 @@ func (d *downloadClient) fetch(ctx context.Context, asset Source, destination *o
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
+			}
+			if received > 0 && ctx.Err() == nil {
+				return errInterruptedBody
 			}
 			return classifyTransport(ctx, readErr)
 		}
