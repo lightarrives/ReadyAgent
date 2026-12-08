@@ -2749,6 +2749,7 @@ _ItemProgress _itemProgress({
       final noun = componentStep != null ? '运行组件' : '安装包';
       label = switch (stage) {
         'preflight' => '正在准备...',
+        'selecting_source' => '正在测速并选择下载源…',
         'downloading' => '正在下载$noun...',
         'verifying' => '正在验证$noun...',
         'installing' => componentStep != null ? '正在安装运行组件...' : '正在安装应用...',
@@ -2801,6 +2802,7 @@ _ItemProgress _itemProgress({
       };
       label = switch (stage) {
         'preflight' => '正在准备...',
+        'selecting_source' => '正在测速并选择下载源…',
         'downloading' => '正在下载新版本...',
         'verifying' => '正在验证安装包...',
         'installing' => '正在安装新版本...',
@@ -2880,6 +2882,7 @@ _ItemProgress _itemProgress({
       };
       label = switch (stage) {
         'preflight' => '正在准备...',
+        'selecting_source' => '正在测速并选择下载源…',
         'downloading' => '正在下载安装包...',
         'verifying' => '正在验证安装包...',
         'installing' => plan.action == LocalCodingProgramAction.install

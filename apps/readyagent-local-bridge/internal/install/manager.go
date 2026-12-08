@@ -26,12 +26,13 @@ const (
 	// (M3 Task 8: Claude Desktop's Claude Code host bundle).
 	ModeComponent = "component"
 
-	StagePreflight   = "preflight"
-	StageAuthorizing = "authorizing"
-	StageDownloading = "downloading"
-	StageVerifying   = "verifying"
-	StageInstalling  = "installing"
-	StageDetecting   = "detecting"
+	StagePreflight       = "preflight"
+	StageAuthorizing     = "authorizing"
+	StageSelectingSource = "selecting_source"
+	StageDownloading     = "downloading"
+	StageVerifying       = "verifying"
+	StageInstalling      = "installing"
+	StageDetecting       = "detecting"
 
 	IssueUnsupportedOS        = "UNSUPPORTED_OS"
 	IssueUnsupportedArch      = "UNSUPPORTED_ARCH"
@@ -646,12 +647,16 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 	// source that cannot be reached is skipped; a source that answers with the
 	// wrong size or hash stops the install, because that is either tampering
 	// or a stale lock, never a network issue.
-	report.Progress(StageDownloading, 0, true)
 	candidates := make([]Source, 0, len(asset.Sources))
 	for _, candidate := range asset.Sources {
 		if m.filter == nil || m.filter(candidate) {
 			candidates = append(candidates, candidate)
 		}
+	}
+	if len(candidates) > 1 && candidates[0].Layout == LayoutMSIX {
+		report.Stage(StageSelectingSource, true)
+	} else {
+		report.Progress(StageDownloading, 0, true)
 	}
 	candidates = m.client.rankSources(ctx, candidates)
 	if ctx.Err() != nil {

@@ -15,6 +15,7 @@ const (
 	// defaultProbeWindow bounds the whole source race; probeBytes is enough to
 	// see steady throughput without costing a slow link much.
 	defaultProbeWindow = 6 * time.Second
+	desktopProbeWindow = 5 * time.Second
 	probeBytes         = 2 << 20
 	// probeFloor stops near-instant probes from producing noisy ratios.
 	probeFloor = 250 * time.Millisecond
@@ -29,7 +30,8 @@ type probeResult struct {
 }
 
 // rankSources races the candidate sources for a few seconds and returns them
-// ordered by measured throughput. The first source (official) keeps its lead
+// ordered by measured throughput. For Windows MSIX packages the fastest
+// measurement wins. For other packages the first source keeps its lead
 // unless a mirror is clearly faster; unreachable sources go last in their
 // original order so the download loop still reports the right failure.
 // Integrity is unaffected: every source is still checked against its fixed
@@ -39,12 +41,16 @@ type probeResult struct {
 // but crawl at tens of KB/s while npm mirrors deliver at tens of MB/s; a
 // reachability-only fallback chain never leaves the slow source.
 func (d *downloadClient) rankSources(ctx context.Context, sources []Source) []Source {
-	if len(sources) < 2 || sources[0].Kind == SourceKindDesktopMirror {
+	if len(sources) < 2 {
 		return sources
 	}
 	window := d.probeWindow
 	if window <= 0 {
 		window = defaultProbeWindow
+	}
+	desktop := sources[0].Layout == LayoutMSIX
+	if desktop {
+		window = min(window, desktopProbeWindow)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
@@ -72,7 +78,7 @@ func (d *downloadClient) rankSources(ctx context.Context, sources []Source) []So
 		}
 		return ra.bytesPerSec > rb.bytesPerSec
 	})
-	if results[0].reachable && order[0] != 0 &&
+	if !desktop && results[0].reachable && order[0] != 0 &&
 		results[0].bytesPerSec*officialKeepRatio >= results[order[0]].bytesPerSec {
 		position := 0
 		for i, index := range order {
@@ -123,12 +129,22 @@ func (d *downloadClient) probe(ctx context.Context, source Source) probeResult {
 	if response.StatusCode == http.StatusOK && source.Size > 0 && response.ContentLength >= 0 && response.ContentLength != source.Size {
 		return result
 	}
-	received, _ := io.Copy(io.Discard, io.LimitReader(response.Body, probeBytes))
+	if source.Layout == LayoutMSIX && source.Size > 0 && response.StatusCode == http.StatusPartialContent {
+		end := min(int64(probeBytes), source.Size) - 1
+		if response.Header.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/%d", end, source.Size) {
+			return result
+		}
+	}
+	received, readErr := io.Copy(io.Discard, io.LimitReader(response.Body, probeBytes))
+	if source.Layout == LayoutMSIX && ctx.Err() == nil && (readErr != nil ||
+		(source.Size > 0 && received < min(int64(probeBytes), source.Size))) {
+		return result
+	}
 	if received <= 0 {
 		return result
 	}
 	elapsed := time.Since(started)
-	if elapsed < probeFloor {
+	if source.Layout != LayoutMSIX && elapsed < probeFloor {
 		elapsed = probeFloor
 	}
 	result.reachable = true

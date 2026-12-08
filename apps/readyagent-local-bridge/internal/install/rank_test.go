@@ -273,20 +273,39 @@ func TestInstallDownloadsFromFastestSourceWhenOfficialIsSlow(t *testing.T) {
 	f.assertNoScratch(t)
 }
 
-func TestDesktopMirrorStartsBeforeProbingOtherSources(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-	client := newDownloadClient(server.Client().Transport, []string{"127.0.0.1"}, "test")
-	sources := []Source{
-		{Kind: SourceKindDesktopMirror, URL: server.URL + "/mirror"},
-		{Kind: SourceKindOfficial, URL: server.URL + "/publisher"},
+// Both responding sources send a partial sample and stall. They share the
+// same deadline, so the publisher's 50% throughput advantage must win even
+// with a silent third source and the mirror listed first.
+func TestMSIXSelectsFastestSourceWithinFiveSeconds(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	for path, size := range map[string]int{"/mirror": 64 << 10, "/publisher": 96 << 10, "/silent": 0} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Range") != "bytes=0-2097151" {
+				t.Errorf("unexpected probe range: %q", r.Header.Get("Range"))
+			}
+			if size > 0 {
+				w.Header().Set("Content-Range", "bytes 0-2097151/8388608")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(make([]byte, size))
+				w.(http.Flusher).Flush()
+			}
+			<-r.Context().Done()
+		})
 	}
+	client, server := rankFixture(t, mux)
+	client.probeWindow = 10 * time.Second
+	sources := []Source{
+		{Kind: SourceKindDesktopMirror, Layout: LayoutMSIX, Size: 8 << 20, URL: server.URL + "/mirror"},
+		{Kind: SourceKindCommunityMirror, Layout: LayoutMSIX, Size: 8 << 20, URL: server.URL + "/silent"},
+		{Kind: SourceKindOfficial, Layout: LayoutMSIX, Size: 8 << 20, URL: server.URL + "/publisher"},
+	}
+	started := time.Now()
 	got := client.rankSources(context.Background(), sources)
-	if requests.Load() != 0 || len(got) != 2 || got[0] != sources[0] || got[1] != sources[1] {
-		t.Fatalf("unexpected desktop download order or probes: %+v, probes %d", got, requests.Load())
+	if elapsed := time.Since(started); elapsed > 5500*time.Millisecond {
+		t.Fatalf("desktop probes exceeded shared five-second budget: %v", elapsed)
+	}
+	if len(got) != 3 || got[0] != sources[2] || got[1] != sources[0] || got[2] != sources[1] {
+		t.Fatalf("unexpected desktop download order: %+v", got)
 	}
 }
