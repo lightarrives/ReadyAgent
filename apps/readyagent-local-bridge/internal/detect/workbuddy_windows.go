@@ -37,7 +37,9 @@ func (d *WindowsDiscoverer) discoverWorkBuddy() ([]Candidate, error) {
 
 // WorkBuddy ships a signed Win32 executable, not an MSIX package.
 func probeWorkBuddy(ctx context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// Windows can take longer on the first Authenticode chain check, especially
+	// while other installed tools are being inspected on entry to the page.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	const script = `$ErrorActionPreference='Stop'
 $env:PSModulePath=$PSHOME+'\Modules'
@@ -52,6 +54,9 @@ $v.ProductVersion`
 	command.Env = append(os.Environ(), "READYAGENT_WORKBUDDY_PROBE="+path)
 	output, err := command.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", ErrProbeTimeout
+		}
 		return "", ErrProbeFailed
 	}
 	version := strings.TrimSpace(string(output))

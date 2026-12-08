@@ -3,13 +3,11 @@ package app
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"runtime"
+	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/configuration"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/credential"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/detect"
-	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/launch"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/rpc"
 )
@@ -19,28 +17,24 @@ func WorkBuddyHandler(detector *detect.Detector, configs *configuration.Manager)
 	client := credential.NewSecureHTTPClient()
 	return func(ctx context.Context, req configuration.WorkBuddyRequest) (any, error) {
 		const target = detect.TargetWorkBuddyDesktop
+		if req.Action == "open" {
+			// Leave room for RPC delivery within the client's 40-second request.
+			probeCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			installation, err := detector.ResolvePreferredInstallation(probeCtx, target)
+			if err == nil {
+				err = openWorkBuddy(ctx, installation.RealPath)
+			}
+			if err != nil {
+				return nil, operation.Fail("LCT-WORKBUDDY-LAUNCH-FAILED", err)
+			}
+			return map[string]any{"installation": detect.UIStateInstalledUnmanaged, "version": installation.Version, "can_install": true}, nil
+		}
 		state, err := detector.Detect(ctx, target)
 		if err != nil {
 			return nil, err
 		}
 		result := map[string]any{"installation": state.UIState, "version": state.InstalledVersion, "can_install": true}
-		if req.Action == "open" {
-			installation, err := detector.ResolveInstallation(ctx, target, state.InstallationID)
-			if err == nil {
-				if runtime.GOOS == "windows" {
-					cmd := exec.Command(installation.RealPath)
-					if err = cmd.Start(); err == nil {
-						err = cmd.Process.Release()
-					}
-				} else {
-					err = launch.NewMacOSApplicationOpener()(ctx, installation.RealPath)
-				}
-			}
-			if err != nil {
-				return nil, operation.Fail("LCT-WORKBUDDY-LAUNCH-FAILED", err)
-			}
-			return result, nil
-		}
 		if req.Action == "apply" && state.UIState != detect.UIStateInstalledUnmanaged {
 			return nil, operation.Fail("LCT-WORKBUDDY-CONFIG-NOT_INSTALLED", nil)
 		}

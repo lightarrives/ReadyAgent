@@ -332,6 +332,35 @@ func (d *Detector) installationID(targetID, realPath string) string {
 	return base64.RawURLEncoding.EncodeToString(digest.Sum(nil))
 }
 
+// ResolvePreferredInstallation selects and verifies an executable for an immediate
+// launch with no earlier installation ID. Keep the verified path within the bridge.
+func (d *Detector) ResolvePreferredInstallation(ctx context.Context, targetID string) (ResolvedInstallation, error) {
+	if !validTarget(targetID) {
+		return ResolvedInstallation{}, ErrUnsupportedTarget
+	}
+	candidates, err := d.discover(ctx, targetID)
+	if err != nil {
+		return ResolvedInstallation{}, err
+	}
+	selected, ok := d.pick(ctx, targetID, candidates)
+	if !ok {
+		return ResolvedInstallation{}, ErrInstallationChanged
+	}
+	if selected.err != nil {
+		return ResolvedInstallation{}, selected.err
+	}
+	if strings.TrimSpace(selected.version) == "" {
+		return ResolvedInstallation{}, ErrVersionUnrecognized
+	}
+	return ResolvedInstallation{
+		TargetID:       targetID,
+		InstallationID: d.installationID(targetID, selected.candidate.RealPath),
+		RealPath:       selected.candidate.RealPath,
+		Version:        selected.version,
+		Source:         selected.candidate.Source,
+	}, nil
+}
+
 // ResolveInstallation repeats discovery and version probing, then binds the
 // result to an opaque ID created by this Detector session. Write/launch plans
 // call this immediately before acting so a stale App snapshot cannot select a
