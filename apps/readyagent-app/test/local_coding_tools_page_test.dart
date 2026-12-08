@@ -1474,7 +1474,7 @@ void main() {
       await _pumpPage(tester, service, engineProbe: (_) async =>
           service.installedTargets.contains(vendor.cliTarget));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('安装桌面端和命令行').at(vendor.index));
+      await tester.tap(find.text('安装桌面端').at(vendor.index));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pump(const Duration(milliseconds: 600));
@@ -1572,7 +1572,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, '安装桌面端和命令行').first);
+    await tester.tap(find.widgetWithText(FilledButton, '安装桌面端').first);
 
     await tester.pump();
     await tester.pump();

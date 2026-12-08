@@ -1419,8 +1419,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final missing = _missingTargets;
     if (missing.contains(vendor.desktopTarget) && !rows.any((r) => r.config.pathUnsafe && r.needsRepair)) {
       return (
-        label: _checkingInstall ? '正在检查安装' :
-            missing.length == 2 ? '安装桌面端和命令行' : '安装桌面端',
+        label: _checkingInstall ? '正在检查安装' : '安装桌面端',
         icon: CupertinoIcons.arrow_down_to_line,
         onPressed: !_checkingInstall && snapshot.canInstall &&
             missing.every((t) => snapshot.configurations[t]?.pathUnsafe == false)
