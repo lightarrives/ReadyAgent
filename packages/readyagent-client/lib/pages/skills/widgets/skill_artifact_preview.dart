@@ -109,7 +109,8 @@ class _SkillArtifactPreviewState extends State<SkillArtifactPreview> {
                             fontSize: 16, fontWeight: FontWeight.w600)),
                     const SizedBox(width: 10),
                     Expanded(
-                        child: Text('${pages.length} 页 · PPTX / PDF',
+                        child: Text(
+                            '${pages.length} ${widget.artifact.isWebsite ? '张截图' : '页'} · ${widget.artifact.formatLabel}',
                             style: TextStyle(
                                 fontSize: 12, color: scheme.onSurfaceVariant),
                             maxLines: 1,
@@ -143,9 +144,9 @@ class _SkillArtifactPreviewState extends State<SkillArtifactPreview> {
                                       key: ValueKey('artifact-page-$_page'),
                                       fit: BoxFit.contain,
                                       errorBuilder: (_, __, ___) =>
-                                          const Center(
+                                          Center(
                                               child:
-                                                  Text('此页预览加载失败，请下载成品查看')))),
+                                                  Text('此页预览加载失败，请${widget.artifact.downloadLabel}查看')))),
                             ),
                           ))),
                   Row(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -221,41 +222,56 @@ class _SkillArtifactPreviewState extends State<SkillArtifactPreview> {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 13))),
                     const SizedBox(width: 10),
-                    PopupMenuButton<String>(
-                      tooltip: '下载成品',
-                      enabled: !_downloading,
-                      onSelected: _download,
-                      itemBuilder: (_) => [
-                        for (final format in widget.artifact.files.keys)
-                          PopupMenuItem(
-                              value: format,
-                              child: Text('下载 ${format.toUpperCase()}'))
-                      ],
-                      child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 9),
-                          decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(color: scheme.outlineVariant)),
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            if (_downloading)
-                              const CupertinoActivityIndicator(radius: 7)
-                            else
-                              const Icon(CupertinoIcons.arrow_down_to_line,
-                                  size: 15),
-                            const SizedBox(width: 6),
-                            Text(_downloading ? '保存中…' : '下载成品',
-                                style: const TextStyle(fontSize: 13)),
-                            const SizedBox(width: 6),
-                            const Icon(CupertinoIcons.chevron_down, size: 12),
-                          ])),
-                    ),
+                    _downloadButton(scheme),
                   ]),
                   if (_error != null)
                     Text(_error!,
                         style: TextStyle(color: scheme.error, fontSize: 12)),
                 ]),
           )),
+    );
+  }
+
+  /// 只有一种文件时点按钮直接下载；PPT 有 PPTX/PDF 两种时才弹出格式菜单。
+  Widget _downloadButton(ColorScheme scheme) {
+    final formats = widget.artifact.files.keys.toList();
+    final single = formats.length == 1;
+    final face = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: scheme.outlineVariant)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (_downloading)
+            const CupertinoActivityIndicator(radius: 7)
+          else
+            const Icon(CupertinoIcons.arrow_down_to_line, size: 15),
+          const SizedBox(width: 6),
+          Text(_downloading ? '保存中…' : widget.artifact.downloadLabel,
+              style: const TextStyle(fontSize: 13)),
+          if (!single) ...[
+            const SizedBox(width: 6),
+            const Icon(CupertinoIcons.chevron_down, size: 12),
+          ],
+        ]));
+    if (single) {
+      return Tooltip(
+          message: widget.artifact.downloadLabel,
+          child: InkWell(
+              borderRadius: BorderRadius.circular(7),
+              onTap: _downloading ? null : () => _download(formats.single),
+              child: face));
+    }
+    return PopupMenuButton<String>(
+      tooltip: widget.artifact.downloadLabel,
+      enabled: !_downloading,
+      onSelected: _download,
+      itemBuilder: (_) => [
+        for (final format in formats)
+          PopupMenuItem(
+              value: format, child: Text('下载 ${format.toUpperCase()}'))
+      ],
+      child: face,
     );
   }
 }

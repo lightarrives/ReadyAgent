@@ -16,6 +16,8 @@ class SkillsContent extends StatelessWidget {
     this.onSkillDownload,
     this.onSkillSource,
     this.onSkillExample,
+    this.onSkillExampleDownload,
+    this.exampleDownloadLabelOf,
     this.onSkillUseInCodex,
     this.onSkillUseInClaudeCode,
     super.key,
@@ -32,6 +34,10 @@ class SkillsContent extends StatelessWidget {
   final Future<void> Function(Skill)? onSkillDownload;
   final ValueChanged<Skill>? onSkillSource;
   final ValueChanged<Skill>? onSkillExample;
+
+  /// 从「使用」菜单直接下载技能的成品示例（PPT 或官网工程）。
+  final Future<void> Function(Skill)? onSkillExampleDownload;
+  final String? Function(Skill)? exampleDownloadLabelOf;
   final Future<void> Function(Skill)? onSkillUseInCodex;
   final Future<void> Function(Skill)? onSkillUseInClaudeCode;
 
@@ -123,6 +129,11 @@ class SkillsContent extends StatelessWidget {
               onShowExample: onSkillExample == null
                   ? null
                   : () => onSkillExample!(state.skills[index]),
+              exampleDownloadLabel:
+                  exampleDownloadLabelOf?.call(state.skills[index]),
+              onDownloadExample: onSkillExampleDownload == null
+                  ? null
+                  : () => onSkillExampleDownload!(state.skills[index]),
               addLabel: addLabel?.call(state.skills[index]) ?? '添加',
               categoryName: categoryNameOf(state.skills[index]),
               onTap: () => onSkillTap(state.skills[index]),

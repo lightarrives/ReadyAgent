@@ -21,7 +21,9 @@ class SkillCard extends StatefulWidget {
       this.onSource,
       this.onUseInCodex,
       this.onUseInClaudeCode,
-      this.onShowExample});
+      this.onShowExample,
+      this.exampleDownloadLabel,
+      this.onDownloadExample});
   final Skill skill;
   final VoidCallback onTap;
   final VoidCallback? onAdd;
@@ -30,6 +32,10 @@ class SkillCard extends StatefulWidget {
   final Future<void> Function()? onDownload;
   final VoidCallback? onSource;
   final VoidCallback? onShowExample;
+
+  /// 「下载技能」下方的示例下载项文案，如「下载示例PPT」「下载示例官网」。
+  final String? exampleDownloadLabel;
+  final Future<void> Function()? onDownloadExample;
   final Future<void> Function()? onUseInCodex;
   final Future<void> Function()? onUseInClaudeCode;
   @override
@@ -66,8 +72,9 @@ class _SkillCardState extends State<SkillCard> {
 
   Future<void> _use(String target) async {
     if (_openingDesktop || _downloading) return;
-    if (target == 'download') {
-      await _download();
+    if (target == 'download' || target == 'example') {
+      await _download(
+          target == 'example' ? widget.onDownloadExample! : widget.onDownload!);
       return;
     }
     if (target == 'local') {
@@ -84,11 +91,11 @@ class _SkillCardState extends State<SkillCard> {
     }
   }
 
-  Future<void> _download() async {
+  Future<void> _download(Future<void> Function() run) async {
     if (_downloading) return;
     setState(() => _downloading = true);
     try {
-      await widget.onDownload!();
+      await run();
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
@@ -389,6 +396,14 @@ class _SkillCardState extends State<SkillCard> {
                                 '下载技能',
                                 Icon(CupertinoIcons.arrow_down_to_line,
                                     size: 22, color: colors.onSurfaceVariant)),
+                            if (widget.onDownloadExample != null &&
+                                widget.exampleDownloadLabel != null)
+                              _useMenuItem(
+                                  'example',
+                                  widget.exampleDownloadLabel!,
+                                  Icon(CupertinoIcons.arrow_down_doc,
+                                      size: 22,
+                                      color: colors.onSurfaceVariant)),
                           ],
                         ])),
                   ),

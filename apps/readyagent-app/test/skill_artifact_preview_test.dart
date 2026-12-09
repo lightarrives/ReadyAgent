@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1 / 12'), findsOneWidget);
     for (final format in ['PPTX', 'PDF']) {
-      await tester.tap(find.text('下载成品'));
+      await tester.tap(find.text('下载示例PPT'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('下载 $format'));
       await tester.pumpAndSettle();
@@ -137,5 +137,39 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     }
+  });
+
+  testWidgets('website example shows screenshot count, ZIP and its own download label',
+      (tester) async {
+    final ppt = (await tester
+        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: rootBundle)))!;
+    final site = SkillExampleArtifact(
+        title: '示例官网',
+        prompt: '提示词',
+        kind: 'website',
+        bundle: rootBundle,
+        pages: ppt.pages.take(3).toList(),
+        files: {'zip': (asset: ppt.files['pptx']!.asset, name: '示例官网.zip')});
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1200, 760));
+    final downloaded = <String>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SkillArtifactPreview(
+                artifact: site,
+                onDownload: (format) async => downloaded.add(format)))));
+    await tester.pumpAndSettle();
+    expect(find.text('3 张截图 · ZIP'), findsOneWidget);
+    expect(find.text('下载示例官网'), findsOneWidget);
+    expect(find.text('下载示例PPT'), findsNothing);
+    await tester.tap(find.text('下载示例官网'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载 ZIP'), findsNothing);
+    expect(downloaded, ['zip']);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SkillArtifactPreview(artifact: ppt, onDownload: (_) async {}))));
+    await tester.pumpAndSettle();
+    expect(find.text('${ppt.pages.length} 页 · PPTX / PDF'), findsOneWidget);
+    expect(find.text('下载示例PPT'), findsOneWidget);
   });
 }

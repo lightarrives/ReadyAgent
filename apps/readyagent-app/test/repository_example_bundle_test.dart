@@ -92,7 +92,7 @@ void main() {
             .widgetList<RawImage>(find.byType(RawImage))
             .where((image) => image.image != null),
         isNotEmpty);
-    expect(find.text('此页预览加载失败，请下载成品查看'), findsNothing);
+    expect(find.text('此页预览加载失败，请下载示例PPT查看'), findsNothing);
     expect(tester.takeException(), isNull);
     final previous = requests;
     await tester.runAsync(() async {

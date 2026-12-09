@@ -696,6 +696,9 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             onSkillDownload: (s) => _downloadSkill(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillSource: (s) => _openSkillSource(s),
             onSkillExample: (s) => _skillDetail(c.skills.firstWhere((row) => row['id'] == s.uuid)),
+            onSkillExampleDownload: (s) => _downloadSkillExample(c.skills.firstWhere((row) => row['id'] == s.uuid)),
+            exampleDownloadLabelOf: (s) => SkillExampleArtifact.downloadLabelFor(
+                _exampleCode(c.skills.firstWhere((row) => row['id'] == s.uuid))),
             state: SkillsListState(
               categories: c.skillCategories,
               skills: [for (final s in skills) _skill(s, bound)],
@@ -749,6 +752,20 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
       BotToast.showText(text: '技能包已保存：${location.path}');
     } catch (e) {
       BotToast.showText(text: e is StateError ? e.message.toString() : '技能下载失败，请重试');
+    }
+  }
+
+  String _exampleCode(LocalRow skill) => (skill['code'] ?? skill['id']).toString();
+
+  Future<void> _downloadSkillExample(LocalRow skill) async {
+    final code = _exampleCode(skill);
+    final label = SkillExampleArtifact.downloadLabelFor(code) ?? '下载示例';
+    try {
+      final artifact = await SkillExampleArtifact.load(code);
+      if (artifact == null) throw StateError('这个技能还没有成品示例');
+      await artifact.download(artifact.primaryFormat);
+    } catch (e) {
+      BotToast.showText(text: e is StateError ? e.message.toString() : '$label失败，请重试');
     }
   }
 

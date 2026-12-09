@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:readyagent_client/pages/skills/services/skill_example_artifact.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -170,6 +171,43 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('在 ReadyAgent 中使用'));
     await tester.pumpAndSettle();
+  });
+  testWidgets('use menu offers the example download right below 下载技能',
+      (tester) async {
+    final downloads = <String>[];
+    Future<void> pump(String? label) => tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: Center(
+                child: SizedBox(
+                    width: 280,
+                    height: 280,
+                    child: SkillCard(
+                        skill: exampleSkill(),
+                        onTap: () {},
+                        onDownload: () async => downloads.add('skill'),
+                        exampleDownloadLabel: label,
+                        onDownloadExample: () async => downloads.add('example'),
+                        onAdd: () {},
+                        addLabel: '使用'))))));
+    expect(SkillExampleArtifact.downloadLabelFor('tech-site-motion'), '下载示例官网');
+    expect(SkillExampleArtifact.downloadLabelFor('codex-ppt'), '下载示例PPT');
+    expect(SkillExampleArtifact.downloadLabelFor('custom-user-skill'), isNull);
+    await pump('下载示例官网');
+    await tester.tap(find.text('使用'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('下载示例官网')).dy,
+        greaterThan(tester.getTopLeft(find.text('下载技能')).dy));
+    await tester.tap(find.text('下载示例官网'));
+    await tester.pumpAndSettle();
+    expect(downloads, ['example']);
+    await pump(null);
+    await tester.tap(find.text('使用'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载技能'), findsOneWidget);
+    expect(find.textContaining('下载示例'), findsNothing);
+    await tester.tap(find.text('下载技能'));
+    await tester.pumpAndSettle();
+    expect(downloads, ['example', 'skill']);
   });
   testWidgets(
       'full example scrolls, copies exact text, and explicitly appends or replaces',

@@ -14,28 +14,51 @@ class SkillExampleArtifact {
       required this.prompt,
       required this.pages,
       required this.files,
+      this.kind = 'ppt',
       this.bundle});
   final AssetBundle? bundle;
   final String title;
+
+  /// 示例类型：`ppt`（默认）或 `website`。决定预览标题旁的格式说明和下载按钮文案。
+  final String kind;
+  bool get isWebsite => kind == 'website';
+  String get downloadLabel => isWebsite ? '下载示例官网' : '下载示例PPT';
+  String get formatLabel => files.keys.map((f) => f.toUpperCase()).join(' / ');
   final String prompt;
   final List<({String image, String thumbnail})> pages;
   final Map<String, ({String asset, String name})> files;
   static String assetPath(String name) =>
       ClientAssets.path('assets/skill_examples/$name');
 
+  /// 有成品示例的技能及其示例类型。
+  static const _kinds = {
+    'baoyu-slide-deck': 'ppt',
+    'dashi-ppt': 'ppt',
+    'huashu-design': 'ppt',
+    'gorden-ppt-skill': 'ppt',
+    'ppt-master': 'ppt',
+    'codex-ppt': 'ppt',
+    'tech-site-motion': 'website',
+  };
+
+  /// 技能卡「使用」菜单里的示例下载文案；没有成品示例时为 null。
+  static String? downloadLabelFor(String code) => switch (_kinds[code]) {
+        'website' => '下载示例官网',
+        'ppt' => '下载示例PPT',
+        _ => null,
+      };
+
+  /// 菜单里一键下载的主文件：官网下载 ZIP，PPT 下载 PPTX。
+  String get primaryFormat => files.containsKey(isWebsite ? 'zip' : 'pptx')
+      ? (isWebsite ? 'zip' : 'pptx')
+      : files.keys.first;
+
   static Future<SkillExampleArtifact?> load(String code,
       {AssetBundle? bundle,
       Dio? dio,
       Directory? cacheDirectory,
       bool offlineFallback = true}) async {
-    if (!const {
-      'baoyu-slide-deck',
-      'dashi-ppt',
-      'huashu-design',
-      'gorden-ppt-skill',
-      'ppt-master',
-      'codex-ppt'
-    }.contains(code)) {
+    if (!_kinds.containsKey(code)) {
       return null;
     }
     Map<String, dynamic> all;
@@ -121,6 +144,7 @@ class SkillExampleArtifact {
       bundle: source,
       title: json['title'] as String,
       prompt: json['prompt'] as String,
+      kind: json['kind'] is String ? json['kind'] as String : 'ppt',
       pages: [
         for (final p in json['pages'] as List)
           (
