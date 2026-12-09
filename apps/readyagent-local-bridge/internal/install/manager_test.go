@@ -732,7 +732,7 @@ func TestRequirementsReportUnsupportedArchAndOS(t *testing.T) {
 			t.Fatalf("Requirements() missing %s: %+v", issue, requirements)
 		}
 	}
-	if requirements.DownloadHost != "registry.npmjs.org" || requirements.Version != LockedCodexVersion {
+	if requirements.DownloadHost != toolMirrorHost || requirements.Version != LockedCodexVersion {
 		t.Fatalf("Requirements() = %+v", requirements)
 	}
 }
@@ -778,6 +778,14 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 	for _, asset := range DefaultAssets() {
 		if err := asset.Validate(); err != nil {
 			t.Fatalf("%+v: %v", asset, err)
+		}
+		if asset.TargetID != TargetWorkBuddyDesktop {
+			mirror := asset.Primary()
+			if mirror.Host() != toolMirrorHost || mirror.Kind != SourceKindCommunityMirror || !contains(DefaultAllowedHosts(), mirror.Host()) {
+				t.Fatalf("%s/%s missing primary tool mirror: %+v", asset.TargetID, asset.Arch, mirror)
+			}
+			// Verify the remaining upstream and fallback sources independently.
+			asset.Sources = asset.Sources[1:]
 		}
 		if asset.TargetID == TargetCodexCLI {
 			// Codex is installed as the publisher's package tree, which only

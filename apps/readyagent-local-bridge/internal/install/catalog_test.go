@@ -765,3 +765,22 @@ func TestInstallResumesFromItsOwnLeftover(t *testing.T) {
 		t.Fatalf("launcher after resume -> %s", f.codexLink(t))
 	}
 }
+
+func TestCatalogReusesToolMirrorOnlyForMatchingPackage(t *testing.T) {
+	base := DefaultAssets()[0]
+	primary := base.Primary()
+	m := Manager{platform: base.PlatformName(), arch: base.Arch, assets: map[string]Asset{base.TargetID: base}}
+	v := catalog.Version{
+		Version: base.Version, Layout: primary.Layout, Member: primary.Member, BinarySHA256: base.BinarySHA256,
+		Sources: []catalog.Source{{URL: "https://catalog.example/tool.tgz", SHA256: primary.SHA256, Size: primary.Size}},
+	}
+	asset, err := m.catalogAsset(base.TargetID, v)
+	if err != nil || asset.Primary() != primary || len(asset.Sources) != 2 {
+		t.Fatalf("matching artifact: %+v, %v", asset.Sources, err)
+	}
+	v.Sources[0].SHA256 = strings.Repeat("a", 64)
+	asset, err = m.catalogAsset(base.TargetID, v)
+	if err != nil || len(asset.Sources) != 1 || asset.Host() != "catalog.example" {
+		t.Fatalf("different artifact: %+v, %v", asset.Sources, err)
+	}
+}

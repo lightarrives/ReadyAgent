@@ -154,6 +154,10 @@ func TestDefaultAssetsCarryMirrorSources(t *testing.T) {
 			continue
 		}
 		desktops++
+		if asset.Host() != toolMirrorHost || !strings.Contains(asset.Primary().URL, "/macos/universal/") {
+			t.Fatalf("missing universal CDN archive: %s", asset.Primary().URL)
+		}
+		asset.Sources = asset.Sources[1:]
 		if len(asset.Sources) != 4 || asset.Sources[0].Kind != SourceKindOfficial || asset.Sources[0].Layout != LayoutAppBundleZip {
 			t.Fatalf("Claude Desktop %s sources = %+v", asset.Arch, asset.Sources)
 		}

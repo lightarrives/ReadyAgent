@@ -309,3 +309,18 @@ func TestMSIXSelectsFastestSourceWithinFiveSeconds(t *testing.T) {
 		t.Fatalf("unexpected desktop download order: %+v", got)
 	}
 }
+
+func TestToolMirrorSkipsFallbackProbes(t *testing.T) {
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	client, fallback := rankFixture(t, mux)
+	sources := []Source{{URL: "https://" + toolMirrorHost + "/package.msix", Layout: LayoutMSIX}, {URL: fallback.URL, Layout: LayoutMSIX}}
+	ranked := client.rankSources(context.Background(), sources)
+	if hits.Load() != 0 || ranked[0] != sources[0] || ranked[1] != sources[1] {
+		t.Fatalf("expected unprobed CDN then fallback, got %+v (%d probes)", ranked, hits.Load())
+	}
+}

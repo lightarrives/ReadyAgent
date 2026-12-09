@@ -643,7 +643,7 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 		defer registration.Close()
 	}
 
-	// Sources are raced for a few seconds and then tried fastest-first. A
+	// Mirrored tools try the CDN immediately, then their ordered fallbacks. A
 	// source that cannot be reached is skipped; a source that answers with the
 	// wrong size or hash stops the install, because that is either tampering
 	// or a stale lock, never a network issue.
@@ -653,7 +653,7 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 			candidates = append(candidates, candidate)
 		}
 	}
-	if len(candidates) > 1 && candidates[0].Layout == LayoutMSIX {
+	if len(candidates) > 1 && candidates[0].Layout == LayoutMSIX && candidates[0].Host() != toolMirrorHost {
 		report.Stage(StageSelectingSource, true)
 	} else {
 		report.Progress(StageDownloading, 0, true)

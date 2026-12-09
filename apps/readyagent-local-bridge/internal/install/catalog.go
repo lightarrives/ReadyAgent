@@ -315,6 +315,24 @@ func (m *Manager) catalogAsset(targetID string, version catalog.Version) (Asset,
 		})
 	}
 	asset.preferWindowsDesktopMirror()
+	// Keep the catalog's byte and layout pins authoritative when reusing a
+	// mirrored artifact from the installed client's built-in manifest.
+	mirror := base.Primary()
+	for i, source := range asset.Sources {
+		if source.Host() == toolMirrorHost {
+			copy(asset.Sources[1:i+1], asset.Sources[:i])
+			asset.Sources[0] = source
+			break
+		}
+	}
+	if asset.Host() != toolMirrorHost && mirror.Host() == toolMirrorHost && asset.Version == base.Version {
+		for _, source := range asset.Sources {
+			if source.SHA256 == mirror.SHA256 && source.Size == mirror.Size && source.Layout == mirror.Layout && source.Member == mirror.Member {
+				asset.Sources = append([]Source{mirror}, asset.Sources...)
+				break
+			}
+		}
+	}
 	if err := asset.Validate(); err != nil {
 		return Asset{}, fmt.Errorf("%w: %s %s: %v", catalog.ErrInvalid, targetID, version.Version, err)
 	}

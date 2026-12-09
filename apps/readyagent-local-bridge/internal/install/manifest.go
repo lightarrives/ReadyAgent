@@ -3,7 +3,7 @@
 // channels. Every URL, size and SHA-256 is fixed at build time; the App and the
 // server never supply them.
 //
-// Each asset lists several sources that are tried in order: the publisher's
+// Each mirrored tool prefers its pinned ReadyAgent CDN copy. Fallbacks include the publisher's
 // direct download, the publisher's own npm package on the official registry,
 // and the same npm tarball on the npmmirror.com registry (a byte-identical
 // mirror of the official registry that is reachable from networks where the
@@ -266,7 +266,7 @@ func (a Asset) IsBundle() bool {
 	return a.TargetID == TargetCodexDesktop || a.TargetID == TargetClaudeDesktop || a.TargetID == TargetWorkBuddyDesktop
 }
 
-// Primary returns the first (publisher direct) source.
+// Primary returns the preferred download source.
 func (a Asset) Primary() Source {
 	if len(a.Sources) == 0 {
 		return Source{}
@@ -638,8 +638,39 @@ func DefaultAssets() []Asset {
 	}
 	for i := range assets {
 		assets[i].preferWindowsDesktopMirror()
+		assets[i].preferBuiltInToolMirror()
 	}
 	return assets
+}
+
+const toolMirrorHost = "file.zbwork.cn"
+
+// The OSS publisher indexes desktop archives and CLI npm tarballs by their
+// locked version and digest. The Claude universal ZIP is shared by both Macs.
+func (a *Asset) preferBuiltInToolMirror() {
+	var kind string
+	switch a.TargetID {
+	case TargetCodexCLI, TargetClaudeCLI:
+		kind = SourceKindNPMRegistry
+	case TargetCodexDesktop, TargetClaudeDesktop:
+		kind = SourceKindOfficial
+	default:
+		return
+	}
+	for _, source := range a.Sources {
+		if source.Kind != kind {
+			continue
+		}
+		arch := a.Arch
+		if strings.Contains(source.URL, "/universal/") {
+			arch = "universal"
+		}
+		location, _ := url.Parse(source.URL) // compiled-in publisher URL
+		source.URL = "https://" + toolMirrorHost + "/" + path.Join("readyagent/tools", a.TargetID, a.Version, a.PlatformName(), arch, source.SHA256, path.Base(location.Path))
+		source.Kind = SourceKindCommunityMirror
+		a.Sources = append([]Source{source}, a.Sources...)
+		return
+	}
 }
 
 // Only add an R2 object that has been verified against the selected package.
@@ -714,6 +745,7 @@ func DefaultAllowedHosts() []string {
 		"persistent.oaistatic.com",
 		"download.codebuddy.cn",
 		"downloads.lightarrives.com",
+		toolMirrorHost,
 		"registry.npmjs.org",
 		"registry.npmmirror.com",
 		"cdn.npmmirror.com",
