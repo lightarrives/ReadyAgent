@@ -1,5 +1,3 @@
-<img src="packages/readyagent-client/assets/sidebar_brand_mark.png" width="64" alt="ReadyAgent">
-
 # ReadyAgent
 
 **装好就能用**
@@ -29,9 +27,13 @@ ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安�
 
 带技能的消息发送成功后，技能名称会显示在对应消息上，输入框随即清空本次选择。小知生成文件后，可直接点击回复里的下载卡片；同一份成品重复发布时只显示一张卡片。
 
+![小知在对话中交付直播发布用的 PPTX 和逐页上屏文案，两份文件均可点击下载](docs/images/screenshots/day/chat-delivery.webp)
+
 ## 技能广场
 
 技能广场提供企业官网和 PPT 演示技能。可以先查看成品，再选择适合自己的技能。
+
+![技能广场中的 PPT 演示技能和 tech-site-motion 官网技能，可按场景筛选或查看示例](docs/images/screenshots/day/skill-gallery.webp)
 
 | 想做什么 | 可以从哪个技能开始 |
 | --- | --- |
@@ -55,15 +57,23 @@ ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安�
 
 「全部」列表的第一张卡片是小知，第二张是「定制数字员工」，可以点击「联系商务」了解团队定制。点击右上角「新建数字员工」可设置名称、主要职责和本地引擎。每位本地数字员工使用一个持续会话，手动对话和自动任务共享上下文；重启 ReadyAgent 后可以继续。自建员工从第三张卡片开始排列，也可以按名称搜索。[官方员工仓库](https://github.com/lightarrives/agents)
 
+![数字员工页展示小知、定制数字员工和右上角的新建入口](docs/images/screenshots/day/employees.webp)
+
 ## 自动任务
 
 在「自动任务」中新建任务，写下执行内容、选择数字员工，再设置运行时间。以整理周报为例，可以让小知按项目汇总进展、待解决问题和下周计划，并注明来源文件。保存后可暂停、立即执行或查看历史。客户端关闭期间任务暂停，重新打开后会对错过的到期任务补执行一次。
 
-## 模型服务与本地开发工具
+## 模型服务
 
 「模型服务」集中管理服务商、API 地址、密钥和模型列表。员工、会话和任务记录保存在本机 SQLite；API 密钥以明文保存在应用私有配置目录。员工消息由所选 CLI 提交给它配置的模型服务。[数据位置与备份](docs/INSTALL.md#桌面本地使用默认入口)
 
+![模型服务页展示蜂桥的 API 地址、已配置模型和获取模型列表入口](docs/images/screenshots/day/model-services.webp)
+
+## 本地开发工具
+
 使用 Codex 或 Claude Code 时，可以在「本地开发工具」查看安装状态和版本、选择模型服务、检查连接，并打开对应桌面端。
+
+![本地开发工具页展示安装版本和连接状态，Claude 的模型服务菜单可切换官方账号或蜂桥](docs/images/screenshots/day/developer-tools.webp)
 
 ## 项目结构
 
