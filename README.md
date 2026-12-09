@@ -4,21 +4,22 @@
 
 **装好就能用**
 
-ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安装和配置 Codex 与 Claude Code。你可以和内置数字员工「小知」聊天，把本地资料交给它整理，也可以选用演示技能制作 PPT，在对话里下载成品。启动后直接进入本地工作区。
+ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安装和配置 Codex 与 Claude Code。你可以和内置数字员工「小知」聊天，把本地资料交给它整理，也可以在「技能广场」选择技能，制作 PPT 或搭建企业官网。启动后直接进入本地工作区。
 
 [下载最新版本](https://github.com/lightarrives/ReadyAgent/releases/latest) · [安装与源码构建](docs/INSTALL.md) · [反馈问题](https://github.com/lightarrives/ReadyAgent/issues)
 
 ## 从这里开始
 
-| 你的设备 | 安装包 |
-| --- | --- |
-| Apple Silicon Mac（M 系列） | [下载 1.0.4 · DMG](https://github.com/lightarrives/ReadyAgent/releases/download/v1.0.4/ReadyAgent_1.0.4_macos_arm64.dmg) |
-| Intel Mac | [下载 1.0.4 · DMG](https://github.com/lightarrives/ReadyAgent/releases/download/v1.0.4/ReadyAgent_1.0.4_macos_x64.dmg) |
-| Windows x64 | [下载 1.0.4 · EXE](https://github.com/lightarrives/ReadyAgent/releases/download/v1.0.4/ReadyAgent_1.0.4_windows_x64.exe) |
+| 你的设备 | 最新稳定版 | 安装包 |
+| --- | --- | --- |
+| Apple Silicon Mac（M 系列） | ![Apple Silicon Mac（M 系列） 最新稳定版](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdownloads.lightarrives.com%2Fchannels%2Fstable%2Farm64.json&query=%24.version&label=%E7%89%88%E6%9C%AC&color=blue) | [下载 DMG](https://lightarrives.com/api/agent-bus/v1/app/download/latest?platform=macos&arch=arm64) |
+| Intel Mac | ![Intel Mac 最新稳定版](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdownloads.lightarrives.com%2Fchannels%2Fstable%2Fx64.json&query=%24.version&label=%E7%89%88%E6%9C%AC&color=blue) | [下载 DMG](https://lightarrives.com/api/agent-bus/v1/app/download/latest?platform=macos&arch=x64) |
+| Windows x64 | ![Windows x64 最新稳定版](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdownloads.lightarrives.com%2Fchannels%2Fstable%2Fwindows.json&query=%24.version&label=%E7%89%88%E6%9C%AC&color=blue) | [下载 EXE](https://lightarrives.com/api/agent-bus/v1/app/download/latest?platform=windows) |
 
 1. **准备本机引擎。** 进入「本地开发工具」，一键安装 Codex 或 Claude Code 的桌面端和命令行。选择官方账号登录，或使用已配置的第三方模型服务。
 2. **和小知对话。** 在「对话」里直接提问。要为小知更换本地引擎，打开「数字员工 → 小知」。处理本地资料时，可以添加附件，或在输入框下方选择工作目录和访问权限。
 3. **制作第一份 PPT。** 进入「技能广场」，点击卡片上的「查看示例」翻阅成品和提示词。打开「使用」菜单，选择「在 ReadyAgent 中使用」，在聊天框写下自己的主题、听众、页数和资料，然后发送。
+4. **制作企业官网。** 在「技能广场」找到 `tech-site-motion`，点「查看示例」预览赤原科技官网。选「使用 → 在 ReadyAgent 中使用」，再告诉小知你的公司做什么、网站给谁看，以及希望访客完成什么操作。
 
 点击侧栏底部的月亮按钮，可从浅底蓝色切换到深底青蓝色的夜间主题。点击太阳按钮即可切回。新建任务和数字员工弹框也会跟随当前主题。
 
@@ -30,10 +31,11 @@ ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安�
 
 ## 技能广场
 
-客户端内置六个演示技能及配套示例。选技能时，先看你打算怎样使用成品。
+技能广场提供企业官网和 PPT 演示技能。可以先查看成品，再选择适合自己的技能。
 
 | 想做什么 | 可以从哪个技能开始 |
 | --- | --- |
+| 为科技企业制作带动效的官网，展示产品、客户案例和预约演示入口 | **tech-site-motion** |
 | 给投资人或客户做路演，用整页图片讲清一个观点 | **baoyu-slide-deck** |
 | 在线下沙龙或品牌分享会上播放 HTML 演示 | **dashi-ppt** |
 | 把工作汇报做成有明确视觉风格的 HTML 演示 | **huashu-design** |
@@ -44,6 +46,10 @@ ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安�
 图片式 PPTX 每页是一张图，需要可用的生图服务。需要逐段编辑文字时，可选择可编辑 PPTX 技能，并在消息里写明要求。有现成模板时，可随消息附上模板文件。广场的「使用」菜单还提供 Codex 和 Claude Code 入口。[官方技能仓库](https://github.com/lightarrives/skills)
 
 ![白天主题下查看 baoyu-slide-deck 的内置示例：左侧是《晚安面包》12 页融资路演的成品预览，右侧是对应提示词](docs/images/screenshots/day/ppt-example.png)
+
+**官网示例 · 赤原科技**　打开 `tech-site-motion` 的「查看示例」可翻看 15 张页面截图。要查看或修改完整工程，选择「使用 → 下载示例官网」保存 ZIP。[查看示例源码](https://github.com/lightarrives/skills/tree/main/skills/web-design/tech-site-motion/examples/redfield-tech)
+
+![tech-site-motion 制作的赤原科技官网首页，首屏以火星地平线为背景](docs/images/screenshots/tech-site-motion-home.webp)
 
 ## 数字员工
 
