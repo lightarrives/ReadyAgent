@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -22,8 +24,10 @@ const (
 )
 
 var (
-	ErrUnavailable = errors.New("gatewaymodels: model list unavailable")
-	ErrInvalid     = errors.New("gatewaymodels: invalid model list")
+	ErrUnavailable          = errors.New("gatewaymodels: model list unavailable")
+	ErrDiscoveryUnsupported = errors.New("gatewaymodels: model discovery unsupported")
+	ErrAccessDenied         = errors.New("gatewaymodels: key denied")
+	ErrInvalid              = errors.New("gatewaymodels: invalid model list")
 )
 
 // List returns the distinct model ids of GET {baseURL}/models, in response order.
@@ -38,28 +42,65 @@ func List(ctx context.Context, client *http.Client, baseURL, token string) ([]st
 // ListAvailable accepts an explicitly empty data array. Only a complete response
 // can replace the desktop's last successful model list.
 func ListAvailable(ctx context.Context, client *http.Client, baseURL, token string) ([]string, error) {
+	return listAvailable(ctx, client, baseURL, token, false)
+}
+
+// ListClaude lists the models this key can offer in Claude Desktop. Preserve
+// gateway routing IDs, including opaque aliases with an explicit Claude tier.
+func ListClaude(ctx context.Context, client *http.Client, baseURL, token string) ([]string, error) {
+	return listAvailable(ctx, client, baseURL, token, true)
+}
+
+func ClaudeModelID(id string) bool {
+	leaf := strings.ToLower(id[strings.LastIndex(id, "/")+1:])
+	leaf = strings.TrimPrefix(leaf, "anthropic.")
+	for _, prefix := range []string{"us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic."} {
+		leaf = strings.TrimPrefix(leaf, prefix)
+	}
+	return strings.HasPrefix(leaf, "claude-") || claudeTier(leaf)
+}
+
+func claudeTier(tier string) bool {
+	switch strings.ToLower(tier) {
+	case "sonnet", "opus", "haiku", "fable":
+		return true
+	}
+	return false
+}
+
+func listAvailable(ctx context.Context, client *http.Client, baseURL, token string, claude bool) ([]string, error) {
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
-	if err != nil || base.Scheme != "https" || base.Host == "" || strings.TrimSpace(token) == "" || client == nil {
+	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.TrimSpace(token) == "" || client == nil {
+		return nil, ErrUnavailable
+	}
+	local := base.Hostname() == "localhost" || net.ParseIP(base.Hostname()).IsLoopback()
+	if base.Scheme != "https" && !(local && base.Scheme == "http") {
 		return nil, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	if claude && !strings.HasSuffix(base.Path, "/v1") {
+		base.Path += "/v1"
+	}
 	base.Path += "/models"
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
 	ids := []string{}
 	for page := 0; page < 100; page++ {
-		body, err := readPage(ctx, client, base.String(), token)
+		body, err := readPage(ctx, client, base.String(), token, claude)
 		if err != nil {
 			return nil, err
 		}
 		validRows := 0
 		for _, item := range body.Data {
 			id := strings.TrimSpace(item.ID)
-			if id == "" || len(id) > maxModelIDLen {
+			if id == "" || len(id) > maxModelIDLen || strings.ContainsFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 				continue
 			}
 			validRows++
+			if claude && !ClaudeModelID(id) && !claudeTier(item.Tier) {
+				continue
+			}
 			if !seen[id] {
 				ids = append(ids, id)
 				seen[id] = true
@@ -75,32 +116,47 @@ func ListAvailable(ctx context.Context, client *http.Client, baseURL, token stri
 			return nil, ErrInvalid
 		}
 		cursors[body.LastID] = true
-		base.RawQuery = url.Values{"after": {body.LastID}}.Encode()
+		cursorKey := "after"
+		if claude {
+			cursorKey = "after_id"
+		}
+		base.RawQuery = url.Values{cursorKey: {body.LastID}}.Encode()
 	}
 	return nil, ErrInvalid
 }
 
 type modelPage struct {
 	Data []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Tier string `json:"anthropic_family_tier"`
 	} `json:"data"`
 	HasMore bool   `json:"has_more"`
 	LastID  string `json:"last_id"`
 }
 
-func readPage(ctx context.Context, client *http.Client, endpoint, token string) (modelPage, error) {
+func readPage(ctx context.Context, client *http.Client, endpoint, token string, claude bool) (modelPage, error) {
 	var page modelPage
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return page, ErrUnavailable
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if claude {
+		request.Header.Set("anthropic-version", "2023-06-01")
+		request.Header.Set("x-api-key", token)
+	}
 	request.Header.Set("Accept", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
 		return page, ErrUnavailable
 	}
 	defer response.Body.Close()
+	if claude && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+		return page, ErrAccessDenied
+	}
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+		return page, ErrDiscoveryUnsupported
+	}
 	if response.StatusCode != http.StatusOK {
 		return page, ErrUnavailable
 	}

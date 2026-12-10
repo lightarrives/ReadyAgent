@@ -14,6 +14,7 @@ import (
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/credential"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/detect"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/diagnostics"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/install"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/launch"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/netproxy"
@@ -214,10 +215,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		rpcConfig.LaunchExecute = func(ctx context.Context, planID string) (any, error) {
 			result, err := config.Launches.Execute(ctx, planID)
-			if err != nil && config.Diagnostics != nil {
-				if code := launchErrorCode(result.TargetID, err); code != "" {
+			if code := launchErrorCode(result.TargetID, err); code != "" {
+				if config.Diagnostics != nil {
 					config.Diagnostics.Record(result.TargetID, diagnostics.KindLaunch, "execute", code)
 				}
+				return nil, operation.Fail(code, err)
 			}
 			return result, err
 		}
@@ -358,6 +360,16 @@ func launchErrorCode(targetID string, err error) string {
 	}
 	prefix := "LCT-" + strings.ToUpper(targetID) + "-LAUNCH-"
 	switch {
+	case errors.Is(err, configuration.ErrClaudeModelsUnconfigured):
+		return prefix + "MODELS_NOT_CONFIGURED"
+	case errors.Is(err, configuration.ErrClaudeModelsEmpty):
+		return prefix + "NO_CLAUDE_MODELS"
+	case errors.Is(err, configuration.ErrClaudeModelsUnavailable):
+		return prefix + "MODEL_LIST_UNAVAILABLE"
+	case errors.Is(err, gatewaymodels.ErrAccessDenied):
+		return prefix + "MODEL_ACCESS_DENIED"
+	case errors.Is(err, configuration.ErrClaudeModelSetup):
+		return prefix + "MODEL_SETUP_CHANGED"
 	case errors.Is(err, launch.ErrProjectPermissionDenied), errors.Is(err, launch.ErrProjectChanged):
 		return prefix + "PROJECT_PERMISSION_DENIED"
 	case errors.Is(err, launch.ErrTerminalLaunchFailed), errors.Is(err, launch.ErrProcessLaunchFailed), errors.Is(err, launch.ErrTicketStoreFailed):

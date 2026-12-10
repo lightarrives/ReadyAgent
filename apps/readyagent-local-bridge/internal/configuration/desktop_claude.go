@@ -18,10 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -71,47 +71,99 @@ type claudeDesktopOriginal struct {
 type claudeDesktopCatalog struct {
 	ProfileVersion string   `json:"profile_version"`
 	Models         []string `json:"models"`
+	ConfiguredOnly bool     `json:"configured_only,omitempty"`
 }
 
-// RefreshClaudeDesktopModels updates only the already-applied desktop entry.
-// On failure the existing config remains the launcher's last usable catalog.
-func (m *Manager) RefreshClaudeDesktopModels(ctx context.Context, installationID, gateway string, fetch func(context.Context, string) ([]string, error)) {
+var (
+	ErrClaudeModelsUnconfigured = errors.New("configuration: configure a Claude model for this endpoint")
+	ErrClaudeModelsEmpty        = errors.New("configuration: no compatible Claude model")
+	ErrClaudeModelsUnavailable  = errors.New("configuration: Claude catalog unavailable")
+	ErrClaudeModelSetup         = errors.New("configuration: Claude desktop setup changed")
+)
+
+// PrepareClaudeDesktop checks the active configuration before the launcher opens
+// Claude. An official launch never contacts a third-party gateway.
+func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID string, fetch func(context.Context, GatewayProfile) ([]string, error)) error {
 	const target = TargetClaudeDesktop
+	meta, err := m.snapshot(m.claudeDesktopMetaPath(), false)
+	if err != nil {
+		return ErrClaudeModelSetup
+	}
+	if !meta.Exists || !claudeDesktopEntrySelected(meta) {
+		return nil
+	}
 	status, err := m.GlobalStatus(ctx, target)
-	if err != nil || status.CurrentService != ServiceReadyAgent || !status.SwitchedByReadyAgent || status.Drifted {
-		return
+	if err != nil || !status.SwitchedByReadyAgent || status.Drifted {
+		return ErrClaudeModelSetup
 	}
 	auth, err := m.resolveAuthorization(ctx, target)
-	profile := m.profiles[auth.Environment][target]
-	if err != nil || profile.Version != status.ProfileVersion || profile.Version != auth.ProfileVersion || profile.BaseURL != gateway {
-		return
-	}
-	ids, err := fetch(ctx, profile.Version)
 	if err != nil {
-		return
+		return gatewaymodels.ErrAccessDenied
 	}
-	models := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if strings.HasPrefix(id, "claude-") && strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0 {
-			models = append(models, id)
+	profile, ok := m.profiles[auth.Environment][target]
+	if !ok || profile.Version != status.ProfileVersion || profile.Version != auth.ProfileVersion || status.CurrentService != ServiceReadyAgent {
+		return ErrClaudeModelSetup
+	}
+	models, fetchErr := fetch(ctx, profile)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.snapshot(m.globalManifestPath(target), false)
+	if err != nil {
+		return ErrClaudeModelSetup
+	}
+	recorded, ok := decodeGlobalManifest(target, state.Bytes)
+	if !ok || recorded.ProfileVersion != profile.Version {
+		return ErrClaudeModelSetup
+	}
+	switch {
+	case fetchErr == nil:
+	case errors.Is(fetchErr, gatewaymodels.ErrAccessDenied):
+		// Invalidate the old list so a later timeout cannot resurrect it.
+		models = nil
+	case errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported):
+		models = nil
+		for _, id := range append(slices.Clone(profile.DesktopModels), profile.Model) {
+			if gatewaymodels.ClaudeModelID(id) && !slices.Contains(models, id) {
+				models = append(models, id)
+			}
 		}
+
+	default:
+		// Only a successful check on this credential revision can supply a
+		// fallback. A changed key, the initial UI selections and an empty
+		// server response are not evidence that the models are available.
+		cache := recorded.DesktopCatalog
+		if cache == nil || cache.ProfileVersion != profile.Version || cache.ConfiguredOnly || len(cache.Models) == 0 {
+			return ErrClaudeModelsUnavailable
+		}
+		models = slices.Clone(cache.Models)
 	}
 	if i := slices.Index(models, profile.Model); i > 0 {
 		copy(models[1:i+1], models[:i])
 		models[0] = profile.Model
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models}
+	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models, ConfiguredOnly: errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported)}
 	plan, err := m.planGlobalLocked(ctx, target, installationID, PlanTypeSwitchGlobal, nil, catalog)
 	if err != nil {
-		return
+		return ErrClaudeModelSetup
 	}
 	pending := m.plans[plan.PlanID]
 	delete(m.plans, plan.PlanID)
 	if plan.Action != ActionNone {
-		_, _ = m.executeGlobalLocked(ctx, pending)
+		if _, err := m.executeGlobalLocked(ctx, pending); err != nil {
+			return ErrClaudeModelSetup
+		}
 	}
+	if errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
+		return gatewaymodels.ErrAccessDenied
+	}
+	if len(models) == 0 {
+		if errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported) {
+			return ErrClaudeModelsUnconfigured
+		}
+		return ErrClaudeModelsEmpty
+	}
+	return nil
 }
 
 // claudeDesktopLibraryDir is the config library under the platform's

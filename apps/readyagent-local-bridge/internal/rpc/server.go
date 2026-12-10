@@ -664,10 +664,7 @@ func (s *Server) launchExecute(ctx context.Context, request Request) (Response, 
 		return errorResponse(request.ID, CodeMethodNotFound, "Method not found"), true
 	}
 	result, err := s.config.LaunchExecute(ctx, params.PlanID)
-	if err != nil {
-		return errorResponse(request.ID, CodeInternalError, "Internal error"), true
-	}
-	return resultResponse(request.ID, result), true
+	return domainResponse(request.ID, result, err), true
 }
 
 func validBookmarkData(value string) bool {

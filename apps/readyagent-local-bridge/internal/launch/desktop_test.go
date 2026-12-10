@@ -38,6 +38,7 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 		requiredPath = filepath.Join(bundle, "Contents", "MacOS")
 	}
 	var opened []string
+	var checkErr error
 	refreshed := false
 	terminalOpened := false
 	manager := mustManager(t, ManagerConfig{
@@ -51,8 +52,11 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 			}
 			return Installation{TargetID: targetID, InstallationID: installationID, Executable: bundle, Version: "1.46388.4"}, nil
 		},
-		OpenTerminal:            func(context.Context, string) error { terminalOpened = true; return nil },
-		BeforeOpenClaudeDesktop: func(_ context.Context, installationID string) { refreshed = installationID == "claude-desktop-install" },
+		OpenTerminal: func(context.Context, string) error { terminalOpened = true; return nil },
+		BeforeOpenClaudeDesktop: func(_ context.Context, installationID string) error {
+			refreshed = installationID == "claude-desktop-install"
+			return checkErr
+		},
 		OpenApplication: func(_ context.Context, path string) error {
 			if !refreshed {
 				t.Fatal("opened Claude before refreshing its catalog")
@@ -77,6 +81,17 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 	if _, err := manager.Execute(context.Background(), plan.LaunchPlanID); !errors.Is(err, ErrPlanNotFound) {
 		t.Fatalf("second Execute error = %v", err)
 	}
+
+	checkErr = errors.New("model list unavailable")
+	blockedPlan, err := manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeOfficial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := manager.Execute(context.Background(), blockedPlan.LaunchPlanID)
+	if !errors.Is(err, checkErr) || blocked.TargetID != TargetClaudeDesktop || len(opened) != 1 {
+		t.Fatalf("blocked launch: %+v, %v; opened %v", blocked, err, opened)
+	}
+	checkErr = nil
 
 	// Desktop targets have no managed mode and no project launch.
 	if _, err := manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeManaged, ProfileVersion: "2026.09.07.1"}); !errors.Is(err, ErrInvalidInput) {

@@ -99,10 +99,11 @@ const (
 // the alias the managed configuration pins so the CLI never falls back to a
 // publisher default the gateway does not serve.
 type GatewayProfile struct {
-	DesktopModels []string
-	Version       string
-	BaseURL       string
-	Model         string
+	providerCatalog bool // Codex model picker follows this user-configured provider.
+	DesktopModels   []string
+	Version         string
+	BaseURL         string
+	Model           string
 }
 
 type AuthorizationProfile struct {

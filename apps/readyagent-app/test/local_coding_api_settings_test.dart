@@ -189,7 +189,7 @@ void main() {
         expect(factory.session.saved, isNull);
       } else {
         expect(factory.session.saved, {
-          if (claude) 'desktop_models': ['claude-sonnet-5-5'],
+          'desktop_models': [if (claude) 'claude-sonnet-5-5' else 'gpt-demo'],
           'url': expectedUrl,
           'model': 'gpt-demo',
           'key': 'test-only-key'

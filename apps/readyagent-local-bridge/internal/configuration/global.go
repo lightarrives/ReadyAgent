@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -340,6 +341,10 @@ func (m *Manager) globalUpgradeAvailable(targetID string, item globalManifest, c
 		_, pinned := root["inferenceModels"]
 		return pinned
 	case familyCodex:
+		profile, ok := m.codexProfileFor(item.ProfileVersion, codexReadyAgentBaseURL(config.Bytes))
+		if ok && profile.providerCatalog && (item.ModelCatalog == nil || !item.ModelCatalog.ProviderModels || codexCatalogLineValue(config.Bytes) != m.codexCatalogPath()) {
+			return true
+		}
 		return m.codexCatalogStale(item) || codexAnalyticsOffStale(item, config.Bytes) || codexImageGenerationHeaderMissing(config.Bytes)
 	default:
 		return false
@@ -861,6 +866,10 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		var codexCatalog *codexCatalogResult
 		catalogPath := ""
 		catalogBefore := fileSnapshot{}
+		if globalFamily(targetID) == familyCodex && profile.providerCatalog &&
+			(prebuiltCatalog == nil || !prebuiltCatalog.Record.Enabled) {
+			return Plan{}, ErrValidationFailed
+		}
 		if globalFamily(targetID) == familyCodex && m.codexCatalogEnabledFeature() {
 			result := codexCatalogResult{}
 			if prebuiltCatalog != nil {
@@ -877,6 +886,12 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		desired, original, err := m.renderGlobal(targetID, renderBefore, profile, switched, catalogPath)
 		if err != nil {
 			return Plan{}, err
+		}
+		modelCurrent := true
+		if codexCatalog != nil && profile.providerCatalog {
+			keep := switched && recorded.ProfileVersion == profile.Version && codexReadyAgentBaseURL(configBefore.Bytes) == profile.BaseURL
+			desired = withProviderModel(desired, codexCatalog.Models, keep)
+			modelCurrent = bytes.Equal(configBefore.Bytes, withProviderModel(configBefore.Bytes, codexCatalog.Models, keep))
 		}
 		var extra *extraFile
 		if targetID == TargetClaudeDesktop {
@@ -895,7 +910,8 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			extra = &extraFile{Path: m.claudeDesktopMetaPath(), Before: metaBefore, Desired: metaDesired}
 		}
 		action := ActionSwitchGlobal
-		if switched && recorded.ProfileVersion == authorization.ProfileVersion && configBefore.Exists && sameManagedRegion(targetID, configBefore.Bytes, desired) &&
+		if (refresh == nil || recorded.DesktopCatalog != nil && recorded.DesktopCatalog.ProfileVersion == refresh.ProfileVersion && recorded.DesktopCatalog.ConfiguredOnly == refresh.ConfiguredOnly && slices.Equal(recorded.DesktopCatalog.Models, refresh.Models)) &&
+			modelCurrent && switched && recorded.ProfileVersion == authorization.ProfileVersion && configBefore.Exists && sameManagedRegion(targetID, configBefore.Bytes, desired) &&
 			claudeDesktopDisplayCurrent(targetID, configBefore.Bytes, desired) &&
 			claudeExtraCACurrent(targetID, configBefore.Bytes, desired) &&
 			(extra == nil || bytes.Equal(extra.Before.Bytes, extra.Desired)) &&

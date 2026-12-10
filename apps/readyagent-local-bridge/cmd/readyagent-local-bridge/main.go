@@ -157,7 +157,11 @@ func main() {
 				os.Exit(1)
 			}
 			if info.KeyConfigured {
-				localProfiles[target] = configuration.GatewayProfile{Version: info.ProfileVersion, BaseURL: info.BaseURL, Model: info.Model, DesktopModels: info.DesktopModels}
+				profile := configuration.GatewayProfile{Version: info.ProfileVersion, BaseURL: info.BaseURL, Model: info.Model, DesktopModels: info.DesktopModels}
+				if target == credential.TargetCodexCLI {
+					profile = configuration.CodexProfile(profile)
+				}
+				localProfiles[target] = profile
 			}
 		}
 		profiles = map[configuration.Environment]map[string]configuration.GatewayProfile{configuration.EnvironmentDev: localProfiles}
@@ -204,6 +208,22 @@ func main() {
 			return paths, nil
 		},
 		GatewayModelIDs: func(ctx context.Context, targetID, baseURL string) ([]string, error) {
+			if community != nil {
+				profile := profiles[configuration.EnvironmentDev][credential.ScopeTarget(targetID)]
+				key, err := community.KeyForProfile(ctx, targetID, baseURL, profile.Version)
+				if err != nil {
+					return nil, err
+				}
+				ids, err := gatewaymodels.List(ctx, modelListClient, baseURL, key)
+				if errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported) {
+					// A manually configured Responses endpoint may omit /models.
+					if len(profile.DesktopModels) != 0 {
+						return profile.DesktopModels, nil
+					}
+					return []string{profile.Model}, nil
+				}
+				return ids, err
+			}
 			token, exchangeErr := credentials.ExchangeToken(ctx, targetID)
 			if exchangeErr != nil {
 				return nil, exchangeErr
@@ -246,18 +266,21 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
 		os.Exit(1)
 	}
-	var refreshClaudeDesktop func(context.Context, string)
-	if community != nil {
-		const beeBridgeURL = "https://api.beeaicloud.com"
-		refreshClaudeDesktop = func(ctx context.Context, installationID string) {
-			configurations.RefreshClaudeDesktopModels(ctx, installationID, beeBridgeURL, func(ctx context.Context, revision string) ([]string, error) {
-				key, err := community.KeyForProfile(ctx, credential.TargetClaudeDesktop, beeBridgeURL, revision)
-				if err != nil {
-					return nil, err
-				}
-				return gatewaymodels.ListAvailable(ctx, modelListClient, beeBridgeURL+"/v1", key)
-			})
-		}
+	checkClaudeDesktop := func(ctx context.Context, installationID string) error {
+		return configurations.PrepareClaudeDesktop(ctx, installationID, func(ctx context.Context, profile configuration.GatewayProfile) ([]string, error) {
+			const target = credential.TargetClaudeDesktop
+			var key string
+			var err error
+			if community != nil {
+				key, err = community.KeyForProfile(ctx, target, profile.BaseURL, profile.Version)
+			} else {
+				key, err = credentials.ExchangeToken(ctx, target)
+			}
+			if err != nil {
+				return nil, gatewaymodels.ErrAccessDenied
+			}
+			return gatewaymodels.ListClaude(ctx, modelListClient, profile.BaseURL, key)
+		})
 	}
 	launches, err := launch.NewManager(launch.ManagerConfig{
 		HomeDir:           homeDir,
@@ -300,7 +323,7 @@ func main() {
 		Tickets:                 tickets,
 		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
 		Execute:                 launch.NewMacOSExecutor(),
-		BeforeOpenClaudeDesktop: refreshClaudeDesktop,
+		BeforeOpenClaudeDesktop: checkClaudeDesktop,
 		OpenApplication:         launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {

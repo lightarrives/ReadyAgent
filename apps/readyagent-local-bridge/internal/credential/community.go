@@ -135,6 +135,13 @@ func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKIn
 		v.Save = false
 		v.Delete = false
 		raw, e := json.Marshal(v)
+		if e == nil && len(raw) > maxKeychainItemBytes && target == TargetCodexCLI && len(v.DesktopModels) > 0 {
+			// The offline picker hint is optional. Large gateway catalogs must not
+			// prevent saving the key or switching a provider that supports /models.
+			zeroBytes(raw)
+			v.DesktopModels = nil
+			raw, e = json.Marshal(v)
+		}
 		if e != nil || len(raw) > maxKeychainItemBytes {
 			return BYOKInfo{}, ErrInvalidData
 		}

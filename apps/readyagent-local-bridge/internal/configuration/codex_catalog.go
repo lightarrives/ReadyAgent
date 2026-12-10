@@ -62,9 +62,10 @@ type CodexCommandFunc func(ctx context.Context, executable string, arguments []s
 
 // codexCatalogRecord is the last catalog decision, kept in the global manifest.
 type codexCatalogRecord struct {
-	Enabled   bool                     `json:"enabled"`
-	SHA256    string                   `json:"sha256,omitempty"`
-	Validated []codexCatalogExecutable `json:"validated"`
+	ProviderModels bool                     `json:"provider_models,omitempty"`
+	Enabled        bool                     `json:"enabled"`
+	SHA256         string                   `json:"sha256,omitempty"`
+	Validated      []codexCatalogExecutable `json:"validated"`
 }
 
 // codexCatalogExecutable identifies one executable the decision covered.
@@ -78,6 +79,8 @@ type codexCatalogExecutable struct {
 
 // codexCatalogResult is a freshly built catalog; Content is nil when disabled.
 type codexCatalogResult struct {
+	// Provider catalogs are ordered with the selected default first.
+	Models  []string
 	Content []byte
 	Record  codexCatalogRecord
 }
@@ -167,7 +170,7 @@ func sameCodexExecutables(left, right []codexCatalogExecutable) bool {
 }
 
 func sameCodexCatalogRecord(left *codexCatalogRecord, right codexCatalogRecord) bool {
-	return left != nil && left.Enabled == right.Enabled && left.SHA256 == right.SHA256 &&
+	return left != nil && left.Enabled == right.Enabled && left.ProviderModels == right.ProviderModels && left.SHA256 == right.SHA256 &&
 		sameCodexExecutables(left.Validated, right.Validated)
 }
 
@@ -228,33 +231,56 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	}
 	defer os.RemoveAll(workspace)
 
-	catalogs := make([]versionedCodexCatalog, 0, len(executables))
-	for index := range executables {
-		version, bundled, err := m.readBundledCodexCatalog(ctx, workspace, executables[index].Path)
+	var content []byte
+	if directDeepSeek(profile.BaseURL) {
+		content, err = deepSeekCatalog(ids, profile.Model)
+	} else {
+		content, err = m.bundledGatewayCatalog(ctx, workspace, executables, ids, profile)
+	}
+	if err != nil || len(content) > maxCodexCatalogBytes {
+		return result
+	}
+	defaultModel := profile.Model
+	if profile.providerCatalog {
+		models, err := decodeCodexCatalog(content)
 		if err != nil {
 			return result
 		}
-		executables[index].Version = version
-		catalogs = append(catalogs, versionedCodexCatalog{Version: version, Models: bundled})
-	}
-	result.Record.Validated = executables
-	content, err := mergeCodexCatalog(catalogs, ids)
-	if err != nil {
-		return result
+		for _, entry := range models {
+			result.Models = append(result.Models, entry["slug"].(string))
+		}
+		defaultModel = result.Models[0]
 	}
 	catalogFile := filepath.Join(workspace, "catalog.json")
 	if err := os.WriteFile(catalogFile, content, 0o600); err != nil {
 		return result
 	}
 	for _, executable := range executables {
-		if !m.codexParsesCatalog(ctx, workspace, executable.Path, catalogFile, profile.Model) {
+		if !m.codexParsesCatalog(ctx, workspace, executable.Path, catalogFile, defaultModel) {
 			return result
 		}
 	}
 	result.Content = content
 	result.Record.Enabled = true
+	result.Record.ProviderModels = profile.providerCatalog
 	result.Record.SHA256 = digest(content)
 	return result
+}
+
+func (m *Manager) bundledGatewayCatalog(ctx context.Context, workspace string, executables []codexCatalogExecutable, ids []string, profile GatewayProfile) ([]byte, error) {
+	catalogs := make([]versionedCodexCatalog, 0, len(executables))
+	for index := range executables {
+		version, bundled, err := m.readBundledCodexCatalog(ctx, workspace, executables[index].Path)
+		if err != nil {
+			return nil, err
+		}
+		executables[index].Version = version
+		catalogs = append(catalogs, versionedCodexCatalog{Version: version, Models: bundled})
+	}
+	if profile.providerCatalog {
+		return providerCodexCatalog(catalogs, ids, profile.Model)
+	}
+	return mergeCodexCatalog(catalogs, ids)
 }
 
 type versionedCodexCatalog struct {
@@ -385,13 +411,10 @@ func compareCodexVersions(left, right string) int {
 // filled in from any version that still emits them (or a safe default), and
 // every slug the relay does not serve hidden. Relay models that no local Codex
 // has metadata for are left out.
-func mergeCodexCatalog(catalogs []versionedCodexCatalog, relayIDs []string) ([]byte, error) {
+func bundledCodexEntries(catalogs []versionedCodexCatalog) (map[string]map[string]any, []string) {
 	sorted := append([]versionedCodexCatalog(nil), catalogs...)
 	sort.SliceStable(sorted, func(i, j int) bool { return compareCodexVersions(sorted[i].Version, sorted[j].Version) > 0 })
-	served := make(map[string]struct{}, len(relayIDs))
-	for _, id := range relayIDs {
-		served[id] = struct{}{}
-	}
+
 	entries := map[string]map[string]any{}
 	order := []string{}
 	for _, versioned := range sorted {
@@ -411,10 +434,7 @@ func mergeCodexCatalog(catalogs []versionedCodexCatalog, relayIDs []string) ([]b
 			}
 		}
 	}
-	visible := 0
-	models := make([]any, 0, len(order))
-	for _, slug := range order {
-		entry := entries[slug]
+	for _, entry := range entries {
 		if _, ok := entry["supports_reasoning_summaries"]; !ok {
 			levels, _ := entry["supported_reasoning_levels"].([]any)
 			entry["supports_reasoning_summaries"] = len(levels) > 0
@@ -422,7 +442,21 @@ func mergeCodexCatalog(catalogs []versionedCodexCatalog, relayIDs []string) ([]b
 		if _, ok := entry["supports_parallel_tool_calls"]; !ok {
 			entry["supports_parallel_tool_calls"] = true
 		}
-		if _, ok := served[slug]; !ok {
+	}
+	return entries, order
+}
+
+func mergeCodexCatalog(catalogs []versionedCodexCatalog, relayIDs []string) ([]byte, error) {
+	entries, order := bundledCodexEntries(catalogs)
+	served := make(map[string]bool, len(relayIDs))
+	for _, id := range relayIDs {
+		served[id] = true
+	}
+	visible := 0
+	models := make([]any, 0, len(order))
+	for _, slug := range order {
+		entry := entries[slug]
+		if !served[slug] {
 			entry["visibility"] = "hide"
 		} else if visibility, _ := entry["visibility"].(string); visibility == "list" {
 			visible++
@@ -541,6 +575,9 @@ func (m *Manager) RefreshGlobalModelCatalog(ctx context.Context, targetID string
 	}
 	// Built without the lock: it runs every local Codex and asks the gateway.
 	result := m.buildCodexCatalog(ctx, targetID, profile)
+	if profile.providerCatalog && !result.Record.Enabled {
+		return ErrValidationFailed
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -564,10 +601,13 @@ func (m *Manager) RefreshGlobalModelCatalog(ctx context.Context, targetID string
 	if err != nil {
 		return err
 	}
-	if m.codexCatalogUnchanged(state, config, catalogBefore, &result, catalogPath) {
+	desired := withCodexCatalogLine(config.Bytes, catalogPath)
+	if profile.providerCatalog {
+		desired = withProviderModel(desired, result.Models, true)
+	}
+	if bytes.Equal(desired, config.Bytes) && m.codexCatalogUnchanged(state, config, catalogBefore, &result, catalogPath) {
 		return nil
 	}
-	desired := withCodexCatalogLine(config.Bytes, catalogPath)
 	if result.Content != nil {
 		if err := m.atomicWriteCAS(m.codexCatalogPath(), result.Content, 0o600, catalogBefore); err != nil {
 			return err

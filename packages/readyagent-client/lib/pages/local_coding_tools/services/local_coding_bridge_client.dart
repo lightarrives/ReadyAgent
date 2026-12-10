@@ -1245,6 +1245,16 @@ String _friendlyDomainMessage(String code) {
     };
   }
   switch (tail) {
+    case 'MODELS_NOT_CONFIGURED':
+      return '该服务没有提供模型列表接口，请先在模型服务中配置可用的 Claude 模型。';
+    case 'NO_CLAUDE_MODELS':
+      return '当前模型服务没有可识别的 Claude 模型。请检查所选 Key 的模型权限，或更换模型服务。';
+    case 'MODEL_LIST_UNAVAILABLE':
+      return '暂时无法获取 Claude 模型列表。请检查网络或稍后重试。';
+    case 'MODEL_ACCESS_DENIED':
+      return '无法使用当前 Key 访问模型列表。请检查授权或更换 Key。';
+    case 'MODEL_SETUP_CHANGED':
+      return 'Claude 的本地连接配置已变更或无法读取，请重新选择模型服务后再试。';
     case 'MODEL_CONFLICT':
       return 'WorkBuddy 已有同名模型，请在模型服务中取消勾选重名项，或在 WorkBuddy 中处理后重试';
     case 'CONFIG_UNAVAILABLE':

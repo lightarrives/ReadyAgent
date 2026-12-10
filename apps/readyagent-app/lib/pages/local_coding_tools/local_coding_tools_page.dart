@@ -15,6 +15,8 @@ import 'package:readyagent_client/network/user_refresh.dart';
 
 import 'package:readyagent_client/config/client_assets.dart';
 import 'dart:async';
+import 'package:go_router/go_router.dart';
+import 'package:readyagent_client/routes/route_paths.dart';
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/cupertino.dart';
@@ -1048,6 +1050,7 @@ class _CardBody extends ConsumerStatefulWidget {
 
 class _CardBodyState extends ConsumerState<_CardBody> {
   bool _checkingInstall = false;
+  bool _openingDesktop = false;
   bool get _switchingService => widget.switchingService;
   LocalCodingVendor get vendor => widget.vendor;
   List<_RowView> get rows => widget.rows;
@@ -1418,9 +1421,9 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     if (_openableRows.isNotEmpty) {
       final desktop = _openableRows.first;
       specs.add((
-        label: '打开桌面端',
+        label: _openingDesktop ? '正在打开…' : '打开桌面端',
         icon: listStyle ? null : CupertinoIcons.arrow_up_right_square,
-        onPressed: () => _openApp(context, desktop.target),
+        onPressed: _openingDesktop ? null : () => _openApp(context, desktop.target),
         key: null,
       ));
     }
@@ -1628,18 +1631,84 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         ],
       );
 
-  /// 按用户自己的全局配置打开桌面端，不改配置。
   Future<void> _openApp(BuildContext context, LocalCodingTarget target) async {
-    final error =
-        await ref.read(localCodingToolsProvider.notifier).openApp(target);
-    if (!context.mounted) return;
-    if (error != null) {
-      BotToast.showText(text: _userMessage(error));
-      return;
+    if (_openingDesktop) return;
+    setState(() => _openingDesktop = true);
+    try {
+      while (context.mounted) {
+        final error = await ref.read(localCodingToolsProvider.notifier).openApp(target);
+        if (!context.mounted) return;
+        if (error == null) {
+          TaskGuideScope.report(context, 'open.${vendor.name}', true);
+          BotToast.showText(text: '已打开 ${localCodingTargetName(target)}');
+          return;
+        }
+        if (error is! LocalCodingToolsException ||
+            !error.code.startsWith('LCT-CLAUDE_DESKTOP-LAUNCH-') ||
+            !{'NO_CLAUDE_MODELS', 'MODEL_LIST_UNAVAILABLE', 'MODEL_ACCESS_DENIED', 'MODEL_SETUP_CHANGED', 'MODELS_NOT_CONFIGURED'}
+                .contains(error.code.split('-').last)) {
+          BotToast.showText(text: _userMessage(error));
+          return;
+        }
+        if (!await _showClaudeLaunchIssue(context, error)) return;
+      }
+    } finally {
+      if (mounted) setState(() => _openingDesktop = false);
     }
-    final name = localCodingTargetName(target);
-    TaskGuideScope.report(context, 'open.${vendor.name}', true);
-    BotToast.showText(text: '已打开 $name');
+  }
+
+  Future<bool> _showClaudeLaunchIssue(BuildContext context, LocalCodingToolsException error) async {
+    final catalog = ref.read(modelCatalogProvider).value;
+    final providers = ref.read(modelProvidersProvider).value ?? const [];
+    final revision = snapshot.expectedProfileVersions[vendor.cliTarget] ?? '';
+    final info = ref.read(_toolServiceInfoProvider(
+        (vendor: vendor, revision: revision, factory: widget.apiSettingsSessionFactory))).value;
+    final current = catalog != null && info != null
+        ? matchLocalCodingModelProvider(vendor, revision, info, catalog, providers) : null;
+    final retryable = error.code.endsWith('MODEL_LIST_UNAVAILABLE');
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialog) => UiContentDialog(
+        size: UiDialogSize.compact,
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            UiSheetHeader(title: '暂时无法打开 Claude', onClose: () => Navigator.pop(dialog)),
+            const SizedBox(height: 12),
+            Text(current == null ? error.userMessage : '${current.name} · ${error.userMessage}'),
+            const SizedBox(height: 16),
+            UiSelect<String>(
+              value: null,
+              placeholder: '更换模型服务',
+              options: [
+                const UiSelectOption(value: 'official', label: 'Claude 官方账号'),
+                for (final p in providers)
+                  if (catalog != null && localCodingServiceAvailable(vendor, catalog, p))
+                    UiSelectOption(value: 'provider:${p.id}', label: p.name),
+              ],
+              onChanged: (value) => Navigator.pop(dialog, value),
+            ),
+            const SizedBox(height: 16),
+            Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+              TextButton(onPressed: () => Navigator.pop(dialog, 'manage'),
+                child: Text(current?.catalogId == 'beebridge' ? '管理蜂桥连接' : '管理模型服务')),
+              if (retryable) FilledButton(onPressed: () => Navigator.pop(dialog, 'retry'), child: const Text('重试')),
+            ]),
+          ]),
+        ),
+      ),
+    );
+    if (!context.mounted || action == null) return false;
+    if (action == 'retry') return true;
+    if (action == 'manage') {
+      if (current != null) {
+        ref.read(selectedModelServiceSelectionProvider.notifier).state = ModelServiceSelection.local(current.id);
+      }
+      context.push(RoutePaths.modelService);
+    } else {
+      await _selectService(action);
+    }
+    return false;
   }
 
   /// 「升级到 x.y.z」:对每个可升级形态依次升级;已切换态升级后自动重新检测连接。

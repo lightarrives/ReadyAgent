@@ -103,7 +103,7 @@ type ManagerConfig struct {
 	Tickets                    TicketStore
 	OpenTerminal               TerminalOpener
 	Execute                    ExecuteFunc
-	BeforeOpenClaudeDesktop    func(context.Context, string)
+	BeforeOpenClaudeDesktop    func(context.Context, string) error
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
 	Random                     io.Reader
@@ -195,7 +195,7 @@ type Manager struct {
 	tickets                    TicketStore
 	openTerminal               TerminalOpener
 	execute                    ExecuteFunc
-	beforeOpenClaudeDesktop    func(context.Context, string)
+	beforeOpenClaudeDesktop    func(context.Context, string) error
 	openApplication            ApplicationOpener
 	now                        func() time.Time
 	random                     io.Reader
@@ -734,7 +734,9 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan) (Execute
 		return ExecuteResult{}, ErrInstallationChanged
 	}
 	if installation.TargetID == TargetClaudeDesktop && m.beforeOpenClaudeDesktop != nil {
-		m.beforeOpenClaudeDesktop(ctx, installation.InstallationID)
+		if err := m.beforeOpenClaudeDesktop(ctx, installation.InstallationID); err != nil {
+			return ExecuteResult{TargetID: installation.TargetID}, err
+		}
 	}
 	if err := m.openApplication(ctx, installation.Executable); err != nil {
 		return ExecuteResult{}, ErrProcessLaunchFailed

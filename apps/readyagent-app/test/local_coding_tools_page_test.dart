@@ -596,6 +596,7 @@ void main() {
       expect(find.text('fixture-key'), findsNothing);
       expect(factory.session.saved, {
         'url': claude ? 'https://api.beeaicloud.com' : url,
+        if (!claude) 'desktop_models': ['gpt-demo'],
         'model': 'gpt-demo',
         'key': 'fixture-key',
       });
@@ -968,6 +969,28 @@ void main() {
       expect(evidence, fails ? isEmpty : ['open.codex']);
     });
   }
+
+  testWidgets('Claude 模型列表暂不可用时显示原因并支持重试', (tester) async {
+    var attempts = 0;
+    final service = _FakeOperations(inspect: () async => _snapshot(authorized: true),
+      openApp: (target) async {
+        expect(target, LocalCodingTarget.claudeDesktop);
+        if (++attempts == 1) {
+          throw const LocalCodingToolsException('LCT-CLAUDE_DESKTOP-LAUNCH-MODEL_LIST_UNAVAILABLE', '暂时无法获取 Claude 模型列表');
+        }
+        return LocalCodingLaunchResult(target: target, state: 'launched', projectName: '');
+      });
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开桌面端').at(1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法获取 Claude 模型列表'), findsOneWidget);
+    expect(find.text('更换模型服务'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.text('暂时无法打开 Claude'), findsNothing);
+  });
 
   testWidgets('直接打开桌面端，不打开命令行、不选项目', (tester) async {
     final service = _FakeOperations(

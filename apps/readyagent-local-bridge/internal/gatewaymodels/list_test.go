@@ -69,3 +69,45 @@ func TestListAvailableReplacesOnlyWithCompleteResults(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopbackModelDiscovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/manual/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"local-coder"}]}`))
+	}))
+	defer server.Close()
+	ids, err := List(context.Background(), server.Client(), server.URL, "local-key")
+	if err != nil || !reflect.DeepEqual(ids, []string{"local-coder"}) {
+		t.Fatalf("loopback list: %v, %v", ids, err)
+	}
+	if _, err := List(context.Background(), server.Client(), server.URL+"/manual", "local-key"); !errors.Is(err, ErrDiscoveryUnsupported) {
+		t.Fatalf("unsupported discovery: %v", err)
+	}
+}
+
+func TestClaudeDiscoveryPreservesAliasesAndUsesCurrentKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gateway/v1/models" || r.Header.Get("x-api-key") != "current" || r.Header.Get("anthropic-version") == "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.URL.Query().Get("after_id") == "c" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"vendor/claude-sonnet-5"},{"id":"bedrock/us.anthropic.claude-opus-5"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-only"},{"id":"vendor/claude-sonnet-5"},{"id":"team-coder","anthropic_family_tier":"opus"}],"has_more":true,"last_id":"c"}`))
+	}))
+	defer server.Close()
+	for _, base := range []string{server.URL + "/gateway", server.URL + "/gateway/v1/"} {
+		ids, err := ListClaude(context.Background(), server.Client(), base, "current")
+		if err != nil || !reflect.DeepEqual(ids, []string{"vendor/claude-sonnet-5", "team-coder", "bedrock/us.anthropic.claude-opus-5"}) {
+			t.Fatalf("%v %v", ids, err)
+		}
+		if _, err := ListClaude(context.Background(), server.Client(), base, "revoked"); !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("rejected key: %v", err)
+		}
+	}
+}

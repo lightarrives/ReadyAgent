@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -177,16 +178,22 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 		t.Fatalf("initial verification: %+v, %v", verified, err)
 	}
 	var calls int
-	var response = []string{"gpt-other", "claude-new", profile.Model}
+	var response = []string{"claude-new", profile.Model}
 	var failure error
-	refresh := func(gateway string) {
-		f.manager.RefreshClaudeDesktopModels(ctx, f.installs[target].InstallationID, gateway, func(_ context.Context, revision string) ([]string, error) {
+	refresh := func() error {
+		return f.manager.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(_ context.Context, active GatewayProfile) ([]string, error) {
 			calls++
-			if revision != profile.Version {
-				t.Fatal("wrong credential revision")
+			if active.Version != profile.Version || active.BaseURL != profile.BaseURL {
+				t.Fatal("wrong credential revision or gateway")
 			}
 			return response, failure
 		})
+	}
+	expect := func(want error) {
+		t.Helper()
+		if err := refresh(); !errors.Is(err, want) {
+			t.Fatalf("launch check: %v, want %v", err, want)
+		}
 	}
 	assertModels := func(want ...string) {
 		t.Helper()
@@ -208,24 +215,32 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 			t.Fatalf("stale after refresh: %+v, %v", status, err)
 		}
 	}
-	refresh("https://other.example")
-	if calls != 0 {
-		t.Fatal("contacted an unrelated gateway")
-	}
-	refresh(profile.BaseURL)
+	failure = gatewaymodels.ErrUnavailable
+	expect(ErrClaudeModelsUnavailable)
+	failure = gatewaymodels.ErrDiscoveryUnsupported
+	expect(nil)
+	assertModels(profile.Model, "claude-old")
+	failure = nil
+	expect(nil)
 	assertModels(profile.Model, "claude-new")
-	failure = errors.New("gateway offline")
-	refresh(profile.BaseURL)
+	failure = gatewaymodels.ErrUnavailable
+	expect(nil)
 	assertModels(profile.Model, "claude-new")
+	failure = gatewaymodels.ErrAccessDenied
+	expect(gatewaymodels.ErrAccessDenied)
 	failure = nil
 	response = []string{}
-	refresh(profile.BaseURL)
+	expect(ErrClaudeModelsEmpty)
 	assertModels()
+	failure = gatewaymodels.ErrUnavailable
+	expect(ErrClaudeModelsUnavailable)
 	f.restore(t, target)
-	refresh(profile.BaseURL)
-	if calls != 3 {
-		t.Fatalf("gateway requests = %d", calls)
+	before := calls
+	expect(nil)
+	if calls != before {
+		t.Fatal("official launch queried a gateway")
 	}
+
 }
 
 func TestClaudeDesktopSwitchWritesLibraryEntryAndHelper(t *testing.T) {
