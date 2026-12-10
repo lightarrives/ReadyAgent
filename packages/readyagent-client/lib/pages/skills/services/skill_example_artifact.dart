@@ -1,8 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import '../../../config/community_resources.dart';
+import '../../../config/skill_resources.dart';
 import 'repository_example_bundle.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
@@ -57,8 +56,9 @@ class SkillExampleArtifact {
       {AssetBundle? bundle,
       Dio? dio,
       Directory? cacheDirectory,
-      bool offlineFallback = true}) async {
-    if (!_kinds.containsKey(code)) {
+      bool offlineFallback = true,
+      bool published = false}) async {
+    if (!published && !_kinds.containsKey(code)) {
       return null;
     }
     Map<String, dynamic> all;
@@ -68,12 +68,7 @@ class SkillExampleArtifact {
       all = jsonDecode(await bundle.loadString(assetPath('manifest.json')))
           as Map<String, dynamic>;
     } else {
-      dio ??= Dio(BaseOptions(
-          baseUrl: CommunityResources.skillsBaseUrl,
-          followRedirects: false,
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 15)));
-      final key = 'skill_examples_v2.${dio.options.baseUrl}';
+      dio ??= SkillResources.client();
       Map<String, String> validate(Map<String, dynamic> manifest) {
         final digests = <String, String>{};
         void add(dynamic name, dynamic digest) {
@@ -107,33 +102,13 @@ class SkillExampleArtifact {
         return digests;
       }
 
-      try {
-        final response = await dio.get(CommunityResources.resolve(
-            dio.options.baseUrl, 'examples/manifest.json'));
-        all = Map<String, dynamic>.from(response.data as Map);
-        final digests = validate(all);
-        source = RepositoryExampleBundle(dio, digests,
-            cacheDirectory: cacheDirectory);
-        remote = true;
-        try {
-          await (await SharedPreferences.getInstance())
-              .setString(key, jsonEncode(all));
-        } catch (_) {}
-      } catch (_) {
-        if (!offlineFallback) rethrow;
-        try {
-          final raw = (await SharedPreferences.getInstance()).getString(key);
-          if (raw == null) throw const FormatException('没有缓存');
-          all = Map<String, dynamic>.from(jsonDecode(raw) as Map);
-          source = RepositoryExampleBundle(dio, validate(all),
-              cacheDirectory: cacheDirectory);
-          remote = true;
-        } catch (_) {
-          all = jsonDecode(
-                  await rootBundle.loadString(assetPath('manifest.json')))
-              as Map<String, dynamic>;
-        }
-      }
+      final result = await SkillResources.index(dio, 'examples/manifest.json',
+          (manifest) async => (manifest: manifest, digests: validate(manifest)),
+          cache: offlineFallback);
+      all = result.manifest;
+      source = RepositoryExampleBundle(dio, result.digests,
+          cacheDirectory: cacheDirectory);
+      remote = true;
     }
     String path(String name) => remote
         ? RepositoryExampleBundle.resourceUrl(dio!.options.baseUrl, name)

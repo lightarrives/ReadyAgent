@@ -1,3 +1,4 @@
+import 'skill_resource_fixtures.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
@@ -13,7 +14,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('six results have all pages, exact prompts and original download bytes',
       () async {
-    final manifest = jsonDecode(await rootBundle
+    final manifest = jsonDecode(await sourceExamples
         .loadString(SkillExampleArtifact.assetPath('manifest.json'))) as Map;
     final prompts = jsonDecode(
         File('../../tools/curated_skill_presentation.json')
@@ -28,19 +29,19 @@ void main() {
     };
     expect(manifest.keys.toSet(), expected.keys.toSet());
     for (final code in expected.keys) {
-      final artifact = (await SkillExampleArtifact.load(code, bundle: rootBundle))!;
+      final artifact = (await SkillExampleArtifact.load(code, bundle: sourceExamples))!;
       expect(artifact.pages.length, expected[code]);
       expect(artifact.prompt, prompts[code]['usage_example']);
       for (final page in artifact.pages) {
         for (final path in [page.image, page.thumbnail]) {
-          final data = await rootBundle.load(path);
+          final data = await sourceExamples.load(path);
           expect(
               ascii.decode(data.buffer.asUint8List(data.offsetInBytes + 8, 4)),
               'WEBP');
         }
       }
       for (final entry in artifact.files.entries) {
-        final data = await rootBundle.load(entry.value.asset);
+        final data = await sourceExamples.load(entry.value.asset);
         expect(
             sha256
                 .convert(data.buffer
@@ -56,7 +57,7 @@ void main() {
       'preview pages, fullscreen position, thumbnail and download format',
       (tester) async {
     final artifact = (await tester
-        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: rootBundle)))!;
+        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: sourceExamples)))!;
     final formats = <String>[];
     await tester.binding.setSurfaceSize(const Size(1100, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -103,7 +104,7 @@ void main() {
       'paired prompt copies exact text; desktop and narrow dark layouts fit',
       (tester) async {
     final artifact = (await tester
-        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: rootBundle)))!;
+        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: sourceExamples)))!;
     String? copied;
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -142,12 +143,12 @@ void main() {
   testWidgets('website example shows screenshot count, ZIP and its own download label',
       (tester) async {
     final ppt = (await tester
-        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: rootBundle)))!;
+        .runAsync(() => SkillExampleArtifact.load('baoyu-slide-deck', bundle: sourceExamples)))!;
     final site = SkillExampleArtifact(
         title: '示例官网',
         prompt: '提示词',
         kind: 'website',
-        bundle: rootBundle,
+        bundle: sourceExamples,
         pages: ppt.pages.take(3).toList(),
         files: {'zip': (asset: ppt.files['pptx']!.asset, name: '示例官网.zip')});
     addTearDown(() => tester.binding.setSurfaceSize(null));

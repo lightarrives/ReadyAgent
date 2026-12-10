@@ -33,10 +33,14 @@ class DesktopSkillHandoff {
 
   Future<String> open(Map<String, dynamic> skill, String prompt) async {
     if (prompt.trim().isEmpty) throw StateError('请先填写提示词');
-    if (target == SkillHandoffTarget.claudeCode && prompt.length > 14000) {
+    final code = skill['code'];
+    final entry = '${target.skillDirectory}/skills/$code/SKILL.md';
+    final draft =
+        '本次使用 $code 技能。请先读取当前工作目录中的 `$entry`，再按其中的说明完成下面的需求。\n\n$prompt';
+    if (target == SkillHandoffTarget.claudeCode && draft.length > 14000) {
       throw StateError('提示词超过 Claude Code 链接的 14000 字符限制，请缩短后重试');
     }
-    final bundle = await catalog.downloadBundle(skill['skill_uuid'] as String);
+    final bundle = await catalog.downloadItem(skill);
     final parsed = await compute(parseCommunitySkillBundle, <String, Object>{
       'bytes': bundle.bytes,
       'sha256': bundle.sha256,
@@ -49,12 +53,12 @@ class DesktopSkillHandoff {
       'base': base,
       'code': skill['code'] as String,
       'files': parsed['files']!,
-      'prompt': prompt,
+      'prompt': draft,
       'skillDirectory': target.skillDirectory,
     });
     final uri = target == SkillHandoffTarget.codex
-        ? codexDraftUri(workspace, prompt)
-        : claudeDraftUri(workspace, prompt);
+        ? codexDraftUri(workspace, draft)
+        : claudeDraftUri(workspace, draft);
     try {
       final opened = await (launcher ?? _launch)(uri);
       if (!opened) throw StateError('${target.label} 未响应');

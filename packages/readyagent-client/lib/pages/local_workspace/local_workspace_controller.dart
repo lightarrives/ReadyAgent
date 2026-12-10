@@ -162,7 +162,10 @@ class LocalWorkspaceController extends ChangeNotifier {
   int dataRevision = 0;
   List<SkillCategory> skillCategories = const [];
   bool catalogRefreshing = false;
-  bool catalogAttempted = false;
+  DateTime? _catalogAttempt;
+  bool get catalogAttempted => _catalogAttempt != null &&
+      DateTime.now().difference(_catalogAttempt!) < const Duration(days: 1);
+  set catalogAttempted(bool value) => _catalogAttempt = value ? DateTime.now() : null;
   bool catalogFromServer = false;
   Set<String> marketSkillIds = {};
   String? catalogError;
@@ -298,26 +301,20 @@ class LocalWorkspaceController extends ChangeNotifier {
       );
 
   Future<void> installSkill(String id) async {
+    if (!catalogAttempted) await syncSkillCatalog();
     final row = skills.firstWhere((s) => s['id'] == id);
     final installed = await store.installedSkill(id);
     if (row['executable'] != 0 && installed == null) return;
-    if (installed != null) {
-      try {
-        await CommunitySkillInstaller.verify(installed);
-        return;
-      } on FileSystemException {
-        // Re-download through the same install action.
-      } on StateError {
-        // Re-download through the same install action.
-      }
-    }
     final catalog = await store.cachedSkillCatalog();
     final legacy = await _skillAliases();
     final item = (catalog?['items'] as List? ?? [])
         .cast<Map>()
         .where((s) => (legacy[s['code']] ?? 'server-${s['skill_uuid']}') == id)
         .firstOrNull;
-    if (item == null) throw StateError('请先刷新技能广场后再添加');
+    if (item == null) {
+      if (installed != null) return CommunitySkillInstaller.verify(installed);
+      throw StateError('请先刷新技能广场后再添加');
+    }
     await skillInstaller.install(id, Map<String, dynamic>.from(item));
     await refresh();
   }
@@ -338,49 +335,54 @@ class LocalWorkspaceController extends ChangeNotifier {
     catalogRefreshing = true;
     catalogAttempted = true;
     catalogError = null;
-    marketSkillIds = {};
-    skillCategories = [];
-    catalogFromServer = false;
     _notify();
     try {
-      final catalog = await (client ?? CommunitySkillCatalog()).fetch();
-      final legacy = await _skillAliases();
-      final rows = <LocalRow>[];
-      for (final raw in catalog['items'] as List) {
-        final item = raw as Map;
-        final id = legacy[item['code']] ?? 'server-${item['skill_uuid']}';
-        rows.add({
-          'id': id,
-          'name': item['name'],
-          'description': item['description'] ?? '',
-          'prompt': '',
-          'category_id': item['category_id'] ?? 0,
-          'version': item['latest_version'] ?? '',
-          'usage_example': item['usage_example'] ?? '',
-          'executable': 0,
-          'sort_order': item['sort_order'] ?? rows.length,
-          'icon_url': item['icon_url'] ?? '',
-          'source': item['source'] ?? 'open_source',
-          'download_count': item['install_count'] ?? 0,
-          'listed': 1,
-        });
+      if (client == null && marketSkillIds.isEmpty) {
+        await _showSkillCatalog(await store.cachedSkillCatalog() ??
+            await CommunitySkillCatalog.bundled().fetch());
       }
-      await store.cacheSkillCatalog(catalog, rows);
-      await refresh();
-      marketSkillIds = rows.map((row) => row['id'] as String).toSet();
-      skillCategories = (catalog['categories'] as List)
-          .map(
-            (raw) =>
-                SkillCategory.fromJson(Map<String, dynamic>.from(raw as Map)),
-          )
-          .toList();
-      catalogFromServer = true;
+      await _showSkillCatalog(await (client ?? CommunitySkillCatalog()).fetch());
     } catch (_) {
       catalogError = '技能目录加载失败，请点击刷新重试';
     } finally {
       catalogRefreshing = false;
       _notify();
     }
+  }
+
+  Future<void> _showSkillCatalog(Map<String, dynamic> catalog) async {
+    final legacy = await _skillAliases();
+    final rows = <LocalRow>[];
+    for (final raw in catalog['items'] as List) {
+      final item = raw as Map;
+      final id = legacy[item['code']] ?? 'server-${item['skill_uuid']}';
+      rows.add({
+        'id': id,
+        'name': item['name'],
+        'description': item['description'] ?? '',
+        'prompt': '',
+        'category_id': item['category_id'] ?? 0,
+        'version': item['latest_version'] ?? '',
+        'usage_example': item['usage_example'] ?? '',
+        'executable': 0,
+        'sort_order': item['sort_order'] ?? rows.length,
+        'icon_url': item['icon_url'] ?? '',
+        'source': item['source'] ?? 'open_source',
+        'download_count': item['install_count'] ?? 0,
+        'listed': 1,
+      });
+    }
+    await store.cacheSkillCatalog(catalog, rows);
+    await refresh();
+    marketSkillIds = rows.map((row) => row['id'] as String).toSet();
+    skillCategories = (catalog['categories'] as List)
+        .map(
+          (raw) =>
+              SkillCategory.fromJson(Map<String, dynamic>.from(raw as Map)),
+        )
+        .toList();
+    catalogFromServer = true;
+    _notify();
   }
 
   bool busy(String employee) => _execution.busy(employee);
@@ -412,7 +414,7 @@ class LocalWorkspaceController extends ChangeNotifier {
     };
     skills = [
       for (final row in await store.skills())
-        {...row, for (final key in ['author', 'upstream_url', 'tags', 'scenarios', 'code', 'skill_uuid', 'latest_version'])
+        {...row, for (final key in ['author', 'upstream_url', 'tags', 'scenarios', 'code', 'skill_uuid', 'latest_version', 'example_code', 'bundle_url', 'bundle_sha256'])
           if (presentation[row['id']]?[key] != null) key: presentation[row['id']]![key]},
     ];
     dataRevision++;

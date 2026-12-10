@@ -1,3 +1,4 @@
+import 'skill_resource_fixtures.dart';
 import 'dart:convert';
 import 'package:readyagent_client/pages/skills/services/skill_example_artifact.dart';
 import 'package:archive/archive.dart';
@@ -6,7 +7,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:readyagent_client/config/client_assets.dart';
-import 'package:readyagent_client/pages/local_workspace/services/community_skill_catalog.dart';
 import 'package:readyagent_client/pages/local_workspace/services/community_skill_export.dart';
 import 'package:readyagent_client/pages/skills/models/skill_models.dart';
 import 'package:readyagent_client/pages/skills/widgets/skill_card.dart';
@@ -37,7 +37,7 @@ void main() {
   test(
       'six exports contain usable root skill and retain attribution and assets',
       () async {
-    final client = CommunitySkillCatalog.bundled();
+    final client = FixtureSkillCatalog();
     final catalog = await client.fetch();
     for (final raw in catalog['items'] as List) {
       final item = Map<String, dynamic>.from(raw as Map);

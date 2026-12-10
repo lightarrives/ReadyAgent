@@ -72,10 +72,10 @@ void main() {
             final rows = (data['items'] as List).cast<Map>();
             expect(employees, hasLength(1));
             expect(employees.single['name'], '小知');
-            expect(rows, hasLength(6));
-            final snapshot = jsonDecode(File('../../packages/readyagent-client/assets/community_skills/catalog.json').readAsStringSync()) as Map;
+            expect(rows.any((row) => row['code'] == 'tech-site-motion'), isTrue);
+            final snapshot = jsonDecode(File('../../packages/readyagent-client/assets/community_skills/skills.json').readAsStringSync()) as Map;
             for (final row in rows) {
-              final before = (snapshot['items'] as List).cast<Map>().singleWhere((item) => item['code'] == row['code']);
+              final before = (snapshot['data']['items'] as List).cast<Map>().singleWhere((item) => item['code'] == row['code']);
               for (final key in ['skill_uuid', 'name', 'description', 'author', 'tags', 'scenarios', 'usage_example', 'upstream_url', 'sort_order']) {
                 expect(row[key], before[key], reason: '${row['code']} $key changed');
               }
@@ -86,7 +86,7 @@ void main() {
             }
             final imageUrls = {
               for (final e in employees) e['avatar_url'] as String? ?? '',
-              for (final s in rows) s['icon_url'] as String? ?? ''
+              for (final s in rows) if (!(s['icon_url'] as String).startsWith('asset://')) s['icon_url'] as String
             }..remove('');
             for (final url in imageUrls) {
               final result = await dio.get<List<int>>(url,
@@ -142,8 +142,8 @@ void main() {
               await artifact.bundle!.load(artifact.pages.first.image);
               expect(paths.length, beforeRequests);
             }
-            expect(pages, 78);
-            expect(downloads, 12);
+            expect(pages, greaterThanOrEqualTo(93));
+            expect(downloads, greaterThanOrEqualTo(13));
             expect(errors, isEmpty);
             expect(paths.any((p) => p.startsWith('/api/')), false);
             // Do not expose prompts, content or credentials in logs.

@@ -2,7 +2,14 @@
 class CommunityResources {
   static const skillsBaseUrl = String.fromEnvironment(
       'COMMUNITY_SKILLS_BASE_URL',
-      defaultValue: 'https://lightarrives.github.io/skills/');
+      defaultValue: 'https://file.zbwork.cn/readyagent/skills/');
+  static const githubSkills = 'https://lightarrives.github.io/skills/';
+  static String? skillFallback(String url) {
+    const cdn = 'https://file.zbwork.cn/readyagent/skills/';
+    if (!url.startsWith(cdn)) return null;
+    return githubSkills + url.substring(cdn.length);
+  }
+
   static const agentsBaseUrl = String.fromEnvironment(
       'COMMUNITY_AGENTS_BASE_URL',
       defaultValue: 'https://lightarrives.github.io/agents/');
@@ -23,7 +30,7 @@ class CommunityResources {
   static bool isOfficialImage(String url) {
     final uri = Uri.tryParse(imageUrl(url));
     if (uri == null || !['https', 'http'].contains(uri.scheme)) return false;
-    return [skillsBaseUrl, agentsBaseUrl].any((url) {
+    return [skillsBaseUrl, githubSkills, agentsBaseUrl].any((url) {
       final base = origin(url);
       return uri.origin == base.origin &&
           uri.path.startsWith('${base.path}assets/');

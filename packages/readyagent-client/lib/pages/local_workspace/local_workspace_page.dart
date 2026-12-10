@@ -697,8 +697,11 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             onSkillSource: (s) => _openSkillSource(s),
             onSkillExample: (s) => _skillDetail(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillExampleDownload: (s) => _downloadSkillExample(c.skills.firstWhere((row) => row['id'] == s.uuid)),
-            exampleDownloadLabelOf: (s) => SkillExampleArtifact.downloadLabelFor(
-                _exampleCode(c.skills.firstWhere((row) => row['id'] == s.uuid))),
+            exampleDownloadLabelOf: (s) {
+              final row = c.skills.firstWhere((row) => row['id'] == s.uuid);
+              return SkillExampleArtifact.downloadLabelFor(_exampleCode(row)) ??
+                  (row['example_code'] != null ? '下载示例' : null);
+            },
             state: SkillsListState(
               categories: c.skillCategories,
               skills: [for (final s in skills) _skill(s, bound)],
@@ -726,10 +729,7 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     if (_desktopHandoffBusy) return;
     _desktopHandoffBusy = true;
     try {
-      // Match the prompt shown by the existing example preview, byte for byte.
-      final artifact = await SkillExampleArtifact.load(
-          (skill['code'] ?? skill['id']).toString());
-      final prompt = artifact?.prompt ?? skill['usage_example'] as String? ?? '';
+      final prompt = skill['usage_example'] as String? ?? '';
       await DesktopSkillHandoff(target: target).open(Map<String, dynamic>.from(skill), prompt);
       BotToast.showText(text: '已打开 ${target.label} 草稿，请在客户端中确认后发送');
     } catch (e) {
@@ -755,13 +755,13 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     }
   }
 
-  String _exampleCode(LocalRow skill) => (skill['code'] ?? skill['id']).toString();
+  String _exampleCode(LocalRow skill) => (skill['example_code'] ?? skill['code'] ?? skill['id']).toString();
 
   Future<void> _downloadSkillExample(LocalRow skill) async {
     final code = _exampleCode(skill);
     final label = SkillExampleArtifact.downloadLabelFor(code) ?? '下载示例';
     try {
-      final artifact = await SkillExampleArtifact.load(code);
+      final artifact = await SkillExampleArtifact.load(code, published: skill['example_code'] != null);
       if (artifact == null) throw StateError('这个技能还没有成品示例');
       await artifact.download(artifact.primaryFormat);
     } catch (e) {
@@ -792,7 +792,7 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     final id = employee['id'] as String;
     SkillExampleArtifact? artifact;
     try {
-      artifact = await SkillExampleArtifact.load((s['code'] ?? s['id']).toString());
+      artifact = await SkillExampleArtifact.load(_exampleCode(s), published: s['example_code'] != null);
     } catch (_) {
       BotToast.showText(text: '成品预览加载失败，可先查看提示词');
     }
@@ -863,12 +863,9 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     SkillExampleAction action,
   ) async {
     if (_preparingSkills.containsKey(id) || c.busy(id)) return false;
-    final needsInstall = skill['executable'] != 1;
     setState(() => _preparingSkills[id] = skill['name'] as String);
     try {
-      // Selecting a draft needs only the installed record. The runtime verifies
-      // the exact bytes it will use when it creates the execution snapshot.
-      if (needsInstall) await c.installSkill(skill['id'] as String);
+      await c.installSkill(skill['id'] as String);
       if (!mounted || !c.employees.any((e) => e['id'] == id)) return false;
       final composer = _composer(id);
       if (action == SkillExampleAction.replace &&

@@ -1,3 +1,4 @@
+import 'skill_resource_fixtures.dart';
 import 'package:readyagent_client/pages/local_workspace/employee_engine_select.dart';
 import 'dart:convert';
 import 'package:dio/dio.dart';
@@ -99,7 +100,7 @@ void main() {
     }
   });
 
-  test('an offline cached skill uses the version and digest of its available bundle', () async {
+  test('offline metadata alone does not install an uncached package', () async {
     SharedPreferences.setMockInitialValues({});
     final dio = Dio(BaseOptions(baseUrl: 'https://catalog.example/skills/'));
     var offline = false;
@@ -118,12 +119,9 @@ void main() {
     expect((await client.fetch())['items'].single['latest_version'], 'cached-version');
     offline = true;
     final item = (await client.fetch())['items'].single;
-    final archive = await client.downloadBundle(item['skill_uuid']);
-    final parsed = parseCommunitySkillBundle({
-      'bytes': archive.bytes, 'sha256': archive.sha256,
-      'code': item['code'] as String, 'version': item['latest_version'] as String,
-    });
-    expect((parsed['files'] as Map).containsKey('SKILL.md'), isTrue);
+    expect(item['latest_version'], 'cached-version');
+    await expectLater(client.downloadBundle(item['skill_uuid']), throwsA(isA<DioException>()));
+
   });
 
   test('Xiaozhi seed is idempotent and preserves conversations and settings', () async {
@@ -200,7 +198,7 @@ void main() {
     await store.cacheSkillCatalog({'items': [], 'categories': [], 'total': 0}, [
       {'id': 'old-skill', 'name': '旧技能', 'description': '', 'prompt': 'existing', 'executable': 1}
     ]);
-    final client = CommunitySkillCatalog.bundled();
+    final client = FixtureSkillCatalog();
     await c.syncSkillCatalog(client: client);
     expect(c.catalogError, isNull);
     expect(c.marketSkillIds.length, 6);

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
+import 'package:dio/dio.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,7 +27,8 @@ class CommunitySkillInstaller {
 
   Future<void> _install(String id, Map<String, dynamic> item) async {
     final installed = await store.installedSkill(id);
-    if (installed != null) {
+    if (installed != null && installed['version'] == item['latest_version'] &&
+        (item['bundle_sha256'] == null || installed['sha256'] == item['bundle_sha256'])) {
       try {
         await verify(installed);
         return;
@@ -36,7 +38,14 @@ class CommunitySkillInstaller {
         // Keep the previous installation until replacement succeeds.
       }
     }
-    final download = await client.downloadBundle(item['skill_uuid'] as String);
+    late final ({Uint8List bytes, String sha256}) download;
+    try {
+      download = await client.downloadItem(item);
+    } on DioException {
+      if (installed == null) rethrow;
+      await verify(installed);
+      return;
+    }
     final parsed = await compute(parseCommunitySkillBundle, <String, Object>{
       'bytes': download.bytes,
       'sha256': download.sha256,

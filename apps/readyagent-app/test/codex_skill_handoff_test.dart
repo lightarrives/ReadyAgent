@@ -1,3 +1,4 @@
+import 'skill_resource_fixtures.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -6,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:readyagent_client/pages/local_workspace/services/desktop_skill_handoff.dart';
-import 'package:readyagent_client/pages/local_workspace/services/community_skill_catalog.dart';
 import 'package:readyagent_client/pages/local_workspace/services/community_skill_installer.dart';
 import 'package:readyagent_client/pages/skills/widgets/skill_card.dart';
 
@@ -33,7 +33,7 @@ void main() {
     final oldOutput = File('${root.path}/zhiban/generated.pptx');
     oldOutput.parent.createSync();
     oldOutput.writeAsStringSync('old project');
-    final catalog = CommunitySkillCatalog.bundled();
+    final catalog = FixtureSkillCatalog();
     final data = await catalog.fetch();
     final skill = Map<String, dynamic>.from((data['items'] as List)
         .firstWhere((s) => s['code'] == 'huashu-design') as Map);
@@ -67,13 +67,13 @@ void main() {
     expect(first,
         Directory('${root.path}/ReadyAgent').resolveSymbolicLinksSync());
     expect(File('$first/generated.pptx').readAsStringSync(), 'keep output');
-    expect(File('$first/prompt.txt').readAsStringSync(), prompt);
+    expect(File('$first/prompt.txt').readAsStringSync(), endsWith(prompt));
     for (final uri in launched) {
       expect(uri.scheme, 'codex');
       expect(uri.host, 'threads');
       expect(uri.path, '/new');
       expect(uri.queryParameters.keys, unorderedEquals(['path', 'prompt']));
-      expect(uri.queryParameters['prompt'], prompt);
+      expect(uri.queryParameters['prompt'], allOf(contains('.agents/skills/huashu-design/SKILL.md'), endsWith(prompt)));
       expect(uri.toString(), contains('%20'));
     }
     expect(launched, hasLength(2));
@@ -94,7 +94,7 @@ void main() {
     expect(File('$first/.agents/skills/huashu-design/SKILL.md').existsSync(),
         isTrue);
     expect(File('$first/generated.pptx').readAsStringSync(), 'keep output');
-    expect(File('$first/prompt.txt').readAsStringSync(), '新提示词');
+    expect(File('$first/prompt.txt').readAsStringSync(), endsWith('新提示词'));
     // Restore a damaged bundle without leaving stale resources or touching output.
     File('$first/.agents/skills/huashu-design/stale.txt')
         .writeAsStringSync('old');
@@ -126,7 +126,7 @@ void main() {
       () async {
     final root = await Directory.systemTemp.createTemp('codex-missing-test-');
     addTearDown(() => root.delete(recursive: true));
-    final catalog = CommunitySkillCatalog.bundled();
+    final catalog = FixtureSkillCatalog();
     final data = await catalog.fetch();
     final skill =
         Map<String, dynamic>.from((data['items'] as List).first as Map);
@@ -137,7 +137,7 @@ void main() {
         throwsA(isA<StateError>()
             .having((e) => e.message, 'message', contains('无法打开 Codex'))));
     final workspace = root.path;
-    expect(File('$workspace/prompt.txt').readAsStringSync(), '不自动发送');
+    expect(File('$workspace/prompt.txt').readAsStringSync(), endsWith('不自动发送'));
     expect(
         File('$workspace/.agents/skills/${skill['code']}/SKILL.md')
             .existsSync(),
@@ -147,7 +147,7 @@ void main() {
   test('Claude prepares project skills and an exact unsent draft', () async {
     final root = await Directory.systemTemp.createTemp('claude-handoff-test-');
     addTearDown(() => root.delete(recursive: true));
-    final catalog = CommunitySkillCatalog.bundled();
+    final catalog = FixtureSkillCatalog();
     final data = await catalog.fetch();
     final skill = Map<String, dynamic>.from((data['items'] as List)
         .firstWhere((s) => s['code'] == 'huashu-design') as Map);
@@ -166,8 +166,9 @@ void main() {
     expect(uri.scheme, 'claude');
     expect(uri.host, 'code');
     expect(uri.path, '/new');
-    expect(uri.queryParameters, {'folder': path, 'q': prompt});
-    expect(File('$path/prompt.txt').readAsStringSync(), prompt);
+    expect(uri.queryParameters['folder'], path);
+    expect(uri.queryParameters['q'], allOf(contains('.claude/skills/huashu-design/SKILL.md'), endsWith(prompt)));
+    expect(File('$path/prompt.txt').readAsStringSync(), endsWith(prompt));
     expect(File('$path/.claude/skills/huashu-design/SKILL.md').existsSync(),
         isTrue);
     expect(Directory('$path/.claude/skills/huashu-design/scripts').existsSync(),

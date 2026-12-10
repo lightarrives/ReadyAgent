@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,7 +66,7 @@ void main() {
         () async {
       final dio = Dio(BaseOptions(baseUrl: 'https://catalog.example/project/'));
       var bundleRequests = 0;
-      final hash = 'a' * 64;
+      final hash = sha256.convert([80, 75, 3, 4]).toString();
       dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
         expect(options.method, 'GET');
         expect(options.headers.containsKey('Authorization'), false);
@@ -155,7 +156,7 @@ void main() {
     }
   });
 
-  test('market uses only current Bus response and clears on failure', () async {
+  test('market keeps last valid catalog on failure and accepts an empty publication', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final store = await LocalWorkspaceStore.open(
         factory: databaseFactoryFfi, path: inMemoryDatabasePath);
@@ -168,7 +169,7 @@ void main() {
       expect(controller.marketSkillIds, {'server-uuid'});
       client.fail = true;
       await controller.syncSkillCatalog(client: client);
-      expect(controller.marketSkillIds, isEmpty);
+      expect(controller.marketSkillIds, {'server-uuid'});
       expect(controller.skillCategories, isEmpty);
       expect(controller.catalogError, contains('刷新'));
       expect(await store.skills(), isNotEmpty);

@@ -1,33 +1,25 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show FlutterError;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:readyagent_client/config/client_assets.dart';
 import 'package:dio/dio.dart';
 import 'package:readyagent_client/config/community_resources.dart';
-import 'dart:typed_data';
+import '../../../config/skill_resources.dart';
 
 /// Anonymous catalog client: intentionally has no session interceptors.
 class CommunitySkillCatalog {
   CommunitySkillCatalog({Dio? dio, bool? offlineFallback})
       : _embedded = false,
         _offlineFallback = offlineFallback ?? dio == null,
-        _dio = dio ??
-            Dio(BaseOptions(
-              baseUrl: CommunityResources.skillsBaseUrl,
-              connectTimeout: const Duration(seconds: 8),
-              receiveTimeout: const Duration(seconds: 15),
-              followRedirects: false,
-            ));
+        _dio = dio ?? SkillResources.client();
 
   /// Explicit offline snapshot for first-run fallback and deterministic tests.
   CommunitySkillCatalog.bundled()
       : _embedded = true,
         _offlineFallback = false,
-        _dio = Dio();
+        _dio = SkillResources.client();
   final bool _offlineFallback;
-  String get _key => 'community_skills_collection_v2.${_dio.options.baseUrl}';
   final Dio _dio;
   final bool _embedded;
 
@@ -46,113 +38,47 @@ class CommunitySkillCatalog {
 
   Future<({Uint8List bytes, String sha256})> downloadBundle(String uuid) async {
     if (!_bundles.containsKey(uuid)) await fetch();
-    final item = _bundles[uuid];
-    if (item != null && item['bundle_asset'] != null) {
-      final asset = item['bundle_asset'] as String;
-      if (!RegExp(r'^assets/community_skills/[a-z0-9-]+\.zip$')
-          .hasMatch(asset)) {
-        throw const FormatException('内置技能路径无效');
-      }
-      final data = await rootBundle.load(ClientAssets.path(asset));
-      return (
-        bytes: data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        sha256: item['bundle_sha256'] as String
-      );
+    return _readBundle(_bundles[uuid]);
+  }
+
+  /// Pin the bytes to the publication selected in the gallery, even if the
+  /// catalog changes between displaying the card and opening the workspace.
+  Future<({Uint8List bytes, String sha256})> downloadItem(
+      Map<String, dynamic> item) {
+    if (item['bundle_url'] == null) {
+      return downloadBundle(item['skill_uuid'] as String);
     }
+    return _readBundle(item);
+  }
+
+  Future<({Uint8List bytes, String sha256})> _readBundle(
+      Map<String, dynamic>? item) async {
     if (item == null ||
         item['bundle_url'] is! String ||
         !RegExp(r'^[a-f0-9]{64}$')
             .hasMatch(item['bundle_sha256'] as String? ?? '')) {
       throw StateError('技能包未发布，请刷新技能广场后重试');
     }
-    var uri = _bundleUri(item['bundle_url'] as String);
-    for (var redirect = 0; redirect <= 5; redirect++) {
-      final response = await _dio.get<ResponseBody>(uri.toString(),
-          options: Options(
-              responseType: ResponseType.stream,
-              followRedirects: false,
-              validateStatus: (s) => s != null && s >= 200 && s < 400,
-              receiveTimeout: const Duration(minutes: 2)));
-      final body = response.data!;
-      if ((response.statusCode ?? 0) >= 300) {
-        await body.stream.drain<void>();
-        final location = response.headers.value('location');
-        if (location == null) {
-          throw StateError('技能包跳转地址无效');
-        }
-        uri = _bundleUri(uri.resolve(location).toString());
-        continue;
-      }
-      final type = body.headers['content-type']?.first ?? '';
-      if (!type.contains('zip') && !type.contains('octet-stream')) {
-        await body.stream.drain<void>();
-        throw StateError('技能包响应无效');
-      }
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in body.stream) {
-        if (bytes.length + chunk.length > 200 * 1024 * 1024) {
-          throw StateError('技能包过大');
-        }
-        bytes.add(chunk);
-      }
-      return (
-        bytes: bytes.takeBytes(),
-        sha256: item['bundle_sha256'] as String
-      );
-    }
-    throw StateError('技能包跳转次数过多');
+    final url = _bundleUri(item['bundle_url'] as String).toString();
+    final digest = item['bundle_sha256'] as String;
+    final bytes = await SkillResources.bytes(_dio, url, digest,
+        group: 'packages', limit: 200 * 1024 * 1024);
+    return (bytes: bytes, sha256: digest);
   }
 
-  Future<Map<String, dynamic>> _bundled() async {
-    final data = Map<String, dynamic>.from(jsonDecode(
-        await rootBundle.loadString(
-            ClientAssets.path('assets/community_skills/catalog.json'))) as Map);
-    _bundles.clear();
-    for (final item in data['items'] as List) {
-      _bundles[item['skill_uuid'] as String] =
-          Map<String, dynamic>.from(item as Map);
-    }
-    return data;
-  }
+  Future<Map<String, dynamic>> _bundled() async =>
+      _parse(jsonDecode(await rootBundle.loadString(
+          ClientAssets.path('assets/community_skills/skills.json'))));
 
   Future<Map<String, dynamic>> fetch() async {
     if (_embedded) return _bundled();
     try {
-      return await _fetchRemote();
+      return await SkillResources.index(_dio, 'catalog/v1/skills.json', _parse,
+          cache: _offlineFallback);
     } catch (_) {
       if (!_offlineFallback) rethrow;
-      try {
-        final raw = (await SharedPreferences.getInstance()).getString(_key);
-        if (raw != null) {
-          final cached = await _parse(jsonDecode(raw));
-          // The remote catalogue and its download links can disappear together.
-          // Prefer the complete shipped release of a known skill offline; keep
-          // cache-only entries and their original download metadata.
-          final shipped = await CommunitySkillCatalog.bundled().fetch();
-          final byId = {for (final item in shipped['items']) item['skill_uuid']: item};
-          for (final item in cached['items']) {
-            final local = byId[item['skill_uuid']];
-            if (local == null || local['code'] != item['code']) continue;
-            item.addAll(local);
-            _bundles[item['skill_uuid'] as String] = Map<String, dynamic>.from(item);
-          }
-          return cached;
-        }
-      } catch (_) {}
       return _bundled();
     }
-  }
-
-  Future<Map<String, dynamic>> _fetchRemote() async {
-    final response = await _dio.get(CommunityResources.resolve(
-        _dio.options.baseUrl, 'catalog/v1/skills.json'));
-    final envelope = response.data;
-    final data = await _parse(envelope);
-    try {
-      await (await SharedPreferences.getInstance())
-          .setString(_key, jsonEncode(envelope));
-    } catch (_) {/* Cache storage failure does not discard a valid response. */}
-    return data;
   }
 
   Future<String> _iconUrl(String icon) async {
@@ -167,7 +93,8 @@ class CommunitySkillCatalog {
     final asset = 'assets/images/${match[2]}';
     try {
       final data = await rootBundle.load(ClientAssets.path(asset));
-      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final bytes =
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
       if (sha256.convert(bytes).toString() == match[1]) return 'asset://$asset';
     } on FlutterError {
       // New icons may only be available from the published catalogue.

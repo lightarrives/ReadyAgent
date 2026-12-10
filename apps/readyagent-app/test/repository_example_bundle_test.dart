@@ -1,8 +1,8 @@
+import 'skill_resource_fixtures.dart';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:readyagent_client/pages/skills/services/repository_example_bundle.dart';
 import 'package:readyagent_client/pages/skills/services/skill_example_artifact.dart';
@@ -47,8 +47,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1000, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final original = (await tester.runAsync(() =>
-        SkillExampleArtifact.load('baoyu-slide-deck', bundle: rootBundle)))!;
-    final local = await rootBundle.load(original.pages.first.image);
+        SkillExampleArtifact.load('baoyu-slide-deck', bundle: sourceExamples)))!;
+    final local = await sourceExamples.load(original.pages.first.image);
     final bytes =
         local.buffer.asUint8List(local.offsetInBytes, local.lengthInBytes);
     final digest = sha256.convert(bytes).toString();

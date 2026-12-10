@@ -32,7 +32,7 @@
 | ppt-master | 汇报框架、方案初稿 | 可编辑 PPTX，保留上游流程与署名 |
 | codex-ppt | 大屏、发布会开场、活动播放 | 图片式 PPTX，不能将整页图片宣称为可编辑文字 |
 
-- 使用六技能完整、校验过的快照，含 SKILL.md、脚本、参考资料与允许分发的资源，断网时使用随包版本。旧目录不回填已下架技能。
+- 技能广场随包保留目录和图标，技能包和示例按需从国内 CDN 获取，GitHub Pages 作为备用源。断网时复用已校验的本地资源。
 - 卡片保留原图标、作者、标签和适用场景样式。来源保留 GitHub 图标，移除外链箭头；查看示例移除眼睛图标。
 - 悬停“使用”即可展开菜单，菜单尽量从按钮左边缘向右展开并避让窗口边界。图标与文字清晰，悬停浅蓝色；Codex 图标透明底。下载与已安装技能的卸载入口置于菜单内。
 - “在 ReadyAgent 中使用”进入对话，仅选中技能，不自动插入提示词或发送。再次点击技能按钮、点击弹层外部或按 Esc 可以收起技能列表。
@@ -58,9 +58,9 @@
 ## 资源维护
 
 - `tools/package_curated_skills.py --source <skills目录>` 生成确定性 ZIP 与目录摘要；`tools/curated_skill_presentation.json` 维护展示文案；`tools/package_skill_examples.py` 维护内置示例资源。
-- 技能来源见 `packages/readyagent-client/assets/community_skills/catalog.json` 和每包的 `READYAGENT_INTEGRATION.md`，授权与署名见 `THIRD_PARTY_NOTICES.md`。上游独立许可材料缺失的限制仍须遵守，本项目许可证不覆盖第三方内容。
+- 技能来源见 `packages/readyagent-client/assets/community_skills/skills.json` 和每包的 `READYAGENT_INTEGRATION.md`，授权与署名见 `THIRD_PARTY_NOTICES.md`。上游独立许可材料缺失的限制仍须遵守，本项目许可证不覆盖第三方内容。
 - Gorden 包不含上游限制商用的 templates，保留原指令并使用用户自有模板入口。安装不执行技能脚本，包摘要、路径、文件数和内容校验保持有效。
-- 内置技能包、示例 PPT/PDF、预览图、图标与回归测试源码均为产品资产。临时运行目录、测试生成文件、设计草稿、日志和过程报告不提交。
+- 随包分发目录与图标；技能包、示例 PPT/PDF 与预览图独立发布。临时运行目录、测试生成文件、设计草稿、日志和过程报告不提交。
 
 ## 验收边界
 

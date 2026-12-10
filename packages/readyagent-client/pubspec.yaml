@@ -71,8 +71,7 @@ flutter:
   - assets/images/filesIcon/
   - assets/sounds/
   - assets/model_catalog/
-  - assets/skill_examples/
-  - assets/community_skills/
+  - assets/community_skills/skills.json
   - assets/icons/
   - assets/icons/login/
   - assets/icons/providers/

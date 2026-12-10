@@ -10,7 +10,7 @@ Future<Uint8List> exportCommunitySkill(
   CommunitySkillCatalog? client,
 }) async {
   final bundle = await (client ?? CommunitySkillCatalog())
-      .downloadBundle(item['skill_uuid'] as String);
+      .downloadItem(item);
   return compute(buildCommunitySkillExport, <String, Object>{
     'bytes': bundle.bytes,
     'sha256': bundle.sha256,

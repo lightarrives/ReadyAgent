@@ -138,9 +138,9 @@ class _UiNetworkImageState extends State<UiNetworkImage> {
         ),
       );
 
-  Widget _buildImage(Map<String, String>? headers) {
+  Widget _buildImage(Map<String, String>? headers, {String? fallback}) {
     final image = CachedNetworkImage(
-      imageUrl: _resourceUrl,
+      imageUrl: fallback ?? _resourceUrl,
       width: widget.width,
       height: widget.height,
       fit: widget.fit,
@@ -153,8 +153,13 @@ class _UiNetworkImageState extends State<UiNetworkImage> {
       imageBuilder: widget.imageBuilder,
       placeholder: (ctx, url) =>
           widget.placeholderBuilder?.call(ctx, url) ?? _defaultPlaceholder(),
-      errorWidget: (ctx, url, error) =>
-          widget.errorBuilder?.call(ctx, url, error) ?? _defaultPlaceholder(),
+      errorWidget: (ctx, url, error) {
+        final alternate = CommunityResources.skillFallback(url);
+        if (fallback == null && alternate != null) {
+          return _buildImage(const {}, fallback: alternate);
+        }
+        return widget.errorBuilder?.call(ctx, url, error) ?? _defaultPlaceholder();
+      },
     );
     if (!widget.clip) return image;
     return ClipRRect(
