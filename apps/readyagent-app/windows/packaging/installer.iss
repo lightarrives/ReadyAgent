@@ -105,7 +105,22 @@ Type: filesandordirs; Name: "{app}\local-agent\community-runtime\node_modules\@d
 Type: filesandordirs; Name: "{app}\local-agent\dsh-runtime"
 
 [Files]
-Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "\local-agent\dsh-runtime\*,\.local-agent-*,\.previous-local-agent-*"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Package only the canonical bridge, even if a previous build left a temporary copy.
+Source: "{#MySourceDir}\readyagent-local-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "readyagent-local-bridge.exe,\bridge-build-*,\local-agent\dsh-runtime\*,\.local-agent-*,\.previous-local-agent-*,\concrt*.dll,\msvcp*.dll,\vcruntime*.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Use the version of each bundled x64 VC++ library as its minimum.
+#define VcFindHandle
+#define VcFindResult
+#sub AddVcLibrary
+  #define VcName FindGetFileName(VcFindHandle)
+  #if (Pos("concrt", LowerCase(VcName)) == 1) || (Pos("msvcp", LowerCase(VcName)) == 1) || (Pos("vcruntime", LowerCase(VcName)) == 1)
+Source: "{#MySourceDir}\{#VcName}"; DestDir: "{app}"; Flags: replacesameversion; Check: NeedsLocalVcLibrary('{#VcName}', '{#GetVersionNumbersString(MySourceDir + "\" + VcName)}')
+  #endif
+#endsub
+#for {VcFindHandle = VcFindResult = FindFirst(MySourceDir + "\*.dll", 0); VcFindResult; VcFindResult = FindNext(VcFindHandle)} AddVcLibrary
+#if VcFindHandle
+  #expr FindClose(VcFindHandle)
+#endif
 Source: "{#MyWebView2Installer}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 
 [Registry]
@@ -125,6 +140,22 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait runasoriginaluser; Check: IsUpdaterInstall
 
 [Code]
+function NeedsLocalVcLibrary(const Name, Minimum: String): Boolean;
+var
+  Installed, Required: Int64;
+begin
+  { An app-local DLL takes precedence over System32. Let Inno check its
+    version and contents, repairing it when needed. }
+  Result := True;
+  if FileExists(ExpandConstant('{app}\') + Name) then Exit;
+  if not GetPackedVersion(ExpandConstant('{sys}\') + Name, Installed) then Exit;
+  if not StrToVersion(Minimum, Required) then Exit;
+  if ComparePackedVersion(Installed, Required) >= 0 then begin
+    Log('Using installed x64 VC++ runtime: ' + Name);
+    Result := False;
+  end;
+end;
+
 function IsUpdaterInstall: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:READYAGENTUPDATE|0}') = '1');

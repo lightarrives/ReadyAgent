@@ -60,7 +60,9 @@ def main():
         output.parent.mkdir(parents=True, exist_ok=True)
         # Validate before replacing a previously working binary. Always invoke
         # Go so source/vendor changes are not missed by CMake's C++ relink rules.
-        with tempfile.TemporaryDirectory(prefix='bridge-build-', dir=output.parent) as temporary:
+        # Stage beside the configuration directory (e.g. Release) so an
+        # interrupted build cannot leave a temporary executable in the bundle.
+        with tempfile.TemporaryDirectory(prefix='bridge-build-', dir=output.parent.parent) as temporary:
             executable = Path(temporary) / 'readyagent-local-bridge.exe'
             env = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0')
             linker_flags = ['-X', f'main.bridgeVersion={args.version}']
