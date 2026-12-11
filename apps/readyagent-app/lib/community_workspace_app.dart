@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:readyagent_client/pages/local_coding_tools/providers/local_coding_tools_provider.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -62,9 +64,19 @@ class CommunityWorkspaceApp extends StatelessWidget {
           shellBuilder: (child) {
             final shell = MainLayout(localWorkspace: true, child: child);
             return _guideAvailable
-                ? NewUserTasksLayer(autoStart: startGuide, child: shell)
+                ? _StartupToolCheck(child: NewUserTasksLayer(autoStart: startGuide, child: shell))
                 : shell;
           },
         ),
       );
+}
+
+class _StartupToolCheck extends ConsumerWidget {
+  const _StartupToolCheck({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.read(localCodingToolsProvider);
+    return child;
+  }
 }

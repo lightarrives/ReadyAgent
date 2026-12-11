@@ -170,10 +170,12 @@ func (m *Manager) Availability(_ context.Context, targetID string, state detect.
 		}
 		return result
 	}
-	if entry, ok := m.catalogEntry(targetID); ok && catalog.CompareVersions(entry.current.Version, state.InstalledVersion) > 0 {
-		result.AvailableVersion = entry.current.Version
+	if asset, ok := m.assetFor(targetID); ok && catalog.CompareVersions(asset.Version, state.InstalledVersion) > 0 {
+		result.AvailableVersion = asset.Version
 		result.UpdateAvailable = true
-		result.ReleaseNotes = entry.notes
+		if entry, ok := m.catalogEntry(targetID); ok {
+			result.ReleaseNotes = entry.notes
+		}
 	}
 	if candidate, ok := m.rollbackCandidate(targetID, state.InstalledVersion); ok {
 		result.RollbackVersion = candidate.asset.Version
@@ -256,6 +258,13 @@ func (m *Manager) buildCatalog(environment string, signed catalog.Signed, now ti
 		current, err := m.catalogAsset(targetID, *target.Current)
 		if err != nil {
 			return nil, err
+		}
+		// A client with newer bundled pins can start with a stale CDN response.
+		// For the exact bundled artifact retain all verified fallback formats.
+		if base := m.assets[targetID]; signed.KID == catalog.CommunityKeyID &&
+			(catalog.CompareVersions(base.Version, current.Version) > 0 ||
+				base.Version == current.Version && base.Primary().SHA256 == current.Primary().SHA256) {
+			current = base
 		}
 		entry := catalogEntry{current: current, canary: target.Current.Canary, notes: target.Current.ReleaseNotes}
 		if target.Previous != nil {
@@ -455,7 +464,7 @@ func (m *Manager) rollbackCandidate(targetID, installed string) (rollbackCandida
 }
 
 func isBundleTarget(targetID string) bool {
-	return targetID == TargetCodexDesktop || targetID == TargetClaudeDesktop
+	return targetID == TargetCodexDesktop || targetID == TargetClaudeDesktop || targetID == TargetWorkBuddyDesktop
 }
 
 // versionsLayout is where a CLI keeps its versions under the locked layout,

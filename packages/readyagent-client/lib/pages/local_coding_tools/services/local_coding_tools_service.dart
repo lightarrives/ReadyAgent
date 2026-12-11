@@ -432,7 +432,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         _bridgeFactory =
             bridgeFactory ?? ProcessLocalCodingBridgeSessionFactory(),
         _api = api ?? DioLocalCodingToolsApi(),
-        _catalogApi = catalogApi ?? DioLocalCodingCatalogApi(),
+        _catalogApi = catalogApi ?? DioLocalCodingCatalogApi(community: communityConfiguration),
         _catalogRuntime = catalogRuntime ?? localCodingCatalogRuntime(),
         _deviceIdLoader = deviceIdLoader ?? collectDeviceFingerprint,
         _appVersionLoader = appVersionLoader ?? _loadAppVersion,
@@ -532,12 +532,12 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   // 后台静默刷新与批处理收尾的 inspect 不再打 Bus。
   static const Duration _catalogCacheTtl = Duration(minutes: 5);
   _CatalogFetch? _catalogFetch;
+  void invalidateToolCatalog() => _catalogFetch = null;
 
   /// 进页面 / 每次检测前把 Bus 的签名目录交给 Bridge。目录接口失败不影响页面:
   /// 暂时取不到 → Bridge 沿用自己落盘的目录;Bus 明确没有目录 → 让 Bridge 清除;
   /// Bridge 验签拒绝 → 忽略,detect 里就没有升级项。
   Future<void> _applyCatalog(LocalCodingBridgeSession session) async {
-    if (_communityConfiguration) return;
     if (!session.supportedMethods.contains('catalog.apply')) return;
     final runtime = _catalogRuntime;
     if (runtime == null) return;
@@ -561,7 +561,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     }
     try {
       await session.catalogApply(
-        environment: _environmentLoader(),
+        environment: _communityConfiguration ? 'prod' : _environmentLoader(),
         catalog: fetch.present ? fetch.catalog : null,
       );
     } on LocalCodingBridgeException {
@@ -1019,7 +1019,20 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         tracker?.advance();
       }
       for (final target in vendor.targets) {
-        configurations[target] = await session.configurationStatus(target);
+        final config = await session.configurationStatus(target);
+        configurations[target] = config;
+        if (_communityConfiguration && tracker != null && (config.globalSwitched || config.switchedToReadyAgent) &&
+            !config.pathUnsafe && !config.policyConflict && config.globalDrifted &&
+            tools[target]?.supportsEnable == true) {
+          try {
+            final repair = await session.planConfiguration(target: target,
+                installationId: tools[target]!.installationId,
+                type: LocalCodingConfigurationType.reconcileGlobal);
+            configurations[target] = await session.executeConfiguration(repair.planId);
+          } on LocalCodingBridgeDomainException {
+            // Keep the measured status if credentials, policy or files changed.
+          }
+        }
       }
       tracker?.advance(snapshot());
     }
@@ -1037,6 +1050,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     if (tracker != null && session.supportedMethods.contains('workbuddy.models')) {
       try {
         workBuddy = await WorkBuddyService(_bridgeFactory).inspect();
+        if (workBuddy.tool case final tool?) tools[tool.target] = tool;
       } on LocalCodingBridgeException catch (error) {
         workBuddy = WorkBuddyStatus.failed(error.userMessage);
       } catch (_) {

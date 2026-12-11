@@ -219,6 +219,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('WorkBuddy 仅在打开或选择第三方服务时提示桌面端升级', (tester) async {
+    final factory = _WorkBuddyFactory();
+    final service = _FakeOperations(inspect: () async => _snapshot(
+        authorized: false, supportedMethods: {'workbuddy.models', 'install.execute'},
+        workBuddy: WorkBuddyStatus.fromJson({
+          ...await factory.session.workBuddyModels({'action': 'status'}),
+          'tool': {
+            'target_id': 'workbuddy_desktop', 'form_factor': 'desktop',
+            'ui_state': 'installed_unmanaged', 'generation': 1, 'next_actions': ['detect'],
+            'verification_level': 'l0', 'installed_version': '5.11.3',
+            'available_version': '5.12.0', 'update_available': true,
+          },
+        })));
+    await _pumpPage(tester, service, apiSettingsSessionFactory: factory, modelStore: _MenuStore());
+    await tester.pumpAndSettle();
+    expect(find.textContaining('5.12.0'), findsNothing);
+    for (final switching in [false, true]) {
+      if (switching) {
+        await tester.tap(find.byKey(const ValueKey('tool-service-workbuddy')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('302.AI').last);
+      } else {
+        await tester.tap(find.text('打开桌面端').last);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text(switching ? '升级 WorkBuddy 并切换到302.AI？' : '升级并打开 WorkBuddy？'), findsOneWidget);
+      expect(find.text(switching ? '升级并切换' : '升级并打开'), findsOneWidget);
+      expect(find.text('5.12.0'), findsOneWidget);
+      await tester.tap(find.text('取消').last);
+      await tester.pumpAndSettle();
+    }
+    expect(factory.session.opened, isFalse);
+    expect(factory.session.applied, isNull);
+    expect(service.installedTargets, isEmpty);
+  });
+
   testWidgets('服务菜单只列出已开启服务，新增弹框保存并启用且失败可以重试', (tester) async {
     final store = _MenuStore();
     final service = _FakeOperations(inspect: () async => _snapshot(authorized: false));
@@ -1010,6 +1047,60 @@ void main() {
     expect(service.openAppCalls, 1);
     expect(service.openedTarget, LocalCodingTarget.codexDesktop);
     expect(service.launchCalls, 0);
+  });
+
+  testWidgets('切换服务重新读取版本目录；用户取消升级后保留原服务', (tester) async {
+    var published = false;
+    final service = _FakeOperations(inspect: () async => _snapshot(
+        authorized: false,
+        desktopAvailableVersion: published ? '26.999.1' : '',
+        availableVersion: published ? '0.154.0' : ''));
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    published = true;
+    await _configureFromMenu(tester, expectUpgrade: true);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('升级 Codex 并切换到测试服务？'), findsOneWidget);
+    expect(find.text('26.999.1'), findsOneWidget);
+    expect(find.text('0.154.0'), findsOneWidget);
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(service.switchCalls, 0);
+    expect(service.installedTargets, isEmpty);
+  });
+
+  testWidgets('Claude 打开和切换只列实际升级的 CLI，使用所选服务名称', (tester) async {
+    final store = _MenuStore()..providers = const [
+      AiProviderConfig(id: 'my-relay', catalogId: 'beebridge', name: '研发专线',
+        enabled: true, keyVerified: true, baseUrl: 'https://api.beeaicloud.com/v1',
+        models: [AiModelConfig(id: 'm', modelId: 'claude-demo', displayName: 'Demo')]),
+    ];
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false, updateVendor: LocalCodingVendor.claude, availableVersion: '2.1.264',
+      supportedMethods: {'install.execute'},
+    ));
+    await _pumpPage(tester, service, modelStore: store);
+    await tester.pumpAndSettle();
+    for (final switching in [false, true]) {
+      if (switching) {
+        await _chooseService(tester, LocalCodingVendor.claude, '研发专线');
+      } else {
+        await tester.tap(find.text('打开桌面端').last);
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text(switching ? '升级 Claude 并切换到研发专线？' : '升级并打开 Claude？'), findsOneWidget);
+      expect(find.text(switching ? '升级并切换' : '升级并打开'), findsOneWidget);
+      expect(find.text('Claude Code CLI'), findsOneWidget);
+      expect(find.text('2.1.264'), findsOneWidget);
+      expect(find.text('Claude 桌面端'), findsNothing);
+      expect(find.textContaining('请先完全退出'), findsNothing);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+    }
+    expect(service.installedTargets, isEmpty);
+    expect(service.openAppCalls, 0);
+    expect(service.switchCalls, 0);
   });
 
   testWidgets('下拉切换服务: 直接写入并验证桌面端配置，不弹确认框', (tester) async {
@@ -2348,7 +2439,7 @@ void main() {
     expect(find.text('打开桌面端'), findsNWidgets(2));
   });
 
-  testWidgets('契约 §2.7.4 · 目录有更高版本:版本行标签提示可升级,「升级到 x」确认后走升级批处理',
+  testWidgets('契约 §2.7.4 · 目录有更高版本:点击打开桌面端时确认升级',
       (tester) async {
     final service = _FakeOperations(
       inspect: () async => _snapshot(
@@ -2379,24 +2470,16 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    // 只有 Codex 桌面端可升级，版本行展示新版本和升级入口。
-    expect(find.text('已安装（桌面端）· 有新版本'), findsNothing);
-    expect(find.text('新版本 26.999.1'), findsOneWidget);
-    expect(find.text('升级到 26.999.1'), findsOneWidget);
-    expect(find.text('更多'), findsNothing);
-    // 已支持配置的桌面端不强制升级，仍保留显式升级入口。
-    expect(find.widgetWithText(FilledButton, '升级到 26.999.1'), findsNothing);
-    expect(find.textContaining('接入时会先把桌面端升级到 26.999.1'), findsNothing);
-
-    await tester.tap(find.text('升级到 26.999.1'));
+    expect(find.text('新版本 26.999.1'), findsNothing);
+    expect(find.text('升级到 26.999.1'), findsNothing);
+    await tester.tap(find.text('打开桌面端').first);
     await tester.pumpAndSettle();
-    expect(find.text('升级 Codex'), findsOneWidget);
-    expect(find.textContaining('Codex 桌面端 26.623.141536 → 26.999.1'),
+    expect(find.text('升级并打开 Codex？'), findsOneWidget);
+    expect(find.text('Codex CLI'), findsNothing);
+    expect(find.text('26.999.1'),
         findsOneWidget);
-    expect(
-        find.textContaining('会直接修改本机现有的这份安装（包括你自己用官方安装器装的）'), findsOneWidget);
-    expect(find.textContaining('发行方自带的自动更新之后可能会再次改变版本'), findsOneWidget);
-    await tester.tap(find.text('升级'));
+    expect(service.openAppCalls, 0);
+    await tester.tap(find.text('升级并打开'));
     await tester.pump();
     await tester.pump();
     expect(service.installedTargets, [LocalCodingTarget.codexDesktop]);
@@ -2412,13 +2495,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.startVerifyCalls, 0);
     expect(find.text('升级完成，Codex 桌面端 26.999.1 已可以使用'), findsOneWidget);
+    expect(service.openAppCalls, 1);
   });
 
-  testWidgets('命令行可用升级不在桌面卡片显示', (tester) async {
+  testWidgets('命令行有新版时点击打开才提示，取消不打开或安装', (tester) async {
     final service = _FakeOperations(
         inspect: () async => _snapshot(
               authorized: false,
               availableVersion: '0.154.0',
+              supportedMethods: const {'install.execute'},
             ));
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
@@ -2427,6 +2512,12 @@ void main() {
     expect(find.text('需要处理'), findsNothing);
     expect(find.text('安装独立命令行'), findsNothing);
     expect(find.text('升级到 0.154.0'), findsNothing);
+    await tester.tap(find.text('打开桌面端').first);
+    await tester.pumpAndSettle();
+    expect(find.text('0.154.0'), findsOneWidget);
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(service.openAppCalls, 0);
     expect(service.installedTargets, isEmpty);
   });
 
@@ -2459,9 +2550,9 @@ void main() {
     );
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('升级到 26.999.1'));
+    await tester.tap(find.text('打开桌面端').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('升级'));
+    await tester.tap(find.text('升级并打开'));
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
@@ -2514,7 +2605,7 @@ LocalCodingRequirements _requirements(LocalCodingTarget target,
         issues: issues);
 
 // Select a real menu option with isolated fixture credentials. Switching applies directly.
-Future<void> _configureFromMenu(WidgetTester tester) async {
+Future<void> _configureFromMenu(WidgetTester tester, {bool expectUpgrade = false}) async {
   rootBundle.clear();
   final root = Directory.systemTemp.createTempSync('tool-menu-config-');
   const channel = MethodChannel('plugins.flutter.io/path_provider');
@@ -2546,7 +2637,7 @@ Future<void> _configureFromMenu(WidgetTester tester) async {
     await tester.pump();
   }
   expect(find.byKey(const ValueKey('api-settings-model-button')), findsNothing);
-  expect(find.text('开始接入'), findsNothing);
+  expect(find.text('升级并切换'), expectUpgrade ? findsOneWidget : findsNothing);
 
 }
 
@@ -2625,6 +2716,7 @@ LocalCodingToolsSnapshot _snapshot({
   // 契约 §2.7.4 · 只落在 Codex 命令行上的目录字段。
   String availableVersion = '',
   String desktopAvailableVersion = '',
+  LocalCodingVendor updateVendor = LocalCodingVendor.codex,
   // 2026-09-16 · 接管安装:Codex 命令行是 npm 装的,ReadyAgent可以接管到这个版本。
   String adoptVersion = '',
   String rollbackVersion = '',
@@ -2667,6 +2759,7 @@ LocalCodingToolsSnapshot _snapshot({
           : const {},
     ),
     tools: {
+      if (workBuddy?.tool case final tool?) tool.target: tool,
       for (final target in LocalCodingTarget.profileTargets)
         target: LocalCodingToolState(
           target: target,
@@ -2703,14 +2796,14 @@ LocalCodingToolsSnapshot _snapshot({
               : '',
           adoptVersion:
               target == LocalCodingTarget.codexCli ? adoptVersion : '',
-          availableVersion: target == LocalCodingTarget.codexCli
+          availableVersion: target == updateVendor.cliTarget
               ? availableVersion
-              : target == LocalCodingTarget.codexDesktop
+              : target == updateVendor.desktopTarget
                   ? desktopAvailableVersion
                   : '',
-          updateAvailable: (target == LocalCodingTarget.codexCli &&
+          updateAvailable: (target == updateVendor.cliTarget &&
                   availableVersion.isNotEmpty) ||
-              (target == LocalCodingTarget.codexDesktop &&
+              (target == updateVendor.desktopTarget &&
                   desktopAvailableVersion.isNotEmpty),
           rollbackVersion:
               target == LocalCodingTarget.codexCli ? rollbackVersion : '',

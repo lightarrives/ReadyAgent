@@ -412,7 +412,7 @@ func (s *Server) configPlan(ctx context.Context, request Request) (Response, boo
 	if decodeStrict(request.Params, &params) != nil || !validConfigTarget(params.TargetID) ||
 		len(params.InstallationID) > 128 ||
 		(params.Type != "restore_global" && strings.TrimSpace(params.InstallationID) == "") ||
-		(params.Type != "" && params.Type != "enable" && params.Type != "repair" && params.Type != "switch_global" && params.Type != "restore_global") {
+		(params.Type != "" && params.Type != "enable" && params.Type != "repair" && params.Type != "switch_global" && params.Type != "reconcile_global" && params.Type != "restore_global") {
 		return errorResponse(request.ID, CodeInvalidParams, "Invalid params"), true
 	}
 	if s.config.ConfigPlan == nil {

@@ -452,3 +452,90 @@ func TestNewManagerAcceptsDesktopSupportedVersions(t *testing.T) {
 		t.Fatalf("NewManager(unknown target) error = %v", err)
 	}
 }
+
+func TestClaudeLaunchRepairsSelectedGatewayAndKeepsSignInPreference(t *testing.T) {
+	f := newDesktopPickerFixture(t)
+	ctx := context.Background()
+	const target = TargetClaudeDesktop
+	modePath := filepath.Join(f.manager.claudeDesktopSupportRoot(), "claude_desktop_config.json")
+	if err := os.MkdirAll(filepath.Dir(modePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	official := []byte(`{"deploymentMode":"1p","preferences":{"language":"zh-CN"}}`)
+	if err := os.WriteFile(modePath, official, 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := f.installs[target].InstallationID
+	calls := 0
+	open := func() {
+		t.Helper()
+		err := f.manager.PrepareClaudeDesktop(ctx, id, func(_ context.Context, profile GatewayProfile) ([]string, error) {
+			calls++
+			return []string{profile.Model}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
+	if calls != 0 {
+		t.Fatal("official launch queried gateway")
+	}
+	f.switchTo(t, target)
+	for _, path := range []string{f.manager.claudeDesktopConfigPath(), f.manager.claudeDesktopMetaPath(), f.manager.claudeDesktopHelperPath()} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(modePath, official, 0600); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	check := func(want string) {
+		t.Helper()
+		root, err := decodeJSONObject(mustReadFile(t, modePath))
+		if err != nil || root["deploymentMode"] != want || root["preferences"].(map[string]any)["language"] != "zh-CN" {
+			t.Fatalf("mode not restored: %v", err)
+		}
+	}
+	check("3p")
+	if calls != 1 || !f.manager.claudeDesktopApplied() {
+		t.Fatal("did not repair the gateway")
+	}
+	f.restore(t, target)
+	check("1p")
+	open()
+	if calls != 1 {
+		t.Fatal("official launch reactivated old gateway")
+	}
+}
+
+func TestManagedCodexLaunchRepairsSharedConfig(t *testing.T) {
+	f := newGlobalFixture(t)
+	f.withDesktop(t)
+	const target = TargetCodexDesktop
+	path := f.manager.globalConfigPath(target)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("model = \"old-user-model\"\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.switchTo(t, target)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := f.manager.PrepareManagedDesktop(context.Background(), target, f.installs[target].InstallationID)
+	if err != nil || !managed {
+		t.Fatalf("repair = %v, %v", managed, err)
+	}
+	status, err := f.manager.GlobalStatus(context.Background(), target)
+	if err != nil || status.CurrentService != ServiceReadyAgent || status.Drifted {
+		t.Fatalf("after repair: %+v, %v", status, err)
+	}
+	f.restore(t, target)
+	if got := string(mustReadFile(t, path)); !strings.Contains(got, "old-user-model") {
+		t.Fatalf("lost original model: %s", got)
+	}
+}

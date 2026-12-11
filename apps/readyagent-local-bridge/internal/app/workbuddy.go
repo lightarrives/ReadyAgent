@@ -13,7 +13,7 @@ import (
 )
 
 // WorkBuddy's model menu is additive. It has no CLI profile.
-func WorkBuddyHandler(detector *detect.Detector, configs *configuration.Manager) rpc.WorkBuddyFunc {
+func WorkBuddyHandler(detector *detect.Detector, configs *configuration.Manager, catalogs CatalogManager) rpc.WorkBuddyFunc {
 	client := credential.NewSecureHTTPClient()
 	return func(ctx context.Context, req configuration.WorkBuddyRequest) (any, error) {
 		const target = detect.TargetWorkBuddyDesktop
@@ -35,6 +35,9 @@ func WorkBuddyHandler(detector *detect.Detector, configs *configuration.Manager)
 			return nil, err
 		}
 		result := map[string]any{"installation": state.UIState, "version": state.InstalledVersion, "can_install": true}
+		if req.Action == "status" && catalogs != nil {
+			result["tool"] = detectWithAvailability{State: state, Availability: catalogs.Availability(ctx, target, state)}
+		}
 		if req.Action == "apply" && state.UIState != detect.UIStateInstalledUnmanaged {
 			return nil, operation.Fail("LCT-WORKBUDDY-CONFIG-NOT_INSTALLED", nil)
 		}

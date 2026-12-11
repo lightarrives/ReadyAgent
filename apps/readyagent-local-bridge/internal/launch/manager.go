@@ -103,6 +103,7 @@ type ManagerConfig struct {
 	Tickets                    TicketStore
 	OpenTerminal               TerminalOpener
 	Execute                    ExecuteFunc
+	BeforeOpenCodexDesktop     func(context.Context, string) error
 	BeforeOpenClaudeDesktop    func(context.Context, string) error
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
@@ -195,6 +196,7 @@ type Manager struct {
 	tickets                    TicketStore
 	openTerminal               TerminalOpener
 	execute                    ExecuteFunc
+	beforeOpenCodexDesktop     func(context.Context, string) error
 	beforeOpenClaudeDesktop    func(context.Context, string) error
 	openApplication            ApplicationOpener
 	now                        func() time.Time
@@ -233,8 +235,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		resolveInstallation: config.ResolveInstallation, resolveCurrentInstallation: config.ResolveCurrentInstallation,
 		resolveConfiguration: config.ResolveConfiguration, tickets: config.Tickets,
 		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication,
-		beforeOpenClaudeDesktop: config.BeforeOpenClaudeDesktop,
-		now:                     now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
+		beforeOpenClaudeDesktop: config.BeforeOpenClaudeDesktop, beforeOpenCodexDesktop: config.BeforeOpenCodexDesktop,
+		now: now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
 	}, nil
 }
 
@@ -732,6 +734,11 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan) (Execute
 	if err != nil || validateBundleInstallation(installation, plan.Public.TargetID, plan.Installation.InstallationID) != nil ||
 		installationFingerprint(installation) != installationFingerprint(plan.Installation) {
 		return ExecuteResult{}, ErrInstallationChanged
+	}
+	if installation.TargetID == TargetCodexDesktop && m.beforeOpenCodexDesktop != nil {
+		if err := m.beforeOpenCodexDesktop(ctx, installation.InstallationID); err != nil {
+			return ExecuteResult{TargetID: installation.TargetID}, err
+		}
 	}
 	if installation.TargetID == TargetClaudeDesktop && m.beforeOpenClaudeDesktop != nil {
 		if err := m.beforeOpenClaudeDesktop(ctx, installation.InstallationID); err != nil {

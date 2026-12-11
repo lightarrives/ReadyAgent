@@ -227,16 +227,17 @@ type fileSnapshot struct {
 }
 
 type pendingPlan struct {
-	Public         Plan
-	ExpiresAt      time.Time
-	Installation   Installation
-	Authorization  AuthorizationProfile
-	HelperInfo     os.FileInfo
-	ConfigPath     string
-	ManifestPath   string
-	Desired        []byte
-	ConfigBefore   fileSnapshot
-	ManifestBefore fileSnapshot
+	PreserveOriginal bool
+	Public           Plan
+	ExpiresAt        time.Time
+	Installation     Installation
+	Authorization    AuthorizationProfile
+	HelperInfo       os.FileInfo
+	ConfigPath       string
+	ManifestPath     string
+	Desired          []byte
+	ConfigBefore     fileSnapshot
+	ManifestBefore   fileSnapshot
 	// Global switch plans (global.go).
 	Global             bool
 	GlobalOriginal     json.RawMessage
@@ -248,7 +249,8 @@ type pendingPlan struct {
 	BackupBeforeRestore bool
 	// Extra is a second managed file written after the main one (Claude
 	// Desktop's _meta.json, desktop_claude.go).
-	Extra *extraFile
+	Extra             *extraFile
+	DesktopModeChange *extraFile
 	// CodexCatalog is the model catalog decision a Codex switch applies, and
 	// CatalogBefore the catalog file it expects to find (codex_catalog.go).
 	DesktopCatalog *claudeDesktopCatalog
@@ -509,6 +511,10 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	if planType == "" {
 		planType = PlanTypeEnable
 	}
+	reconcile := planType == PlanTypeReconcileGlobal
+	if reconcile {
+		planType = PlanTypeSwitchGlobal
+	}
 	if !validTarget(targetID) || len(installationID) > 128 ||
 		(planType != PlanTypeEnable && planType != PlanTypeRepair && planType != PlanTypeSwitchGlobal && planType != PlanTypeRestoreGlobal) ||
 		(planType != PlanTypeRestoreGlobal && strings.TrimSpace(installationID) == "") ||
@@ -518,6 +524,29 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	if m.policyConflict(targetID) {
 		return Plan{}, ErrPolicyConflict
 	}
+	var record fileSnapshot
+	var previous globalManifest
+	if reconcile {
+		var err error
+		record, err = m.snapshot(m.globalManifestPath(targetID), false)
+		if err != nil {
+			return Plan{}, err
+		}
+		var ok bool
+		previous, ok = decodeGlobalManifest(targetID, record.Bytes)
+		if record.Exists && !ok {
+			return Plan{}, ErrGlobalParseFailed
+		}
+		if !record.Exists {
+			before, err := m.snapshot(m.globalConfigPath(targetID), false)
+			if err != nil {
+				return Plan{}, err
+			}
+			if !m.unownedReadyAgentConfig(targetID, before) {
+				return Plan{}, ErrGlobalNotSwitched
+			}
+		}
+	}
 	// The Codex model catalog runs every local Codex and asks the gateway:
 	// build it before taking mu so status calls are not held up, within a
 	// budget that keeps config.plan under the App's RPC timeout (a catalog
@@ -526,7 +555,21 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if planType == PlanTypeSwitchGlobal || planType == PlanTypeRestoreGlobal {
-		return m.planGlobalLocked(ctx, targetID, installationID, planType, codexCatalog, nil)
+		plan, err := m.planGlobalLocked(ctx, targetID, installationID, planType, codexCatalog, nil)
+		if err == nil && reconcile {
+			pending := m.plans[plan.PlanID]
+			validIntent := previous.ProfileVersion == plan.ProfileVersion
+			if !record.Exists {
+				validIntent = m.unownedReadyAgentConfig(targetID, pending.ConfigBefore)
+			}
+			if !sameSnapshot(pending.ManifestBefore, record) || !validIntent {
+				delete(m.plans, plan.PlanID)
+				return Plan{}, ErrPreconditionChanged
+			}
+			pending.PreserveOriginal = record.Exists
+			m.plans[plan.PlanID] = pending
+		}
+		return plan, err
 	}
 
 	installation, err := m.resolveInstallation(ctx, targetID, installationID)

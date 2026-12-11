@@ -36,3 +36,13 @@ func PublicKeys(environment string) map[string]string {
 	}
 	return copied
 }
+
+const CommunityKeyID = "community-tools-v1"
+
+// CommunityPublicKeys verifies public OSS catalogs independently of tenant keys.
+func CommunityPublicKeys(environment string) map[string]string {
+	if environment != EnvironmentProd {
+		return nil
+	}
+	return map[string]string{CommunityKeyID: "10zdGi5Ho8amiBeOvTJFQL+XljS36SXssADMmEHyx1s="}
+}

@@ -413,7 +413,7 @@ func (m *Manager) Plan(ctx context.Context, targetID, mode string) (Plan, error)
 	if mode == "" {
 		mode = ModeInstall
 	}
-	if !validMode(mode) || (targetID == TargetWorkBuddyDesktop && mode != ModeInstall) {
+	if !validMode(mode) || (targetID == TargetWorkBuddyDesktop && mode != ModeInstall && mode != ModeUpgrade) {
 		return Plan{}, ErrInvalidInput
 	}
 	if m.operations.Running(targetID) {
@@ -494,11 +494,11 @@ func (m *Manager) selectAsset(ctx context.Context, targetID, mode string) (selec
 		if !installedOfficial(state) {
 			return selection{}, operation.Fail(installCode(targetID, "NOT_UPGRADABLE"), nil)
 		}
-		entry, ok := m.catalogEntry(targetID)
-		if !ok || catalog.CompareVersions(entry.current.Version, state.InstalledVersion) <= 0 {
+		asset, ok := m.assetFor(targetID)
+		if !ok || catalog.CompareVersions(asset.Version, state.InstalledVersion) <= 0 {
 			return selection{}, operation.Fail(installCode(targetID, "NOT_UPGRADABLE"), nil)
 		}
-		chosen = selection{asset: entry.current, fromVersion: state.InstalledVersion, origin: OriginCatalog}
+		chosen = selection{asset: asset, fromVersion: state.InstalledVersion, origin: originOf(asset)}
 	case ModeAdopt:
 		asset, ok := m.adoptAsset(targetID, state)
 		if !ok {
@@ -707,7 +707,7 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 		if err := temporary.Close(); err != nil {
 			return nil, err
 		}
-		if err := m.installWorkBuddyUser(ctx, asset, temporary.Name()); err != nil {
+		if err := m.installWorkBuddyUser(ctx, chosen, mode, temporary.Name()); err != nil {
 			return nil, err
 		}
 		return m.detectInstalled(ctx, report, targetID, asset)

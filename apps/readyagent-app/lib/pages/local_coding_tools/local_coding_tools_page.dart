@@ -38,6 +38,7 @@ import 'package:readyagent_client/widgets/ui/ui_page_bar.dart';
 import 'package:readyagent_ui/widgets/ui_sheet_header.dart';
 
 part 'workbuddy_tool_row.dart';
+part 'tool_upgrade_dialog.dart';
 
 /// 厂商卡展示桌面端及服务状态，安装时一并补齐员工使用的命令行。
 enum _RowState {
@@ -431,7 +432,7 @@ class _RowView {
   /// (2026-09-18)。ReadyAgent线路出问题时用户最想退回官方;只恢复状态正常的形态,
   /// Claude 命令行(配置与桌面端分开)会一直指向ReadyAgent,只装了一个形态时连入口都没有。
   bool get restorable =>
-      config.switchedToReadyAgent && (switchedToReadyAgent || needsRepair);
+      config.globalSwitched || config.switchedToReadyAgent && (switchedToReadyAgent || needsRepair);
 
   /// 最近一次失败的检测(单项 operation 或批处理项)的错误码与中转站原话。
   ({String code, String detail})? get _verifyFailure {
@@ -461,7 +462,7 @@ class _RowView {
 
   /// 契约 §2.7.4 · 版本目录给出了更高版本,且当前安装处在可以换版本的状态
   /// (已装官方来源,不在处理中 / 损坏)。只做升级,不给回退(2026-09-15 拍板)。
-  bool get upgradable => tool.canUpgrade && _versionChangeable;
+  bool get upgradable => tool.upgradeVersion.isNotEmpty && _versionChangeable;
 
   bool get _versionChangeable => switch (state) {
         _RowState.installedOfficial ||
@@ -875,17 +876,10 @@ class _CardFacts {
   String _formsLabel(Iterable<_RowView> subset) =>
       subset.map((r) => r.formLabel).join(' + ');
 
-  /// 「版本」行:每个形态一段版本号,可升级的形态带「新版本 x」标签
-  /// (2026-09-11 用户反馈:版本挤在软件状态里又长又乱)。没有任何已知版本时
-  /// 返回空,不显示这一行。
-  List<({String text, String upgradeTo})> versions() => [
+  List<String> versions() => [
         for (final r in _installedRows)
-          if (r.state != _RowState.unsupported &&
-              r.tool.installedVersion.trim().isNotEmpty)
-            (
-              text: r.tool.installedVersion.trim(),
-              upgradeTo: r.upgradable ? r.tool.availableVersion : '',
-            ),
+          if (r.state != _RowState.unsupported && r.tool.installedVersion.trim().isNotEmpty)
+            r.tool.installedVersion.trim(),
       ];
 
   _Fact software() {
@@ -915,7 +909,6 @@ class _CardFacts {
           : const _Fact('暂不支持', _DotColor.error);
     }
     final missing = rows.where((r) => !r.installed).toList();
-    // 有新版本由「版本」行的标签提示,这里不再重复。
     final suffix = <String>[
       if (unreadable.isNotEmpty) '${_formsLabel(unreadable)}检测异常',
       if (notSupported.isNotEmpty) '${_formsLabel(notSupported)}暂不支持',
@@ -1115,9 +1108,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       rows.where((r) => r.needsRepair).toList();
   List<_RowView> get _unsupportedRows =>
       rows.where((r) => r.state == _RowState.unsupported).toList();
-  List<_RowView> get _upgradableRows =>
-      rows.where((r) => r.upgradable).toList();
-
   bool get _processing => _switchingService || widget.data.batchFor(vendor)?.done == false || widget.cardState == _RowState.processing;
 
   bool get _inspecting => widget.progress != null;
@@ -1146,7 +1136,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final facts = _CardFacts(
         rows: rows, cardState: widget.cardState, inspecting: _inspecting);
     final versions = facts.versions();
-    final versionActions = _versionActions(context);
     final notice = _switchingService ? null : _notice();
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1164,12 +1153,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                 version: Opacity(opacity: _configStale ? .5 : 1,
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                     if (versions.isEmpty) const Text('—'),
-                    for (final version in versions) ...[
-                      Text('v${version.text}', style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant)),
-                      if (version.upgradeTo.isNotEmpty)
-                        Text('新版本 ${version.upgradeTo}', style: TextStyle(fontSize: 13, color: scheme.primary)),
-                    ],
-                    ...versionActions,
+                    for (final version in versions)
+                      Text('v$version', style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant)),
                     _cliStatus(context),
                   ])),
                 service: _ToolCardHeader(
@@ -1179,7 +1164,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                     ? snapshot.expectedProfileVersions[rows.first.target] ?? '' : '',
                   switching: _switchingService,
                   sessionFactory: widget.apiSettingsSessionFactory,
-                  enabled: !_processing && !_inspecting,
+                  enabled: !_openingDesktop && !_processing && !_inspecting,
                   guideApplied: rows.any((r) => r.config.switchedToReadyAgent && r.config.globalVerifiedL2 && !r.config.globalDrifted && !r.needsRepair),
                   onSelected: _selectService,
                 ),
@@ -1207,19 +1192,15 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             stale: _configStale,
             checking: _configStale && _checkingThisCard,
             value: _FactText(facts.software(), softwareStatus: true),
-            actions: [
-              ..._softwareActions(context),
-              // 没有已知版本号时不显示「版本」行,版本操作挂到软件状态行。
-              if (versions.isEmpty) ...versionActions,
-            ],
+            actions: _softwareActions(context),
           ),
           _InfoRow(
             label: '版本',
             wide: wide,
             stale: _configStale,
             checking: _configStale && _checkingThisCard,
-            value: versions.isEmpty ? const Text('—') : _VersionValue(versions),
-            actions: versionActions,
+            value: versions.isEmpty ? const Text('—') : Text(versions.join(' · ')),
+            actions: const [],
           ),
           _InfoRow(label: '命令行', wide: wide, value: _cliStatus(context), actions: const []),
           _InfoRow(
@@ -1247,7 +1228,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                   : '',
               switching: _switchingService,
               sessionFactory: widget.apiSettingsSessionFactory,
-              enabled: !_processing && !_inspecting,
+              enabled: !_openingDesktop && !_processing && !_inspecting,
               guideApplied: rows.any((r) => r.config.switchedToReadyAgent &&
                   r.config.globalVerifiedL2 && !r.config.globalDrifted &&
                   !r.needsRepair),
@@ -1559,22 +1540,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     ];
   }
 
-  /// 契约 §2.7.4 · 目录有更高版本 →「升级到 x.y.z」。不给回退(2026-09-15 拍板:
-  /// 升不升级是用户自己的选择,正常情况下不需要回退)。
-  List<Widget> _versionActions(BuildContext context) {
-    if (_processing || _inspecting) return const [];
-    final upgradable = _upgradableRows;
-    final versions = upgradable.map((r) => r.tool.availableVersion).toSet();
-    return [
-      if (upgradable.isNotEmpty)
-        _RowLink(
-          label: versions.length == 1 ? '升级到 ${versions.first}' : '升级',
-          onPressed:
-              snapshot.canInstall ? () => _confirmAndUpgrade(context) : null,
-        ),
-    ];
-  }
-
   Widget _cliStatus(BuildContext context) {
     final cli = widget.cli;
     final status = cli == null ? '未检测' : switch (cli.state) {
@@ -1635,6 +1600,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     if (_openingDesktop) return;
     setState(() => _openingDesktop = true);
     try {
+      if (!await _upgradeBeforeAction(context, ref, vendor)) return;
       while (context.mounted) {
         final error = await ref.read(localCodingToolsProvider.notifier).openApp(target);
         if (!context.mounted) return;
@@ -1652,6 +1618,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         }
         if (!await _showClaudeLaunchIssue(context, error)) return;
       }
+    } catch (error) {
+      if (context.mounted) BotToast.showText(text: _userMessage(error));
     } finally {
       if (mounted) setState(() => _openingDesktop = false);
     }
@@ -1709,54 +1677,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       await _selectService(action);
     }
     return false;
-  }
-
-  /// 「升级到 x.y.z」:对每个可升级形态依次升级;已切换态升级后自动重新检测连接。
-  Future<void> _confirmAndUpgrade(BuildContext context) async {
-    final upgradable = _upgradableRows;
-    if (upgradable.isEmpty) return;
-    final changes = upgradable
-        .map((r) =>
-            '${localCodingTargetName(r.target)} ${r.tool.installedVersion} → ${r.tool.availableVersion}')
-        .join('；');
-    final notes = upgradable
-        .map((r) => r.tool.releaseNotes.trim())
-        .where((n) => n.isNotEmpty)
-        .toSet()
-        .join('\n');
-    // 契约 §2.7.4(2026-09-14):官方位置的安装不分是不是ReadyAgent装的都可升级,
-    // 弹框必须讲清会改本机现有安装、发行方自动更新可能再改版本。
-    final description = [
-      '将升级 $changes。',
-      _versionChangeNotice,
-      '已切换为自定义模型 API 的形态升级后会自动重新检测服务连接。',
-      if (notes.isNotEmpty) '更新说明：$notes',
-    ].join('\n');
-    final ok = await showUiConfirmDialog(
-      context,
-      title: '升级 ${localCodingVendorName(vendor)}',
-      description: description,
-      confirmLabel: '升级',
-    );
-    if (!ok || !context.mounted) return;
-    await _runUpgrade(context, [for (final r in upgradable) r.target]);
-  }
-
-  static const String _versionChangeNotice =
-      '会直接修改本机现有的这份安装（包括你自己用官方安装器装的），不改动你的配置；发行方自带的自动更新之后可能会再次改变版本。';
-
-  Future<void> _runUpgrade(
-    BuildContext context,
-    List<LocalCodingTarget> targets,
-  ) async {
-    final notifier = ref.read(localCodingToolsProvider.notifier);
-    final run = notifier.upgradeTargets(targets);
-    final dialog = _showBatchDialog(context, vendor);
-    final error = await run;
-    if (error != null && context.mounted) {
-      BotToast.showText(text: _userMessage(error));
-    }
-    await dialog;
   }
 
   Future<void> _connect(
@@ -1922,27 +1842,69 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         BotToast.showText(text: '当前配置未由 ReadyAgent 管理，无法自动恢复；请在桌面应用中切换官方服务');
       }
     } else if (value.startsWith('provider:')) {
-      final configurable = rows.where((r) => r.installed &&
-          !r.config.pathUnsafe && !r.sharedConfigTooOld &&
-          r.state != _RowState.unsupported && r.tool.supportsEnable).toList();
-      if (configurable.isEmpty) {
-        BotToast.showText(text: _installedRows.isEmpty
-            ? '请先安装桌面端，再切换模型服务'
-            : '当前桌面端暂不支持切换，请先处理卡片提示的问题');
-        return;
-      }
       final notifier = ref.read(localCodingToolsProvider.notifier);
       await _duringServiceSwitch(() async {
       try {
+        final latest = await notifier.inspectForToolAction();
+        if (!mounted) return;
+        final installed = [
+          for (final target in [vendor.cliTarget, vendor.desktopTarget])
+            if (latest.snapshot.hasTarget(target))
+              _VendorCard._rowView(latest, target, latest.batchFor(vendor)),
+        ].where((r) => r.installed).toList();
+        final blocked = installed.where((r) => r.config.pathUnsafe || r.state == _RowState.unsupported ||
+            !(r.tool.supportsEnable || r.tool.canUpgrade || r.tool.canAdopt));
+        if (blocked.isNotEmpty) {
+          BotToast.showText(text: _rowHint(blocked.first) ?? '${localCodingTargetName(blocked.first.target)} 暂不支持切换模型服务');
+          return;
+        }
+        // The desktop selector checks both versions. Include its companion CLI
+        // in the batch only when that installation also needs an update.
+        final configurable = installed.where((r) =>
+            rows.any((visible) => visible.target == r.target) ||
+            notifier.connectPlanFor(r.target, forceConfig: true).changesProgram).toList();
+        if (configurable.isEmpty) {
+          BotToast.showText(text: '请先安装支持切换模型服务的桌面端或命令行');
+          return;
+        }
+        final plans = {for (final r in configurable)
+          r.target: notifier.connectPlanFor(r.target, forceConfig: true)};
+        final providerId = value.substring('provider:'.length);
+        if (plans.values.any((p) => p.changesProgram)) {
+          final updates = [
+            for (final row in configurable)
+              if (plans[row.target]!.changesProgram && row.tool.upgradeVersion.isNotEmpty)
+                row.tool,
+          ];
+          final providerName = _selectedProviderName(ref, providerId);
+          if (providerName == null) return;
+          final ok = await showDialog<bool>(context: context,
+              builder: (_) => updates.isEmpty
+                  ? _ConnectConfirmDialog(vendor: vendor, plans: plans)
+                  : _ToolUpgradeDialog(
+                      vendor: vendor,
+                      updates: updates,
+                      providerName: providerName,
+                      otherChanges: [
+                        for (final entry in plans.entries)
+                          if (entry.value.changesProgram && !updates.any((tool) => tool.target == entry.key))
+                            '${localCodingTargetName(entry.key)} 将${entry.value.action == LocalCodingProgramAction.adopt ? '接管到标准位置' : '重新安装'}。',
+                      ],
+                    ));
+          if (ok != true || !mounted) return;
+        }
         final name = await prepareLocalCodingService(
-            vendor: vendor, providerId: value.substring('provider:'.length),
+            vendor: vendor, providerId: providerId,
             store: ref.read(modelServiceStoreProvider),
             sessionFactory: widget.apiSettingsSessionFactory ??
                 ProcessLocalCodingBridgeSessionFactory());
         if (!mounted) return;
-        final error = await notifier.connectTargets(
+        final run = notifier.connectTargets(
             configurable.map((r) => r.target).toList(), forceConfig: true,
             successTitle: '已切换为 $name');
+        final dialog = plans.values.any((p) => p.changesProgram) ? _showBatchDialog(context, vendor) : null;
+        final error = await run;
+        if (dialog != null) await dialog;
         if (!mounted) return;
         ref.invalidate(_toolServiceInfoProvider);
         final batch = ref.read(localCodingToolsProvider).value?.batchFor(vendor);
@@ -1979,6 +1941,33 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       builder: (_) => _DiagnosticsDialog(diagnostics: diag),
     );
   }
+}
+
+Future<bool> _upgradeBeforeAction(
+    BuildContext context, WidgetRef ref, LocalCodingVendor vendor, {String? providerName}) async {
+  final notifier = ref.read(localCodingToolsProvider.notifier);
+  final data = await notifier.inspectForToolAction();
+  if (!context.mounted) return false;
+  final snapshot = data.snapshot;
+  final updates = [
+    for (final target in vendor.targets)
+      if (snapshot.tools[target] case final tool? when tool.upgradeVersion.isNotEmpty)
+        tool,
+  ];
+  if (updates.isEmpty || !snapshot.canInstall) return true;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (_) => _ToolUpgradeDialog(vendor: vendor, updates: updates, providerName: providerName),
+  );
+  if (ok != true || !context.mounted) return false;
+  if (ref.read(localCodingToolsProvider).value?.hasRunningBatch(vendor) == true) return false;
+  final run = notifier.upgradeTargets([for (final tool in updates) tool.target]);
+  final dialog = _showBatchDialog(context, vendor);
+  final error = await run;
+  if (!context.mounted) return false;
+  if (error != null) BotToast.showText(text: _userMessage(error));
+  await dialog;
+  return context.mounted && error == null;
 }
 
 Future<void> _installToolTargets(BuildContext context, WidgetRef ref,
@@ -2066,7 +2055,7 @@ String? _rowHint(_RowView row) {
         final how = switch (row.tool.installSource) {
           'npm' => '，终端运行 npm i -g @openai/codex@latest 即可升级',
           'homebrew' => '，终端运行 brew upgrade codex 即可升级',
-          _ => row.upgradable ? '，可在版本行点「升级」' : '',
+          _ => row.upgradable ? '，可在打开桌面端或切换服务时升级' : '',
         };
         return '$name 版本（${row.tool.installedVersion}）过旧，$minimum才能切换为自定义模型 API；现在仍可照常使用官方服务$how';
       }
@@ -2219,7 +2208,7 @@ class _ConnectConfirmDialog extends StatelessWidget {
                     style: TextStyle(color: scheme.onSurface, fontSize: 14)),
               if (upgrades) ...[
                 const SizedBox(height: 4),
-                Text('升级会直接更新本机现有的这份安装，不改动你的配置；以后有新版 ReadyAgent 会自动更新。', style: small),
+                Text('升级会更新本机安装并保留配置。', style: small),
               ],
               const SizedBox(height: 16),
             ],
@@ -3840,48 +3829,6 @@ class _FactText extends StatelessWidget {
               style: TextStyle(
                   fontSize: 14, fontWeight: FontWeight.w600, color: tone))),
     ]);
-  }
-}
-
-/// 版本行取值:"命令行 0.153.4 · 桌面端 26.908.40834",可升级的形态后面带「新版本 x」。
-class _VersionValue extends StatelessWidget {
-  const _VersionValue(this.versions);
-
-  final List<({String text, String upgradeTo})> versions;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Wrap(
-      spacing: 6,
-      runSpacing: 4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        for (var i = 0; i < versions.length; i++) ...[
-          if (i > 0)
-            Text('·',
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14)),
-          Text(versions[i].text,
-              style: TextStyle(color: scheme.onSurface, fontSize: 14)),
-          if (versions[i].upgradeTo.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                '新版本 ${versions[i].upgradeTo}',
-                style: TextStyle(
-                  color: scheme.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-        ],
-      ],
-    );
   }
 }
 

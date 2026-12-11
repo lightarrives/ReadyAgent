@@ -29,7 +29,13 @@ class LocalCodingCatalogUnavailable implements Exception {
 }
 
 class DioLocalCodingCatalogApi implements LocalCodingCatalogApi {
-  DioLocalCodingCatalogApi({Dio? dio}) : _dio = dio ?? sensitiveRequest;
+  DioLocalCodingCatalogApi({Dio? dio, this.community = false})
+      : _dio = dio ?? (community ? Dio(BaseOptions(
+            connectTimeout: const Duration(seconds: 3),
+            receiveTimeout: const Duration(seconds: 3),
+          )) : sensitiveRequest);
+
+  final bool community;
 
   final Dio _dio;
 
@@ -41,13 +47,15 @@ class DioLocalCodingCatalogApi implements LocalCodingCatalogApi {
     Response<dynamic> response;
     try {
       response = await _dio.get<dynamic>(
-        '/local-coding-tools/catalog',
-        queryParameters: {'platform': platform, 'arch': arch},
+        community
+            ? 'https://file.zbwork.cn/readyagent/tools/channels/stable/$platform-$arch.json'
+            : '/local-coding-tools/catalog',
+        queryParameters: community ? null : {'platform': platform, 'arch': arch},
         options: Options(extra: const {'silent': true, 'sensitive': true}),
       );
     } on DioException catch (error) {
       // 路由未挂(Bus 未配签名私钥)= 没有目录;其它一律视为暂时取不到。
-      if (error.response?.statusCode == 404) return null;
+      if (!community && error.response?.statusCode == 404) return null;
       throw LocalCodingCatalogUnavailable(error.type.name);
     }
     final data = response.data;

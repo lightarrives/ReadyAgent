@@ -11,6 +11,7 @@ class UiSheetHeader extends StatelessWidget {
   const UiSheetHeader({
     super.key,
     required this.title,
+    this.leading,
     this.subtitle,
     this.onClose,
     this.closeEnabled = true,
@@ -18,6 +19,7 @@ class UiSheetHeader extends StatelessWidget {
   });
 
   final String title;
+  final Widget? leading;
   final String? subtitle;
 
   /// 为 null 时不渲染关闭按钮。
@@ -30,8 +32,11 @@ class UiSheetHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: leading == null
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.center,
       children: [
+        if (leading != null) ...[leading!, const SizedBox(width: 12)],
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,

@@ -38,11 +38,12 @@ const (
 	// https address an operator entered).
 	SourceKindReadyAgentPackage = "readyagent_package"
 
-	TargetCodexCLI       = "codex_cli"
-	TargetClaudeCLI      = "claude_cli"
-	TargetCodexDesktop   = "codex_desktop"
-	TargetClaudeDesktop  = "claude_desktop"
-	TargetClaudeCodeHost = "claude_code_host"
+	TargetCodexCLI         = "codex_cli"
+	TargetClaudeCLI        = "claude_cli"
+	TargetCodexDesktop     = "codex_desktop"
+	TargetWorkBuddyDesktop = "workbuddy_desktop"
+	TargetClaudeDesktop    = "claude_desktop"
+	TargetClaudeCodeHost   = "claude_code_host"
 
 	EnvironmentDev  = "dev"
 	EnvironmentTest = "test"
@@ -54,6 +55,7 @@ const (
 	LayoutBareBinary       = "bare_binary"
 	LayoutAppBundleZip     = "app_bundle_zip"
 	LayoutAppBundleDMG     = "app_bundle_dmg"
+	LayoutUserInstaller    = "windows_user_installer"
 	LayoutMSIX             = "msix" // Windows desktop packages; install.Asset.Validate ties it to Windows
 	LayoutHostBinaryNPMTgz = "host_binary_npm_tgz"
 	LayoutHostBundleTarZst = "host_bundle_tar_zst"
@@ -254,7 +256,7 @@ func (v Version) Validate(targetID string) error {
 		return fmt.Errorf("%w: %s binary_sha256", ErrInvalid, targetID)
 	}
 	switch v.Layout {
-	case LayoutTarballSingle, LayoutBareBinary, LayoutAppBundleZip, LayoutAppBundleDMG, LayoutMSIX, LayoutHostBinaryNPMTgz, LayoutHostBundleTarZst:
+	case LayoutTarballSingle, LayoutBareBinary, LayoutAppBundleZip, LayoutAppBundleDMG, LayoutMSIX, LayoutUserInstaller, LayoutHostBinaryNPMTgz, LayoutHostBundleTarZst:
 		if v.Member != "" {
 			return fmt.Errorf("%w: %s member", ErrInvalid, targetID)
 		}
@@ -303,7 +305,7 @@ func (s Source) Host() string {
 // ValidTarget reports whether targetID is a catalog target.
 func ValidTarget(targetID string) bool {
 	switch targetID {
-	case TargetCodexCLI, TargetClaudeCLI, TargetCodexDesktop, TargetClaudeDesktop, TargetClaudeCodeHost:
+	case TargetCodexCLI, TargetClaudeCLI, TargetCodexDesktop, TargetClaudeDesktop, TargetWorkBuddyDesktop, TargetClaudeCodeHost:
 		return true
 	default:
 		return false

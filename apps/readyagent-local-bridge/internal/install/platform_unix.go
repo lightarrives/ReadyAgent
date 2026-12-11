@@ -63,6 +63,6 @@ func pathHeldByAnotherProcess(error) bool { return false }
 
 func waitForPathRelease(string, string) bool { return false }
 
-func (m *Manager) installWorkBuddyUser(context.Context, Asset, string) error {
+func (m *Manager) installWorkBuddyUser(context.Context, selection, string, string) error {
 	return ErrInvalidManifest
 }

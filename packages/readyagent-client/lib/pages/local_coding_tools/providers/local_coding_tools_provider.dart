@@ -423,6 +423,16 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
   }
 
+  Future<LocalCodingToolsPageData> inspectForToolAction() async {
+    final service = _service;
+    if (service is LocalCodingToolsService) service.invalidateToolCatalog();
+    final snapshot = await service.inspect();
+    final data = (state.value ?? LocalCodingToolsPageData(snapshot: snapshot))
+        .copyWith(snapshot: snapshot, lastDetectedAt: DateTime.now());
+    state = AsyncData(data);
+    return data;
+  }
+
   /// 显式重新检测:不影响正在跑的操作。卡片不消失,按检测进度逐行刷新
   /// (2026-09-15;此前是整页转圈)。
   Future<void> reload() async {
@@ -729,10 +739,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
 
   /// F31 §3.2.1(2026-09-17)· 接入链对某个形态的计划,按当前快照算出来:
   /// ① 程序到位:未安装 → 安装;安装损坏 → 重装;npm / Homebrew 副本 → 接管;
-  ///    标准位置低于目录 → 升级。桌面端只在"它是切不了的原因"时才升(Claude
-  ///    桌面端不支持第三方推理),其余桌面端版本留给后台维护与发行方自己的更新,
-  ///    免得 ChatGPT 开着就把整条链卡在"正在运行"上。不降级由 Bridge 保证:目录
-  ///    不高于已装版本时给不出 available_version / adopt_version。
+  ///    切换服务时按目录提示升级，两个形态独立比较，保留更新的本地版本。
   /// ② 写配置:还没切到ReadyAgent、或受管区域被改动时才写。
   /// ③ 验证永远做。
   LocalCodingConnectPlan connectPlanFor(LocalCodingTarget target,
@@ -747,11 +754,11 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     } else if (tool.uiState == LocalCodingToolUiState.repairable) {
       action = LocalCodingProgramAction.repair;
     } else if (tool.uiState == LocalCodingToolUiState.installedUnmanaged) {
-      if (tool.canAdopt) {
+      if (tool.canAdopt && (!forceConfig || !tool.supportsEnable || tool.installedVersion != tool.adoptVersion)) {
         action = LocalCodingProgramAction.adopt;
         to = tool.adoptVersion;
       } else if (tool.canUpgrade &&
-          (!target.isDesktop || !tool.supportsEnable)) {
+          (!target.isDesktop || !tool.supportsEnable || forceConfig)) {
         action = LocalCodingProgramAction.upgrade;
         to = tool.availableVersion;
       }
@@ -950,7 +957,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         targets,
         kind: LocalCodingBatchKind.upgrade,
         mode: LocalCodingInstallMode.upgrade,
-        versionOf: (tool) => tool?.availableVersion ?? '',
+        versionOf: (tool) => tool?.upgradeVersion ?? '',
         banner: (names) => '升级完成，$names 已可以使用',
       );
 
@@ -987,8 +994,11 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         final needsRepair = mode == LocalCodingInstallMode.install &&
             (snap?.tools[target]?.uiState == LocalCodingToolUiState.repairable ||
              (target.isCli && snap?.tools[target]?.uiState != LocalCodingToolUiState.notInstalled));
-        final error = await startInstall(target,
-            mode: needsRepair ? LocalCodingInstallMode.repair : mode);
+        var installMode = needsRepair ? LocalCodingInstallMode.repair : mode;
+        if (mode == LocalCodingInstallMode.upgrade && snap?.tools[target]?.canAdopt == true) {
+          installMode = LocalCodingInstallMode.adopt;
+        }
+        final error = await startInstall(target, mode: installMode);
         if (error != null) return _failure(error);
         final outcome = await _awaitOperationOutcome(target);
         if (outcome.status != LocalCodingBatchItemStatus.succeeded) {

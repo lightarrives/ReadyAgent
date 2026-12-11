@@ -81,16 +81,44 @@ var (
 	ErrClaudeModelSetup         = errors.New("configuration: Claude desktop setup changed")
 )
 
+// PrepareManagedDesktop uses the switch record as the user's intent. A saved
+// API key alone also exists after an explicit restore and cannot imply intent.
+func (m *Manager) PrepareManagedDesktop(ctx context.Context, target, installationID string) (bool, error) {
+	record, err := m.snapshot(m.globalManifestPath(target), false)
+	if err != nil {
+		return false, err
+	}
+	if _, ok := decodeGlobalManifest(target, record.Bytes); record.Exists && !ok {
+		return false, ErrGlobalParseFailed
+	}
+	status, err := m.GlobalStatus(ctx, target)
+	if err != nil || (!status.SwitchedByReadyAgent && !(status.CurrentService == ServiceReadyAgent && status.Drifted)) {
+		return false, err
+	}
+	if status.CurrentService == ServiceReadyAgent && !status.Drifted && !status.UpgradeAvailable {
+		return true, nil
+	}
+	plan, err := m.PlanWithType(ctx, target, installationID, PlanTypeReconcileGlobal)
+	if err != nil {
+		return true, err
+	}
+	_, err = m.Execute(ctx, plan.PlanID)
+	return true, err
+}
+
 // PrepareClaudeDesktop checks the active configuration before the launcher opens
 // Claude. An official launch never contacts a third-party gateway.
 func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID string, fetch func(context.Context, GatewayProfile) ([]string, error)) error {
 	const target = TargetClaudeDesktop
-	meta, err := m.snapshot(m.claudeDesktopMetaPath(), false)
+	managed, err := m.PrepareManagedDesktop(ctx, target, installationID)
 	if err != nil {
 		return ErrClaudeModelSetup
 	}
-	if !meta.Exists || !claudeDesktopEntrySelected(meta) {
+	if !managed {
 		return nil
+	}
+	if err := m.ensureClaudeDesktopHelper(); err != nil {
+		return ErrClaudeModelSetup
 	}
 	status, err := m.GlobalStatus(ctx, target)
 	if err != nil || !status.SwitchedByReadyAgent || status.Drifted {
@@ -179,6 +207,27 @@ func (m *Manager) claudeDesktopConfigPath() string {
 
 func (m *Manager) claudeDesktopMetaPath() string {
 	return filepath.Join(m.claudeDesktopLibraryDir(), claudeDesktopMetaFile)
+}
+
+// A persisted choice of Claude.ai overrides the active gateway entry. An
+// absent preference already follows the config library, including on a clean
+// installation. Only edit an explicit choice and preserve all other preferences.
+func (m *Manager) claudeModeChange(from, to string) (*extraFile, error) {
+	path := filepath.Join(m.claudeDesktopSupportRoot(), "claude_desktop_config.json")
+	before, err := m.snapshot(path, false)
+	if err != nil || !before.Exists {
+		return nil, err
+	}
+	root, err := decodeJSONObject(before.Bytes)
+	if err != nil {
+		return nil, ErrGlobalParseFailed
+	}
+	if root["deploymentMode"] != from {
+		return nil, nil
+	}
+	root["deploymentMode"] = to
+	desired, err := encodeJSONObject(root)
+	return &extraFile{Path: path, Before: before, Desired: desired}, err
 }
 
 // renderClaudeDesktopConfig is the full content of ReadyAgent's library entry.

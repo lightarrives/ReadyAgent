@@ -1254,7 +1254,7 @@ String _friendlyDomainMessage(String code) {
     case 'MODEL_ACCESS_DENIED':
       return '无法使用当前 Key 访问模型列表。请检查授权或更换 Key。';
     case 'MODEL_SETUP_CHANGED':
-      return 'Claude 的本地连接配置已变更或无法读取，请重新选择模型服务后再试。';
+      return 'Claude 的本地连接配置未能自动修复，请检查配置文件权限和模型服务凭据。';
     case 'MODEL_CONFLICT':
       return 'WorkBuddy 已有同名模型，请在模型服务中取消勾选重名项，或在 WorkBuddy 中处理后重试';
     case 'CONFIG_UNAVAILABLE':

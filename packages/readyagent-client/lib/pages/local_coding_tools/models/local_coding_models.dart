@@ -231,6 +231,12 @@ class LocalCodingToolState {
       );
 
   /// 目录给出了更高版本,且本安装可被升级。
+  String get upgradeVersion {
+    if (canUpgrade) return availableVersion;
+    if (canAdopt && adoptVersion != installedVersion) return adoptVersion;
+    return '';
+  }
+
   bool get canUpgrade => updateAvailable && availableVersion.isNotEmpty;
 
   /// 可以被ReadyAgent接管(装在标准位置并接管 codex / claude 命令)。
@@ -557,6 +563,7 @@ enum LocalCodingConfigurationType {
   repair('repair'),
   // CC Switch 式全局切换:改写用户自己的全局配置(先备份),以及按备份恢复。
   switchGlobal('switch_global'),
+  reconcileGlobal('reconcile_global'),
   restoreGlobal('restore_global');
 
   const LocalCodingConfigurationType(this.value);
@@ -817,7 +824,9 @@ class LocalCodingInspectProgress {
 
 class WorkBuddyStatus {
   WorkBuddyStatus.fromJson(Map<String, dynamic> json)
-      : error = null,
+      : tool = json['tool'] is Map<String, dynamic>
+            ? LocalCodingToolState.fromJson(json['tool'] as Map<String, dynamic>) : null,
+        error = null,
         installation = json['installation'] as String,
         version = json['version'] as String,
         configError = json['config_error'] == true,
@@ -828,7 +837,8 @@ class WorkBuddyStatus {
         otherModels = (json['models']?['other'] as int? ?? 0) > 0;
 
   const WorkBuddyStatus.failed(this.error)
-      : installation = 'unknown',
+      : tool = null,
+        installation = 'unknown',
         version = '',
         configError = false,
         canInstall = false,
@@ -838,6 +848,7 @@ class WorkBuddyStatus {
         otherModels = false;
 
   final String? error;
+  final LocalCodingToolState? tool;
   final String installation;
   final String version;
   final bool configError;

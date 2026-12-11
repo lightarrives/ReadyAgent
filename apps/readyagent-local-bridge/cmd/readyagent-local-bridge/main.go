@@ -324,7 +324,11 @@ func main() {
 		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
 		Execute:                 launch.NewMacOSExecutor(),
 		BeforeOpenClaudeDesktop: checkClaudeDesktop,
-		OpenApplication:         launch.NewMacOSApplicationOpener(),
+		BeforeOpenCodexDesktop: func(ctx context.Context, id string) error {
+			_, err := configurations.PrepareManagedDesktop(ctx, configuration.TargetCodexDesktop, id)
+			return err
+		},
+		OpenApplication: launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
@@ -334,6 +338,12 @@ func main() {
 	// Bridge process the App starts to read it.
 	recorder := diagnostics.NewPersistentRecorder(bridgeVersion, nil, diagnostics.DefaultPath(homeDir))
 	operations := operation.NewRegistry(operation.WithObserver(recorder.Observe))
+	catalogKeys := catalog.PublicKeys
+	catalogPath := catalog.DefaultPath(homeDir)
+	if community != nil {
+		catalogPath = filepath.Join(filepath.Dir(catalogPath), "community-catalog.json")
+		catalogKeys = catalog.CommunityPublicKeys
+	}
 	installs, err := install.NewManager(install.ManagerConfig{
 		HomeDir: homeDir, Platform: platform, Arch: arch, BridgeVersion: bridgeVersion,
 		Assets: install.DefaultAssets(), Detect: detector.Detect, Operations: operations,
@@ -341,7 +351,7 @@ func main() {
 		// manifest from the installed Claude.app.
 		ResolveInstallation: detector.ResolveInstallation,
 		// F31 version catalog: the last applied catalog survives the process.
-		CatalogStore: catalog.NewStore(catalog.DefaultPath(homeDir)),
+		CatalogStore: catalog.NewStore(catalogPath), CatalogKeys: catalogKeys,
 		// 接管安装(mode=adopt):落位后还要让用户自己的终端解析到这一份。
 		EnsureShellResolves: shellPathEnsurer(homeDir, nodeLookup).Ensure,
 	})
@@ -430,7 +440,7 @@ func main() {
 	os.Exit(app.Run(context.Background(), arguments, os.Stdin, os.Stdout, os.Stderr, app.Config{
 		BridgeVersion:  bridgeVersion,
 		Community:      community,
-		WorkBuddy:      app.WorkBuddyHandler(detector, configurations),
+		WorkBuddy:      app.WorkBuddyHandler(detector, configurations, installs),
 		Platform:       platform,
 		Arch:           arch,
 		Detector:       detector,

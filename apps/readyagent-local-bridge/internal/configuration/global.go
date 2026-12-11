@@ -50,8 +50,9 @@ import (
 )
 
 const (
-	PlanTypeSwitchGlobal  = "switch_global"
-	PlanTypeRestoreGlobal = "restore_global"
+	PlanTypeSwitchGlobal    = "switch_global"
+	PlanTypeReconcileGlobal = "reconcile_global"
+	PlanTypeRestoreGlobal   = "restore_global"
 
 	ActionSwitchGlobal  = "switch_global"
 	ActionRestoreGlobal = "restore_global"
@@ -142,6 +143,7 @@ type GlobalStatus struct {
 // against. Schema 1 manifests have no fingerprint and fall back to the
 // whole-file hash until the next successful verification upgrades them.
 type globalManifest struct {
+	RestoreClaudeAiSignIn bool            `json:"restore_claude_ai_sign_in,omitempty"`
 	SchemaVersion         int             `json:"schema_version"`
 	TargetID              string          `json:"target_id"`
 	ProfileVersion        string          `json:"profile_version"`
@@ -258,11 +260,17 @@ func (m *Manager) globalStatusLocked(targetID string) (GlobalStatus, error) {
 	status.SwitchedByReadyAgent = true
 	status.ProfileVersion = item.ProfileVersion
 	status.Drifted = m.globalDrifted(targetID, item, config)
-	if targetID == TargetClaudeDesktop && !m.claudeDesktopApplied() {
-		// ReadyAgent's library entry exists but _meta.json no longer points at
-		// it: the app is not routing through ReadyAgent, whatever the entry says.
-		status.CurrentService = ServiceOfficial
-		status.Drifted = true
+	if targetID == TargetClaudeDesktop {
+		modeChange, err := m.claudeModeChange("1p", "3p")
+		if err != nil {
+			return GlobalStatus{}, err
+		}
+		if !m.claudeDesktopApplied() || modeChange != nil {
+			// ReadyAgent's library entry exists but _meta.json no longer points at
+			// it: the app is not routing through ReadyAgent, whatever the entry says.
+			status.CurrentService = ServiceOfficial
+			status.Drifted = true
+		}
 	}
 	if item.BackupFile != "" {
 		if info, statErr := os.Stat(filepath.Join(m.backupsDir(), item.BackupFile)); statErr == nil && info.Mode().IsRegular() {
@@ -893,8 +901,12 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			desired = withProviderModel(desired, codexCatalog.Models, keep)
 			modelCurrent = bytes.Equal(configBefore.Bytes, withProviderModel(configBefore.Bytes, codexCatalog.Models, keep))
 		}
-		var extra *extraFile
+		var extra, modeChange *extraFile
 		if targetID == TargetClaudeDesktop {
+			modeChange, err = m.claudeModeChange("1p", "3p")
+			if err != nil {
+				return Plan{}, err
+			}
 			metaBefore, err := m.snapshot(m.claudeDesktopMetaPath(), false)
 			if err != nil {
 				return Plan{}, err
@@ -911,7 +923,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		}
 		action := ActionSwitchGlobal
 		if (refresh == nil || recorded.DesktopCatalog != nil && recorded.DesktopCatalog.ProfileVersion == refresh.ProfileVersion && recorded.DesktopCatalog.ConfiguredOnly == refresh.ConfiguredOnly && slices.Equal(recorded.DesktopCatalog.Models, refresh.Models)) &&
-			modelCurrent && switched && recorded.ProfileVersion == authorization.ProfileVersion && configBefore.Exists && sameManagedRegion(targetID, configBefore.Bytes, desired) &&
+			modeChange == nil && modelCurrent && switched && recorded.ProfileVersion == authorization.ProfileVersion && configBefore.Exists && sameManagedRegion(targetID, configBefore.Bytes, desired) &&
 			claudeDesktopDisplayCurrent(targetID, configBefore.Bytes, desired) &&
 			claudeExtraCACurrent(targetID, configBefore.Bytes, desired) &&
 			(extra == nil || bytes.Equal(extra.Before.Bytes, extra.Desired)) &&
@@ -932,7 +944,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		m.plans[planID] = pendingPlan{
 			Public: public, ExpiresAt: expiresAt, Installation: installation, Authorization: authorization, HelperInfo: helperInfo,
 			ConfigPath: configPath, ManifestPath: manifestPath, Desired: desired, ConfigBefore: configBefore, ManifestBefore: manifestBefore,
-			Global: true, GlobalOriginal: original, Extra: extra, AdoptedOriginal: adoptedOriginal,
+			Global: true, GlobalOriginal: original, Extra: extra, DesktopModeChange: modeChange, AdoptedOriginal: adoptedOriginal,
 			DesktopCatalog: desktopCatalog, CodexCatalog: codexCatalog, CatalogBefore: catalogBefore,
 		}
 		return public, nil
@@ -952,8 +964,14 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		if err != nil {
 			return Plan{}, err
 		}
-		var extra *extraFile
+		var extra, modeChange *extraFile
 		if targetID == TargetClaudeDesktop {
+			if item.RestoreClaudeAiSignIn {
+				modeChange, err = m.claudeModeChange("3p", "1p")
+				if err != nil {
+					return Plan{}, err
+				}
+			}
 			metaBefore, err := m.snapshot(m.claudeDesktopMetaPath(), false)
 			if err != nil {
 				return Plan{}, err
@@ -968,7 +986,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		m.plans[planID] = pendingPlan{
 			Public: public, ExpiresAt: expiresAt, ConfigPath: configPath, ManifestPath: manifestPath,
 			Desired: restored, ConfigBefore: configBefore, ManifestBefore: manifestBefore, Global: true,
-			RestoreRemovesFile: removeFile, Extra: extra, BackupBeforeRestore: unowned,
+			RestoreRemovesFile: removeFile, Extra: extra, DesktopModeChange: modeChange, BackupBeforeRestore: unowned,
 		}
 		return public, nil
 	default:
@@ -977,7 +995,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 }
 
 // executeGlobalLocked applies a switch or restore plan with rollback.
-func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (Status, error) {
+func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (status Status, resultErr error) {
 	configNow, err := m.snapshot(plan.ConfigPath, false)
 	if err != nil {
 		return Status{}, err
@@ -997,6 +1015,19 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 		if !sameSnapshot(extraNow, plan.Extra.Before) {
 			return Status{}, ErrPreconditionChanged
 		}
+	}
+	if change := plan.DesktopModeChange; change != nil {
+		mode := fileModeOr(change.Before, 0o600)
+		if err := m.atomicWriteCAS(change.Path, change.Desired, mode, change.Before); err != nil {
+			return Status{}, err
+		}
+		defer func() {
+			if resultErr != nil {
+				if err := m.restoreSnapshotCAS(change.Path, snapshotForContent(change.Desired, mode), change.Before); err != nil {
+					resultErr = errors.Join(resultErr, ErrRollbackFailed)
+				}
+			}
+		}()
 	}
 	targetID := plan.Public.TargetID
 
@@ -1091,13 +1122,14 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 		manifest := globalManifest{
 			SchemaVersion: globalManifestSchema, TargetID: manifestOwner(targetID), ProfileVersion: plan.Public.ProfileVersion,
 			FileKind: globalFileKind(targetID), AppliedSHA256: digest(plan.Desired), ManagedSHA256: managed, BackupFile: backupName,
-			OriginalExisted: backupSource.Exists, Original: plan.GlobalOriginal, DesktopCatalog: plan.DesktopCatalog,
+			RestoreClaudeAiSignIn: plan.DesktopModeChange != nil,
+			OriginalExisted:       backupSource.Exists, Original: plan.GlobalOriginal, DesktopCatalog: plan.DesktopCatalog,
 		}
 		if plan.CodexCatalog != nil {
 			record := plan.CodexCatalog.Record
 			manifest.ModelCatalog = &record
 		}
-		if previous, ok := decodeGlobalManifest(targetID, plan.ManifestBefore.Bytes); ok && plan.ConfigBefore.Exists {
+		if previous, ok := decodeGlobalManifest(targetID, plan.ManifestBefore.Bytes); ok && (plan.ConfigBefore.Exists || plan.PreserveOriginal) {
 			service, serviceErr := m.detectService(targetID, plan.ConfigBefore.Bytes)
 			stillReadyAgent := serviceErr == nil && service == ServiceReadyAgent
 			// A Claude file judged official only because the user removed
@@ -1105,7 +1137,7 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 			if !stillReadyAgent && globalFamily(targetID) == familyClaudeCLI {
 				stillReadyAgent = m.claudeReadyAgentLeftover(targetID, plan.ConfigBefore.Bytes)
 			}
-			if stillReadyAgent {
+			if stillReadyAgent || plan.PreserveOriginal {
 				// Re-switching a file that still routes to ReadyAgent (一键修复 after
 				// the managed region drifted): what "恢复官方配置" must return to
 				// is the pre-ReadyAgent state the first switch recorded, not the
@@ -1121,6 +1153,7 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (St
 					manifest.VerifiedVersion = previous.VerifiedVersion
 					manifest.VerifiedManagedSHA256 = managed
 				}
+				manifest.RestoreClaudeAiSignIn = manifest.RestoreClaudeAiSignIn || previous.RestoreClaudeAiSignIn
 				manifest.BackupFile = previous.BackupFile
 				manifest.OriginalExisted = previous.OriginalExisted
 				manifest.Original = previous.Original

@@ -35,7 +35,7 @@ func TestWorkBuddyOpenVerifiesOnceBeforeLaunching(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = WorkBuddyHandler(d, nil)(context.Background(), configuration.WorkBuddyRequest{Action: "open"})
+			_, err = WorkBuddyHandler(d, nil, nil)(context.Background(), configuration.WorkBuddyRequest{Action: "open"})
 			if (err != nil) != (tc.err != nil) || probes != 1 {
 				t.Fatalf("open error = %v, probes = %d", err, probes)
 			}

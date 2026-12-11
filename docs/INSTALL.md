@@ -58,3 +58,10 @@ Windows 安装器复用系统级 WebView2。缺少时由微软 Evergreen 引导�
 本地数字员工使用已在这台电脑上安装并登录的 Codex CLI 或 Claude Code CLI。创建或编辑员工时选择本地引擎，内置助手小知可在员工详情中设置引擎。具体模型由所选 CLI 的配置和会话决定。工作目录在对话中选择。手动对话和自动任务共用这位员工的会话。
 
 运行数据、工具时间线和生成文件快照保存在应用支持目录 community-runtime 与 SQLite 中；输出也留在所选工作目录，不上传云盘。备份完整历史时同时保存 community_attachments、community_avatars、community-runtime 和 SQLite；Key 位于独立 community-credentials 目录，不在聊天数据库中。
+
+
+### 本地开发工具版本
+
+ReadyAgent 启动时在后台检查 Codex、Claude 的桌面端和命令行，以及 WorkBuddy 桌面端。点击「打开桌面端」或切换到第三方模型服务时，如有可安装的新版，会列出版本变化供确认。社区版从阿里云 CDN 获取对应平台的签名版本清单，离线时沿用已验证且有效的缓存，再回退到内置清单。
+
+更新工具下载版本时，先上传各平台经校验的安装包，再发布 `readyagent/tools/channels/stable/{平台}-{架构}.json` 签名清单。支持的组合为 `macos-arm64`、`macos-x64` 和 `windows-x64`。

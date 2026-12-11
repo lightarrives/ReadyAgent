@@ -23,21 +23,22 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
   late final _service = WorkBuddyService(
       widget.sessionFactory ?? ProcessLocalCodingBridgeSessionFactory());
   WorkBuddyStatus? _status;
+  WorkBuddyStatus? _lastSnapshot;
   bool _busy = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _status = widget.status;
+    _lastSnapshot = _status = widget.status;
     _error = widget.status?.error;
   }
 
   @override
   void didUpdateWidget(_WorkBuddyToolRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_busy && widget.status != null && widget.status != oldWidget.status) {
-      _status = widget.status;
+    if (!_busy && widget.status != null && widget.status != _lastSnapshot) {
+      _lastSnapshot = _status = widget.status;
       _error = widget.status?.error;
     }
   }
@@ -59,7 +60,11 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
       if (clearOnError) _status = null;
       _error = _userMessage(error);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        // A preflight snapshot may rebuild this row after the service write.
+        _lastSnapshot = ref.read(localCodingToolsProvider).value?.snapshot.workBuddy;
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -74,6 +79,12 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
         if (_status?.providerId == null) return;
         _status = await _service.remove();
       } else {
+        final providerName = _selectedProviderName(ref, value);
+        if (providerName == null) return;
+        if (!await _upgradeBeforeAction(context, ref, LocalCodingVendor.workBuddy,
+            providerName: providerName) || !mounted) {
+          return;
+        }
         final catalog = await ref.read(modelCatalogProvider.future);
         if (!mounted) return;
         _status = await _service.apply(
@@ -185,7 +196,11 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
               : checking || (!installed && !(missing && status!.canInstall))
                   ? null
                   : installed
-                      ? () => _run(_service.open)
+                      ? () => _run(() async {
+                          if (!await _upgradeBeforeAction(context, ref, LocalCodingVendor.workBuddy) || !mounted) return;
+                          _status = ref.read(localCodingToolsProvider).value?.snapshot.workBuddy ?? _status;
+                          await _service.open();
+                        })
                       : () => _installToolTargets(context, ref,
                           const [LocalCodingTarget.workBuddyDesktop]),
           child: Text(installing ? '查看进度' : missing ? '安装桌面端' : '打开桌面端'),
