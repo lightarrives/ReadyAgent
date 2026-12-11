@@ -102,7 +102,7 @@ description: 使用用户提供的有权使用的 PPTX 模板制作新员工培�
     items.sort(key=lambda item: item['sort_order'])
     for item in items:
         item.update(presentation.get(item['code'], {}))
-    (DEST / 'catalog.json').write_text(json.dumps({'items': items, 'categories': [{'id': 1, 'code': 'presentation', 'name': 'PPT 与演示', 'sort_order': 0}], 'total': len(items)}, ensure_ascii=False, indent=2)+'\n')
+    (DEST / 'catalog.json').write_text(json.dumps({'items': items, 'categories': [{'id': 1, 'code': 'presentation', 'name': '生成 PPT', 'sort_order': 0}], 'total': len(items)}, ensure_ascii=False, indent=2)+'\n')
 
 if __name__ == '__main__':
     main()

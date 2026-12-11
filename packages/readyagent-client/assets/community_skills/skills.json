@@ -219,13 +219,13 @@
       {
         "id": 1,
         "code": "presentation",
-        "name": "PPT 与演示",
+        "name": "生成 PPT",
         "sort_order": 0
       },
       {
         "id": 2,
         "code": "website",
-        "name": "官网与网站",
+        "name": "生成官网",
         "sort_order": 1
       }
     ],
