@@ -6,7 +6,7 @@ const suffixes = new Map([
 const versions = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 // Only the authenticated route chooses a product. Never trust paths or repos from the payload.
 const ready = { name: "ReadyAgent", repo: "ReadyAgent", prefix: "", secret: "RELEASE_SYNC_TOKEN" };
-const creator = { name: "CreatorDistill", repo: "creator-distill", prefix: "creator-distill/desktop/", secret: "CREATOR_RELEASE_SYNC_TOKEN" };
+const creator = { name: "CreatorDistill", repo: "CreatorDistill", prefix: "creator-distill/desktop/", secret: "CREATOR_RELEASE_SYNC_TOKEN" };
 const publicOrigin = "https://downloads.lightarrives.com/";
 
 function compareVersion(a, b) {

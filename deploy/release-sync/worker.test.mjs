@@ -40,7 +40,7 @@ test("independent stable manifests, supplemental Windows release, resume and rol
   const download = (key, init) => downloads.fetch(new Request("https://downloads.lightarrives.com/" + key, init), bindings);
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.startsWith("https://github.com/")) {
-      const repo = url.includes("CreatorDistill_") ? "creator-distill" : "ReadyAgent";
+      const repo = url.includes("CreatorDistill_") ? "CreatorDistill" : "ReadyAgent";
       assert.ok(url.startsWith("https://github.com/lightarrives/" + repo + "/releases/download/"));
       return { status: 200, headers: new Headers({ "Content-Length": "64" }), body: "a".repeat(64) };
     }
