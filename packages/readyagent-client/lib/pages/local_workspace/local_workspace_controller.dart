@@ -414,7 +414,7 @@ class LocalWorkspaceController extends ChangeNotifier {
     };
     skills = [
       for (final row in await store.skills())
-        {...row, for (final key in ['author', 'upstream_url', 'tags', 'scenarios', 'code', 'skill_uuid', 'latest_version', 'example_code', 'bundle_url', 'bundle_sha256'])
+        {...row, for (final key in ['author', 'upstream_url', 'tags', 'scenarios', 'code', 'skill_uuid', 'latest_version', 'example_code', 'bundle_url', 'bundle_sha256', 'run_targets'])
           if (presentation[row['id']]?[key] != null) key: presentation[row['id']]![key]},
     ];
     dataRevision++;

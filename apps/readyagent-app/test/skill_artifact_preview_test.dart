@@ -124,7 +124,7 @@ void main() {
                   skill: exampleSkill(),
                   artifact: artifact,
                   onClose: () {},
-                  onFill: (_) async {}))));
+                  onFill: (_, __) async {}))));
       await tester.pumpAndSettle();
       if (width == 520) {
         await tester.tap(find.text('对应提示词').first);

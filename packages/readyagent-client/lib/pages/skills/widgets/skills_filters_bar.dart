@@ -236,6 +236,8 @@ IconData _categoryIcon(String code) {
       return Icons.eco_rounded;
     case 'leisure_entertainment':
       return Icons.sports_esports_rounded;
+    case 'talking-head':
+      return Icons.videocam_outlined;
     default:
       return Icons.category_rounded;
   }

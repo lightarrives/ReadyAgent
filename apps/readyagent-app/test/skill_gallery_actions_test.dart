@@ -232,7 +232,7 @@ void main() {
                         skill: exampleSkill(),
                         onClose: () {},
                         hasDraft: true,
-                        onFill: (replace) async {
+                        onFill: (replace, _) async {
                           fills.add(replace);
                         }))))));
     expect(fills, isEmpty);

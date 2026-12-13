@@ -29,6 +29,16 @@ class SkillResources {
     }
   }
 
+  /// 目录地址每小时换一个参数。下载域名的 CDN 不遵守源站的 5 分钟缓存头，
+  /// 同一个地址会一直返回旧目录；换了参数就会回源取最新的。本地缓存的键不带参数。
+  static String fresh(String url, int now) {
+    final uri = Uri.parse(url);
+    return uri.replace(queryParameters: {
+      ...uri.queryParameters,
+      'r': '${now ~/ const Duration(hours: 1).inMilliseconds}'
+    }).toString();
+  }
+
   static Future<T> index<T>(
     Dio dio,
     String path,
@@ -79,7 +89,7 @@ class SkillResources {
       final data = await fromOrigins(url, (source) async {
         final conditional =
             saved != null && savedOrigin == source && etag != null;
-        final response = await dio.get(source,
+        final response = await dio.get(fresh(source, now),
             options: Options(
                 followRedirects: false,
                 headers: conditional ? {'If-None-Match': etag} : null,

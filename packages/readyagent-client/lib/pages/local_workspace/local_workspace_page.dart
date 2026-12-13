@@ -693,14 +693,18 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             onSkillUseInClaudeCode: Platform.isMacOS || Platform.isWindows
                 ? (s) => _useSkillInDesktop(c.skills.firstWhere((row) => row['id'] == s.uuid), target: SkillHandoffTarget.claudeCode)
                 : null,
+            desktopOnlyNoteOf: (s) => _desktopOnlyNote(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillDownload: (s) => _downloadSkill(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillSource: (s) => _openSkillSource(s),
             onSkillExample: (s) => _skillDetail(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillExampleDownload: (s) => _downloadSkillExample(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             exampleDownloadLabelOf: (s) {
               final row = c.skills.firstWhere((row) => row['id'] == s.uuid);
+              // AI剪口播的示例视频只在弹层里看，菜单不放下载。
+              final video = c.skillCategories.any((k) =>
+                  k.id == row['category_id'] && k.code == 'talking-head');
               return SkillExampleArtifact.downloadLabelFor(_exampleCode(row)) ??
-                  (row['example_code'] != null ? '下载示例' : null);
+                  (row['example_code'] == null || video ? null : '下载示例');
             },
             state: SkillsListState(
               categories: c.skillCategories,
@@ -726,17 +730,33 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
 
   bool _desktopHandoffBusy = false;
   Future<void> _useSkillInDesktop(LocalRow skill, {SkillHandoffTarget target = SkillHandoffTarget.codex}) async {
-    if (_desktopHandoffBusy) return;
-    _desktopHandoffBusy = true;
     try {
-      final prompt = skill['usage_example'] as String? ?? '';
-      await DesktopSkillHandoff(target: target).open(Map<String, dynamic>.from(skill), prompt);
-      BotToast.showText(text: '已打开 ${target.label} 草稿，请在客户端中确认后发送');
+      await _handoffSkill(skill, target, skill['usage_example'] as String? ?? '');
     } catch (e) {
       BotToast.showText(text: e is StateError ? e.message.toString() : '准备 ${target.label} 草稿失败，请重试');
+    }
+  }
+
+  /// 打开桌面端助手并填入 [prompt]。失败时抛出，由调用方展示。
+  Future<bool> _handoffSkill(LocalRow skill, SkillHandoffTarget target, String prompt) async {
+    if (_desktopHandoffBusy) return false;
+    _desktopHandoffBusy = true;
+    try {
+      await DesktopSkillHandoff(target: target).open(Map<String, dynamic>.from(skill), prompt);
+      BotToast.showText(text: _desktopOnlyNote(skill) == null
+          ? '已打开 ${target.label} 草稿，请在客户端中确认后发送'
+          : '已打开 ${target.label}，添加口播原片后发送即可');
+      return true;
     } finally {
       _desktopHandoffBusy = false;
     }
+  }
+
+  /// 目录声明了 run_targets 且不含 readyagent 的技能，只能交给桌面端助手执行。
+  String? _desktopOnlyNote(LocalRow skill) {
+    final targets = (skill['run_targets'] as List?)?.whereType<String>().toList();
+    if (targets == null || targets.isEmpty || targets.contains('readyagent')) return null;
+    return '需要登录 MotionGit 官网并长时间渲染，请在 Codex 或 Claude Code 桌面端使用：打开后添加口播原片，发送即可。';
   }
 
   Future<void> _downloadSkill(LocalRow skill) async {
@@ -811,10 +831,19 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             skill: _skill(exampleSkill, {}),
             artifact: artifact,
             hasDraft: _composer(id).textWithoutAttachmentTokens.trim().isNotEmpty,
+            desktopOnlyNote: _desktopOnlyNote(s),
+            onUseInCodex: _desktopOnlyNote(s) == null || !(Platform.isMacOS || Platform.isWindows) ? null
+                : (prompt) async {
+                    if (await _handoffSkill(s, SkillHandoffTarget.codex, prompt) && sheetContext.mounted) Navigator.of(sheetContext).pop();
+                  },
+            onUseInClaudeCode: _desktopOnlyNote(s) == null || !(Platform.isMacOS || Platform.isWindows) ? null
+                : (prompt) async {
+                    if (await _handoffSkill(s, SkillHandoffTarget.claudeCode, prompt) && sheetContext.mounted) Navigator.of(sheetContext).pop();
+                  },
             onClose: () => Navigator.of(sheetContext).pop(),
-            onFill: (replace) async {
+            onFill: (replace, prompt) async {
               if (c.busy(id)) throw StateError('请等待当前回复结束后再填入示例');
-              final filled = await _useSkill(c, id, exampleSkill, replace ? SkillExampleAction.replace : SkillExampleAction.insert);
+              final filled = await _useSkill(c, id, <String, dynamic>{...exampleSkill, 'usage_example': prompt}, replace ? SkillExampleAction.replace : SkillExampleAction.insert);
               if (!filled) return;
               if (!mounted || !sheetContext.mounted) return;
               Navigator.of(sheetContext).pop();
@@ -863,6 +892,8 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     SkillExampleAction action,
   ) async {
     if (_preparingSkills.containsKey(id) || c.busy(id)) return false;
+    final desktopOnly = _desktopOnlyNote(skill);
+    if (desktopOnly != null) throw StateError(desktopOnly);
     setState(() => _preparingSkills[id] = skill['name'] as String);
     try {
       await c.installSkill(skill['id'] as String);
