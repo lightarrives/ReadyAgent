@@ -2,6 +2,9 @@
 const installer = /^v(\d{1,8}\.\d{1,8}\.\d{1,8})\/(?:[a-f0-9]{64}\/)?ReadyAgent_\1_(?:macos_(?:arm64|x64)\.dmg|windows_x64\.exe)$/;
 const channel = /^channels\/stable\/(?:arm64|x64|windows)\.json$/;
 
+const creatorInstaller = /^creator-distill\/desktop\/v(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{64}\/CreatorDistill_\1_(?:macos_(?:arm64|x64)\.dmg|windows_x64\.exe)$/;
+const creatorChannel = /^creator-distill\/desktop\/channels\/stable\/(?:arm64|x64|windows)\.json$/;
+
 const codexCLI = "tools/windows/x64/05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca/";
 const publicToolFiles = new Set([
   codexCLI + "codex-0.153.4-win32-x64.tgz",
@@ -31,8 +34,8 @@ export default {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
     }
     const key = new URL(request.url).pathname.slice(1);
-    const isFile = installer.test(key) || publicToolFiles.has(key);
-    if (!isFile && !channel.test(key)) return new Response(null, { status: 404 });
+    const isFile = installer.test(key) || creatorInstaller.test(key) || publicToolFiles.has(key);
+    if (!isFile && !channel.test(key) && !creatorChannel.test(key)) return new Response(null, { status: 404 });
 
     const head = request.method === "HEAD";
     const etag = `"${key}"`;
