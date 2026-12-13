@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/catalog"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/claudecode"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/detect"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
 )
@@ -170,7 +171,7 @@ func (m *Manager) Availability(_ context.Context, targetID string, state detect.
 		}
 		return result
 	}
-	if asset, ok := m.assetFor(targetID); ok && catalog.CompareVersions(asset.Version, state.InstalledVersion) > 0 {
+	if asset, ok := m.assetFor(targetID); ok && needsUpgrade(asset, state) {
 		result.AvailableVersion = asset.Version
 		result.UpdateAvailable = true
 		if entry, ok := m.catalogEntry(targetID); ok {
@@ -181,6 +182,43 @@ func (m *Manager) Availability(_ context.Context, targetID string, state detect.
 		result.RollbackVersion = candidate.asset.Version
 	}
 	return result
+}
+
+func (a Asset) claudeOffline() bool {
+	if a.TargetID != TargetClaudeDesktop || len(a.Sources) == 0 {
+		return false
+	}
+	suffix := "-offline.dmg"
+	if a.PlatformName() == PlatformWindows {
+		suffix = "-offline.msix"
+	}
+	for _, s := range a.Sources {
+		if !strings.HasSuffix(s.URL, suffix) || s.SHA256 != a.Primary().SHA256 || s.Size != a.Primary().Size {
+			return false
+		}
+	}
+	return true
+}
+
+func offlineReady(state detect.State) bool {
+	for _, c := range state.Components {
+		if c.OfflineReady {
+			return true
+		}
+	}
+	return false
+}
+
+// Compare package contents too: the regular and offline editions report the
+// same version. Never replace a newer installation with an older release.
+func needsUpgrade(asset Asset, state detect.State) bool {
+	if cmp := catalog.CompareVersions(asset.Version, state.InstalledVersion); cmp != 0 {
+		return cmp > 0
+	}
+	if !asset.claudeOffline() || offlineReady(state) {
+		return false
+	}
+	return asset.PlatformName() != PlatformWindows || asset.Version == claudecode.WindowsSeedRelease
 }
 
 func installedOfficial(state detect.State) bool {
@@ -397,6 +435,10 @@ func (m *Manager) catalogEntry(targetID string) (catalogEntry, bool) {
 		return catalogEntry{}, false
 	}
 	entry, ok := state.entries[targetID]
+	// A stale signed channel must not silently restore the online installer.
+	if ok && m.assets[targetID].claudeOffline() && (!entry.current.claudeOffline() || catalog.CompareVersions(entry.current.Version, m.assets[targetID].Version) < 0) {
+		return catalogEntry{}, false
+	}
 	return entry, ok
 }
 

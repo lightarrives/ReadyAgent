@@ -49,7 +49,11 @@ func (f *fakeProjectLaunchManager) Plan(context.Context, launch.PlanRequest) (la
 	return launch.Plan{}, nil
 }
 
-func (f *fakeProjectLaunchManager) Execute(context.Context, string) (launch.ExecuteResult, error) {
+func (f *fakeProjectLaunchManager) RefreshDesktopModels(context.Context, string) (launch.ExecuteResult, error) {
+	return launch.ExecuteResult{}, nil
+}
+
+func (f *fakeProjectLaunchManager) ExecuteLaunch(context.Context, string, bool) (launch.ExecuteResult, error) {
 	return launch.ExecuteResult{}, nil
 }
 

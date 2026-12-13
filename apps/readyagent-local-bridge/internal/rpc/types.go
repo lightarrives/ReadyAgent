@@ -33,7 +33,7 @@ type ConfigExecuteFunc func(context.Context, string) (any, error)
 type ConfigRestoreFunc func(context.Context, string) (any, error)
 type ProjectGrantCreateFunc func(context.Context, ProjectGrantCreateParams) (any, error)
 type LaunchPlanFunc func(context.Context, LaunchPlanParams) (any, error)
-type LaunchExecuteFunc func(context.Context, string) (any, error)
+type LaunchExecuteFunc func(context.Context, LaunchExecuteParams) (any, error)
 type RequirementsFunc func(context.Context, string) (any, error)
 type InstallPlanFunc func(context.Context, InstallPlanParams) (any, error)
 type InstallExecuteFunc func(context.Context, string) (any, error)
@@ -46,30 +46,31 @@ type CatalogApplyFunc func(context.Context, CatalogApplyParams) (any, error)
 type WorkBuddyFunc func(context.Context, configuration.WorkBuddyRequest) (any, error)
 
 type Config struct {
-	WorkBuddy          WorkBuddyFunc
-	BYOKSettings       func(context.Context, credential.BYOKSettings) (any, error)
-	BridgeVersion      string
-	Platform           string
-	Arch               string
-	Detect             DetectFunc
-	CredentialPrepare  CredentialPrepareFunc
-	CredentialCommit   CredentialCommitFunc
-	CredentialStatus   CredentialStatusFunc
-	CredentialClear    CredentialClearFunc
-	ConfigStatus       ConfigStatusFunc
-	ConfigPlan         ConfigPlanFunc
-	ConfigExecute      ConfigExecuteFunc
-	ConfigRestore      ConfigRestoreFunc
-	ProjectGrantCreate ProjectGrantCreateFunc
-	LaunchPlan         LaunchPlanFunc
-	LaunchExecute      LaunchExecuteFunc
-	Requirements       RequirementsFunc
-	InstallPlan        InstallPlanFunc
-	InstallExecute     InstallExecuteFunc
-	OperationGet       OperationGetFunc
-	OperationCancel    OperationCancelFunc
-	VerifyExecute      VerifyExecuteFunc
-	DiagnosticsLatest  DiagnosticsLatestFunc
+	WorkBuddy            WorkBuddyFunc
+	BYOKSettings         func(context.Context, credential.BYOKSettings) (any, error)
+	BridgeVersion        string
+	Platform             string
+	Arch                 string
+	Detect               DetectFunc
+	CredentialPrepare    CredentialPrepareFunc
+	CredentialCommit     CredentialCommitFunc
+	CredentialStatus     CredentialStatusFunc
+	CredentialClear      CredentialClearFunc
+	ConfigStatus         ConfigStatusFunc
+	ConfigPlan           ConfigPlanFunc
+	ConfigExecute        ConfigExecuteFunc
+	ConfigRestore        ConfigRestoreFunc
+	ProjectGrantCreate   ProjectGrantCreateFunc
+	LaunchPlan           LaunchPlanFunc
+	LaunchExecute        LaunchExecuteFunc
+	RefreshDesktopModels func(context.Context, string) (any, error)
+	Requirements         RequirementsFunc
+	InstallPlan          InstallPlanFunc
+	InstallExecute       InstallExecuteFunc
+	OperationGet         OperationGetFunc
+	OperationCancel      OperationCancelFunc
+	VerifyExecute        VerifyExecuteFunc
+	DiagnosticsLatest    DiagnosticsLatestFunc
 	// CatalogApply verifies and applies the signed version catalog (F31
 	// version catalog plan §4); when set, install.plan also accepts the
 	// upgrade and rollback modes.
@@ -168,7 +169,8 @@ type LaunchPlanParams struct {
 }
 
 type LaunchExecuteParams struct {
-	PlanID string `json:"plan_id"`
+	RestartDesktop bool   `json:"restart_desktop,omitempty"`
+	PlanID         string `json:"plan_id"`
 }
 
 type InstallPlanParams struct {

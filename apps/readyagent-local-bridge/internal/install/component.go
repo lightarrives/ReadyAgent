@@ -119,6 +119,9 @@ func (m *Manager) prepareComponent(ctx context.Context, targetID string) (compon
 	if state.UIState != detect.UIStateInstalledUnmanaged || state.InstallationID == "" {
 		return componentPlan{}, operation.Fail(installCode(targetID, "NOT_INSTALLED"), nil)
 	}
+	if offlineReady(state) {
+		return componentPlan{}, operation.Fail(installCode(targetID, "ALREADY_INSTALLED"), nil)
+	}
 	resolved, err := m.resolveInstallation(ctx, targetID, state.InstallationID)
 	if err != nil || resolved.RealPath == "" || !filepath.IsAbs(resolved.RealPath) {
 		return componentPlan{}, operation.Fail(installCode(targetID, "DETECT_MISMATCH"), err)

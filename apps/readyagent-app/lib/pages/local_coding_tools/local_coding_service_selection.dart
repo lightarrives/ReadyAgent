@@ -75,8 +75,8 @@ Future<String> prepareLocalCodingService({
       vendor == LocalCodingVendor.codex
           ? AiEndpointType.openaiCompatible
           : AiEndpointType.anthropicMessages);
-  if (url == null || !localCodingServiceAvailable(vendor, catalog, provider)) {
-    throw const LocalCodingServiceSelectionException('请选择已通过密钥检测、且含有兼容文本模型的服务');
+  if (provider.customHeaders.isNotEmpty) {
+    throw LocalCodingServiceSelectionException('${vendor.displayName} 暂不支持该服务的自定义请求头');
   }
   final models = provider.models
       .where(
@@ -90,6 +90,14 @@ Future<String> prepareLocalCodingService({
   if (apiKey == null || apiKey.trim().isEmpty) {
     throw const LocalCodingServiceSelectionException(
         '该服务未配置 API Key，请先在模型服务中配置');
+  }
+  if (!provider.keyVerified) {
+    throw LocalCodingServiceSelectionException(
+        '请在「模型服务」重新检测 ${provider.name} 的 API Key');
+  }
+  if (url == null || !localCodingServiceAvailable(vendor, catalog, provider)) {
+    throw LocalCodingServiceSelectionException(
+        '请检查 ${provider.name} 的 API 地址及其是否支持 ${vendor.displayName} 所需的接口');
   }
   final session = await sessionFactory.open();
   try {

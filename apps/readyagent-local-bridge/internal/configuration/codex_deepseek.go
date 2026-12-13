@@ -37,18 +37,28 @@ func CodexProfile(profile GatewayProfile) GatewayProfile {
 
 func deepSeekCatalog(ids []string, selected string) ([]byte, error) {
 	available := map[string]bool{}
+	ordered := []string{selected, "deepseek-flash", "deepseek-v4-pro"}
 	for _, id := range ids {
-		available[deepSeekResponsesID(id)] = true
-	}
-	if selected != "deepseek-flash" && selected != "deepseek-v4-pro" {
-		selected = "deepseek-flash"
+		id = deepSeekResponsesID(id)
+		if strings.HasPrefix(id, "deepseek-") && codexTextModel(id) {
+			available[id] = true
+			ordered = append(ordered, id)
+		}
 	}
 	var models []map[string]any
-	for _, id := range []string{selected, "deepseek-flash", "deepseek-v4-pro"} {
+	for _, id := range ordered {
 		if !available[id] {
 			continue
 		}
 		delete(available, id)
+		// New provider models must not inherit V4-specific capabilities.
+		if id != "deepseek-flash" && id != "deepseek-v4-pro" {
+			model := genericCodexModel(id)
+			model["supported_in_api"] = true
+			model["priority"] = len(models) + 1
+			models = append(models, model)
+			continue
+		}
 		name, modalities := "DeepSeek V4 Pro", []string{"text"}
 		if id == "deepseek-flash" {
 			name, modalities = "DeepSeek Flash", []string{"text", "image"}

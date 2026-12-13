@@ -180,6 +180,7 @@ type Status struct {
 }
 
 type Plan struct {
+	catalogStatus  string
 	PlanID         string `json:"plan_id,omitempty"`
 	TargetID       string `json:"target_id"`
 	Action         string `json:"action"`
@@ -551,7 +552,7 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	// build it before taking mu so status calls are not held up, within a
 	// budget that keeps config.plan under the App's RPC timeout (a catalog
 	// that does not finish in time is decided again by verify.execute).
-	codexCatalog := m.prebuildCodexCatalog(ctx, targetID, planType)
+	codexCatalog := m.prebuildCodexCatalog(ctx, targetID, planType, previous)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if planType == PlanTypeSwitchGlobal || planType == PlanTypeRestoreGlobal {
@@ -565,6 +566,9 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 			if !sameSnapshot(pending.ManifestBefore, record) || !validIntent {
 				delete(m.plans, plan.PlanID)
 				return Plan{}, ErrPreconditionChanged
+			}
+			if codexCatalog != nil {
+				plan.catalogStatus = codexCatalog.status(previous.ModelCatalog, pending.CatalogBefore)
 			}
 			pending.PreserveOriginal = record.Exists
 			m.plans[plan.PlanID] = pending

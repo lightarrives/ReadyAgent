@@ -25,15 +25,7 @@ func providerCodexCatalog(catalogs []versionedCodexCatalog, ids []string, select
 		seen[id] = true
 		model := entries[id]
 		if model == nil {
-			model = map[string]any{
-				"slug": id, "display_name": id, "description": id, "visibility": "list",
-				"input_modalities": []string{"text"}, "supported_reasoning_levels": []string{},
-				"shell_type": "shell_command", "base_instructions": "You are a coding assistant.",
-				"supports_reasoning_summaries": false, "supports_parallel_tool_calls": false,
-				"support_verbosity": false, "default_reasoning_summary": "none",
-				"truncation_policy":            map[string]any{"mode": "tokens", "limit": 10000},
-				"experimental_supported_tools": []string{}, "prefer_websockets": false,
-			}
+			model = genericCodexModel(id)
 		}
 		if model["visibility"] != "list" {
 			continue
@@ -46,6 +38,18 @@ func providerCodexCatalog(catalogs []versionedCodexCatalog, ids []string, select
 		return nil, errCodexCatalogDisabled
 	}
 	return json.Marshal(map[string]any{"models": models})
+}
+
+func genericCodexModel(id string) map[string]any {
+	return map[string]any{
+		"slug": id, "display_name": id, "description": id, "visibility": "list",
+		"input_modalities": []string{"text"}, "supported_reasoning_levels": []string{},
+		"shell_type": "shell_command", "base_instructions": "You are a coding assistant.",
+		"supports_reasoning_summaries": false, "supports_parallel_tool_calls": false,
+		"support_verbosity": false, "default_reasoning_summary": "none",
+		"truncation_policy":            map[string]any{"mode": "tokens", "limit": 10000},
+		"experimental_supported_tools": []string{}, "prefer_websockets": false,
+	}
 }
 
 // Match the non-text families filtered by ReadyAgent's model service picker.

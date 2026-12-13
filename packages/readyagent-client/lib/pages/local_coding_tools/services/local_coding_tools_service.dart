@@ -403,7 +403,14 @@ abstract interface class LocalCodingToolsOperations {
   // CC Switch 式全局切换(切换为自定义模型 API / 恢复官方配置)与「打开应用」。
   Future<LocalCodingToolsSnapshot> switchToReadyAgent(LocalCodingTarget target);
   Future<LocalCodingToolsSnapshot> restoreOfficial(LocalCodingTarget target);
-  Future<LocalCodingLaunchResult> openApp(LocalCodingTarget target);
+  Future<void> refreshDesktopModels(
+    LocalCodingTarget target, {
+    required Future<bool> Function() confirmDesktopRestart,
+  });
+  Future<LocalCodingLaunchResult> openApp(
+    LocalCodingTarget target, {
+    Future<bool> Function()? confirmDesktopRestart,
+  });
 
   // 契约 §2.7 network.* · 一键为你配置的模型服务设置代理例外。
   Future<LocalCodingToolsSnapshot> applyProxyFix();
@@ -974,6 +981,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     final status = await session.credentialStatus();
     final revocationPending = !_communityConfiguration &&
         await _hasMatchingPendingRevocation(deviceId);
+    final repairErrors = <LocalCodingTarget, String>{};
     final expectedProfiles = <LocalCodingTarget, String>{};
     for (final vendor in LocalCodingVendor.profileVendors) {
       final version = await _expectedProfile(session, vendor.cliTarget);
@@ -996,6 +1004,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
               Map<LocalCodingTarget, LocalCodingToolState>.unmodifiable(tools),
           configurations: Map<LocalCodingTarget,
               LocalCodingConfigurationStatus>.unmodifiable(configurations),
+          repairErrors: Map.unmodifiable(repairErrors),
           // 桌面端沿用同厂商 CLI 的 Profile 版本(Bridge ScopeTarget)。
           expectedProfileVersions: Map<LocalCodingTarget, String>.unmodifiable({
             for (final target in LocalCodingTarget.profileTargets)
@@ -1021,17 +1030,22 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       for (final target in vendor.targets) {
         final config = await session.configurationStatus(target);
         configurations[target] = config;
-        if (_communityConfiguration && tracker != null && (config.globalSwitched || config.switchedToReadyAgent) &&
-            !config.pathUnsafe && !config.policyConflict && config.globalDrifted &&
-            tools[target]?.supportsEnable == true) {
-          try {
-            final repair = await session.planConfiguration(target: target,
-                installationId: tools[target]!.installationId,
-                type: LocalCodingConfigurationType.reconcileGlobal);
-            configurations[target] = await session.executeConfiguration(repair.planId);
-          } on LocalCodingBridgeDomainException {
-            // Keep the measured status if credentials, policy or files changed.
-          }
+        final tool = tools[target]!;
+        final profile = expectedProfiles[target] ?? '';
+        final managed = config.globalSwitched || config.switchedToReadyAgent;
+        final needsRepair = config.globalDrifted || config.globalUpgradeAvailable ||
+            (config.globalSwitched && !config.switchedToReadyAgent);
+        if (!_communityConfiguration || tracker == null || !managed ||
+            !needsRepair || config.pathUnsafe || config.policyConflict ||
+            profile.isEmpty || !_canReconcile(tool) ||
+            (vendor == LocalCodingVendor.codex &&
+                tools[vendor.cliTarget]?.versionTooOld == true)) {
+          continue;
+        }
+        try {
+          configurations[target] = await _reconcileManaged(tool, profile);
+        } on LocalCodingBridgeException catch (error) {
+          repairErrors[target] = error.code;
         }
       }
       tracker?.advance(snapshot());
@@ -1092,12 +1106,57 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     }
   }
 
+  bool _canReconcile(LocalCodingToolState tool) =>
+      tool.supportsEnable && tool.installationId.isNotEmpty && !tool.versionTooOld &&
+      const {
+        LocalCodingToolUiState.installedUnmanaged,
+        LocalCodingToolUiState.configuredUnverified,
+        LocalCodingToolUiState.ready,
+      }.contains(tool.uiState);
+
+  Future<LocalCodingConfigurationStatus> _reconcileManaged(
+      LocalCodingToolState tool, String profile) async {
+    // RPC errors close the session. Isolate writes so other tools still load.
+    final writer = await _bridgeFactory.open();
+    final target = tool.target;
+    final prefix = 'LCT-${target.id.toUpperCase()}-CONFIG';
+    try {
+      // Installation IDs are keyed per bridge process on both macOS and Windows.
+      final fresh = await writer.detect(target);
+      if (!_canReconcile(fresh) || fresh.target != target ||
+          fresh.installedVersion != tool.installedVersion ||
+          fresh.installSource != tool.installSource) {
+        throw LocalCodingBridgeException('$prefix-INSTALLATION_CHANGED', '安装已变化，请重新检测');
+      }
+      final plan = await writer.planConfiguration(
+        target: target,
+        installationId: fresh.installationId,
+        type: LocalCodingConfigurationType.reconcileGlobal,
+      );
+      if (plan.target != target || plan.planId.isEmpty ||
+          (plan.action != LocalCodingConfigurationAction.switchGlobal &&
+           plan.action != LocalCodingConfigurationAction.none) ||
+          plan.profileVersion != profile) {
+        throw LocalCodingBridgeException('$prefix-PRECONDITION_CHANGED', '配置已变化，请重新检测');
+      }
+      final updated = await writer.executeConfiguration(plan.planId);
+      if (updated.target != target || !updated.switchedToReadyAgent ||
+          updated.globalDrifted) {
+        throw LocalCodingBridgeException('$prefix-VALIDATION_FAILED', '修复后配置校验未通过');
+      }
+      return updated;
+    } finally {
+      await writer.close();
+    }
+  }
+
   Future<String> _expectedProfile(
       LocalCodingBridgeSession session, LocalCodingTarget target) async {
     if (!_communityConfiguration) {
       return _profileVersions[target.scopeTarget.id] ?? '';
     }
     final settings = await session.byokSettings(target: target);
+    if (settings['key_configured'] != true) return '';
     return settings['profile_version'] as String? ?? '';
   }
 
@@ -1110,7 +1169,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     if (settings['key_configured'] != true) {
       throw const LocalCodingToolsException(
         'byok_required',
-        '请先点击「API 设置」，填写自己的 API 地址、模型和 API Key',
+        '当前服务未配置 API Key，请在「模型服务」填写密钥后重新选择服务商',
       );
     }
   }
@@ -1766,8 +1825,66 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     }
   }
 
+  // Never fall back to launch.execute for a scheduled check. Older bridges
+  // lack the refresh-only operation and must leave the desktop untouched.
   @override
-  Future<LocalCodingLaunchResult> openApp(LocalCodingTarget target) async {
+  Future<void> refreshDesktopModels(
+    LocalCodingTarget target, {
+    required Future<bool> Function() confirmDesktopRestart,
+  }) async {
+    if (!target.isDesktop ||
+        !LocalCodingVendor.profileVendors.contains(target.vendor)) {
+      return;
+    }
+    final session = await _bridgeFactory.open();
+    try {
+      if (!session.supportedMethods.contains('launch.refresh_models')) return;
+      final installation = await session.detect(target);
+      if (installation.installationId.isEmpty ||
+          !installation.supportsEnable ||
+          (installation.uiState != LocalCodingToolUiState.ready &&
+              installation.uiState != LocalCodingToolUiState.configuredUnverified &&
+              installation.uiState != LocalCodingToolUiState.installedUnmanaged)) {
+        return;
+      }
+      final config = await session.configurationStatus(target);
+      if (!config.globalSwitched || !config.switchedToReadyAgent ||
+          config.globalDrifted || config.pathUnsafe || config.policyConflict) {
+        return;
+      }
+      if (_communityConfiguration) await _requireCommunitySettings(session, target);
+      final plan = await session.planLaunch(
+        target: target,
+        installationId: installation.installationId,
+        mode: LocalCodingLaunchMode.official,
+      );
+      if (plan.target != target) return;
+      final result = await session.refreshDesktopModels(plan.launchPlanId);
+      if (result.target != target || result.state != 'restart_available' ||
+          result.modelCatalogStatus != 'added' || result.resumePlanId.isEmpty) {
+        return;
+      }
+      // The new catalog is already on disk. Declining discards the one-use
+      // plan, so the same additions won't be announced on the next check.
+      if (!await confirmDesktopRestart()) return;
+      final restarted = await session.executeLaunch(
+        result.resumePlanId, restartDesktop: true,
+      );
+      if (restarted.target != target || restarted.state != 'launched') {
+        throw const LocalCodingToolsException(
+          'launch_result_invalid', '无法确认重启结果，请手动重新打开桌面端',
+        );
+      }
+    } finally {
+      await session.close();
+    }
+  }
+
+  @override
+  Future<LocalCodingLaunchResult> openApp(
+    LocalCodingTarget target, {
+    Future<bool> Function()? confirmDesktopRestart,
+  }) async {
     final session = await _bridgeFactory.open();
     try {
       final installation = await session.detect(target);
@@ -1781,6 +1898,12 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           '当前安装来源或版本暂不支持启动',
         );
       }
+      if (_communityConfiguration) {
+        final config = await session.configurationStatus(target);
+        if (config.globalSwitched || config.switchedToReadyAgent) {
+          await _requireCommunitySettings(session, target);
+        }
+      }
       // 不选项目、不带 profile:Bridge 在用户主目录按用户自己的全局配置启动。
       final plan = await session.planLaunch(
         target: target,
@@ -1793,7 +1916,15 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           '本地启动计划无效，请重新检测后重试',
         );
       }
-      final launched = await session.executeLaunch(plan.launchPlanId);
+      var launched = await session.executeLaunch(plan.launchPlanId);
+      if ((target == LocalCodingTarget.codexDesktop || target == LocalCodingTarget.claudeDesktop) &&
+          launched.target == target && launched.state == 'restart_available') {
+        final restart = await confirmDesktopRestart?.call() ?? false;
+        launched = await session.executeLaunch(
+          launched.resumePlanId,
+          restartDesktop: restart,
+        );
+      }
       if (launched.target != target || launched.state != 'launched') {
         throw LocalCodingToolsException(
           'launch_result_invalid',

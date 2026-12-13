@@ -36,10 +36,11 @@ class ProviderRow {
   String get key =>
       provider != null ? provider!.id : 'catalog:${catalogEntry!.id}';
 
+  bool get isBeeBridge => (provider?.catalogId ?? catalogEntry?.id) == 'beebridge';
+
   String get name {
     final value = _displayName ?? provider?.name ?? catalogEntry!.name;
-    return (provider?.catalogId ?? catalogEntry?.id) == 'beebridge' &&
-        value == 'BeeBridge' ? '蜂桥 BeeBridge' : value;
+    return isBeeBridge && value == 'BeeBridge' ? '蜂桥 BeeBridge' : value;
   }
   String? get iconAssetPath =>
       provider != null ? _localIconAssetPath : catalogEntry!.iconAssetPath;

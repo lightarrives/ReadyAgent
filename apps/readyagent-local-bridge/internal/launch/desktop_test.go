@@ -53,9 +53,9 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 			return Installation{TargetID: targetID, InstallationID: installationID, Executable: bundle, Version: "1.46388.4"}, nil
 		},
 		OpenTerminal: func(context.Context, string) error { terminalOpened = true; return nil },
-		BeforeOpenClaudeDesktop: func(_ context.Context, installationID string) error {
+		BeforeOpenClaudeDesktop: func(_ context.Context, installationID string) (string, int64, error) {
 			refreshed = installationID == "claude-desktop-install"
-			return checkErr
+			return "", 0, checkErr
 		},
 		OpenApplication: func(_ context.Context, path string) error {
 			if !refreshed {
@@ -145,5 +145,125 @@ func TestDesktopLaunchFailsClosedWithoutAnOpener(t *testing.T) {
 		ResolveConfiguration:       func(context.Context, string, string) (Configuration, error) { return Configuration{}, nil },
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("NewManager with an unknown supported target error = %v", err)
+	}
+}
+
+func TestDesktopRestartRequiresNewModelRunningInstanceAndConsent(t *testing.T) {
+	for _, target := range []string{TargetCodexDesktop, TargetClaudeDesktop} {
+		t.Run(target, func(t *testing.T) {
+			testDesktopRestart(t, target, false)
+			t.Run("background", func(t *testing.T) { testDesktopRestart(t, target, true) })
+		})
+	}
+}
+
+func testDesktopRestart(t *testing.T, target string, background bool) {
+	home := t.TempDir()
+	bundle := writeFakeBundle(t, filepath.Join(home, target+".app"))
+	if runtime.GOOS == "windows" {
+		bundle = filepath.Join(home, "OpenAI.Codex_26.903.8094.0_x64__2p2nqsd0c76g0")
+		if err := os.MkdirAll(bundle, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bundle, "AppxManifest.xml"), []byte(`<Package><Identity Name="OpenAI.Codex" Version="26.903.8094.0" ProcessorArchitecture="x64"/><Applications><Application Id="Codex"/></Applications></Package>`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, status             string
+		running, confirm, refuse bool
+		want                     string
+	}{
+		{"unchanged", "", true, false, false, ""},
+		{"metadata", "updated", true, false, false, "updated"},
+		{"offline", "cached", true, false, false, "cached"},
+		{"cold", "added", false, false, false, "added"},
+		{"decline", "added", true, false, false, "deferred"},
+		{"accept", "added", true, true, false, "restarted"},
+		{"cancel-quit", "added", true, true, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opened, checked, quit := 0, 0, 0
+			m := mustManager(t, ManagerConfig{
+				HomeDir: home,
+				ResolveBookmark: func(context.Context, []byte) (BookmarkResolution, error) {
+					return BookmarkResolution{}, ErrInvalidInput
+				},
+				ResolveInstallation: func(_ context.Context, target, id string) (Installation, error) {
+					return Installation{TargetID: target, InstallationID: id, Executable: bundle, Version: "26.903.8094"}, nil
+				},
+
+				OpenApplication: func(context.Context, string) error { opened++; return nil },
+			})
+			check := func(context.Context, string) (string, int64, error) { checked++; return tc.status, 123, nil }
+			if target == TargetClaudeDesktop {
+				m.beforeOpenClaudeDesktop = check
+			} else {
+				m.beforeOpenCodexDesktop = check
+			}
+			m.findDesktop = func(_ context.Context, path string, when int64) func(context.Context) error {
+				if tc.status != "added" || path != bundle || when != 123 {
+					t.Fatal("unnecessary instance lookup")
+				}
+				if !tc.running {
+					return nil
+				}
+				return func(context.Context) error {
+					quit++
+					if !tc.confirm || opened != 0 {
+						t.Fatal("quit without consent or after opening")
+					}
+					if tc.refuse {
+						return ErrDesktopQuitFailed
+					}
+					return nil
+				}
+			}
+			req := PlanRequest{TargetID: target, InstallationID: target + "-install", Mode: ModeOfficial}
+			plan, err := m.Plan(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = m.ExecuteLaunch(ctx, plan.LaunchPlanID, true); !errors.Is(err, ErrInvalidInput) {
+				t.Fatal("ordinary plan accepted restart")
+			}
+			plan, err = m.Plan(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execute := m.Execute
+			if background {
+				execute = m.RefreshDesktopModels
+			}
+			result, err := execute(ctx, plan.LaunchPlanID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == "added" && tc.running {
+				id := result.ResumePlanID
+				if id == "" || result.TargetID != target || result.State != "restart_available" || opened != 0 || quit != 0 {
+					t.Fatal("did not wait for confirmation")
+				}
+				result, err = m.ExecuteLaunch(ctx, id, tc.confirm)
+				if _, replay := m.ExecuteLaunch(ctx, id, true); !errors.Is(replay, ErrPlanNotFound) {
+					t.Fatal("confirmation reused")
+				}
+			}
+			if checked != 1 || (quit == 1) != tc.confirm {
+				t.Fatalf("checked=%d quit=%d", checked, quit)
+			}
+			if tc.refuse {
+				if !errors.Is(err, ErrDesktopQuitFailed) || opened != 0 {
+					t.Fatalf("opened after refusal: %d, %v", opened, err)
+				}
+			} else if background && !tc.confirm {
+				if err != nil || result.TargetID != target || opened != 0 || result.State != "models_checked" || result.ModelCatalogStatus != tc.want {
+					t.Fatalf("background opened=%d, result=%+v, err=%v", opened, result, err)
+				}
+			} else if err != nil || result.TargetID != target || opened != 1 || result.State != "launched" || result.ModelCatalogStatus != tc.want {
+				t.Fatalf("opened=%d, result=%+v, err=%v", opened, result, err)
+			}
+		})
 	}
 }

@@ -50,7 +50,11 @@ class DioLocalCodingCatalogApi implements LocalCodingCatalogApi {
         community
             ? 'https://file.zbwork.cn/readyagent/tools/channels/stable/$platform-$arch.json'
             : '/local-coding-tools/catalog',
-        queryParameters: community ? null : {'platform': platform, 'arch': arch},
+        // 部分 CDN 节点会忽略清单的 no-cache。每 15 分钟共用一个缓存键，
+        // 安装包本身仍按 SHA-256 长期缓存，清单仍由 Bridge 验签。
+        queryParameters: community
+            ? {'v': DateTime.now().millisecondsSinceEpoch ~/ const Duration(minutes: 15).inMilliseconds}
+            : {'platform': platform, 'arch': arch},
         options: Options(extra: const {'silent': true, 'sensitive': true}),
       );
     } on DioException catch (error) {

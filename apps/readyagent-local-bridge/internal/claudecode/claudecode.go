@@ -107,9 +107,10 @@ type Manifest struct {
 
 // Component is the state reported to the App in tool.detect.
 type Component struct {
-	ID      string `json:"id"`
-	Version string `json:"version,omitempty"`
-	State   string `json:"state"`
+	OfflineReady bool   `json:"-"`
+	ID           string `json:"id"`
+	Version      string `json:"version,omitempty"`
+	State        string `json:"state"`
 }
 
 type embeddedLiteral struct {

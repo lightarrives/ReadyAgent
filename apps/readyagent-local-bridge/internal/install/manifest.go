@@ -97,15 +97,15 @@ const (
 	MinOSVersion = "11.0"
 
 	// Locked release versions (see M1G plan §2 and M3 plan §2).
-	LockedCodexVersion         = "0.153.4"
-	LockedClaudeVersion        = "2.1.263"
-	LockedCodexDesktopVersion  = "26.623.141536"
-	LockedClaudeDesktopVersion = "1.46388.4"
+	LockedCodexVersion         = "0.177.3"
+	LockedClaudeVersion        = "2.1.346"
+	LockedCodexDesktopVersion  = "26.1209.32027"
+	LockedClaudeDesktopVersion = "19.9903.1"
 	// Windows desktop packages (M3-W, spike 2026-09-10). MSIX versions are
-	// four-part (1.49585.0.0); the Bridge compares the first three, which is
+	// four-part (19.9903.1.0); the Bridge compares the first three, which is
 	// what the publishers call the release.
-	LockedCodexDesktopVersionWindows  = "26.1201.5006"
-	LockedClaudeDesktopVersionWindows = "1.49585.0"
+	LockedCodexDesktopVersionWindows  = "26.1209.2770"
+	LockedClaudeDesktopVersionWindows = LockedClaudeDesktopVersion
 )
 
 // LockedVersions returns the locked version of every target on a platform;
@@ -376,73 +376,33 @@ func workBuddyAsset(platform, arch, releasePlatform, extension string, size int6
 	return asset
 }
 
-// DefaultAssets returns the locked release assets for macOS.
+// DefaultAssets returns the locked release assets for macOS and Windows.
 func DefaultAssets() []Asset {
 	const (
-		codexNPMARM64 = "codex-0.153.4-darwin-arm64.tgz"
-		codexNPMX64   = "codex-0.153.4-darwin-x64.tgz"
-		claudeNPMARM  = "claude-code-darwin-arm64-2.1.263.tgz"
-		claudeNPMX64  = "claude-code-darwin-x64-2.1.263.tgz"
-		// Windows x64 (M2). The npm platform packages hold the same bytes as
-		// the publishers' direct downloads: codex.exe inside the tarball hashes
-		// to the GitHub release's bare-exe digest and claude.exe to
-		// manifest.json platforms.win32-x64.checksum (verified 2026-09-10 on
-		// the Windows test machine; both registries served identical tarballs).
-		codexNPMWinX64  = "codex-0.153.4-win32-x64.tgz"
-		claudeNPMWinX64 = "claude-code-win32-x64-2.1.263.tgz"
-		// Desktop applications (M3 plan §2; hashes match the Homebrew cask
-		// metadata at the locked versions and the archives verified on the test
-		// Mac on 2026-09-09). Claude Desktop ships one universal archive.
-		claudeDesktopZip = "https://downloads.claude.ai/releases/darwin/universal/1.46388.4/Claude-50e62f90a2c85243eef42913398f7c8f1534abef.zip"
-		// Community mirror of the same release (github.com/Wangnov/claude-app-mirror,
-		// synced from downloads.claude.ai by GitHub Actions). Size and hash were
-		// computed from our own download on 2026-09-09 and match the mirror's
-		// SHA256SUMS.txt; the contained Claude.app is 1.46388.4, signed by Team
-		// Q6L2SF6YDW and notarized. downloads.claude.ai is unreachable from
-		// mainland China without a proxy, so this is the fallback for the desktop
-		// installer (M3 Task 9).
-		claudeDesktopMirrorDMG = "https://github.com/Wangnov/claude-app-mirror/releases/download/claude-app-v1.46388.4/Claude-mac-universal.dmg"
-		// GitHub release assets crawl at ~30 KB/s from mainland China (test Mac,
-		// 2026-09-09: 354 MB would take ~3 h), so two public GitHub proxies are
-		// tried ahead of the direct link: gh-proxy.com measured 12.7 MB/s,
-		// ghfast.top 0.5 MB/s. They only relay the same bytes; size, SHA-256
-		// and the Developer ID signature are checked exactly as for every source.
-		claudeDesktopMirrorViaGHProxy = "https://gh-proxy.com/" + claudeDesktopMirrorDMG
-		claudeDesktopMirrorViaGHFast  = "https://ghfast.top/" + claudeDesktopMirrorDMG
-		// The same mirror re-hosts Anthropic's Windows MSIX (byte-identical to
-		// the downloads.claude.ai file; both hashed on 2026-09-10).
-		claudeDesktopWindowsMirror = "https://github.com/Wangnov/claude-app-mirror/releases/download/claude-app-v1.49585.0/Claude-win-x64.msix"
-		codexDesktopARM            = "https://persistent.oaistatic.com/codex-app-prod/Codex-darwin-arm64-26.623.141536.zip"
-		codexDesktopX64            = "https://persistent.oaistatic.com/codex-app-prod/Codex-darwin-x64-26.623.141536.zip"
+		codexNPMARM64   = "codex-" + LockedCodexVersion + "-darwin-arm64.tgz"
+		codexNPMX64     = "codex-" + LockedCodexVersion + "-darwin-x64.tgz"
+		claudeNPMARM    = "claude-code-darwin-arm64-" + LockedClaudeVersion + ".tgz"
+		claudeNPMX64    = "claude-code-darwin-x64-" + LockedClaudeVersion + ".tgz"
+		codexNPMWinX64  = "codex-" + LockedCodexVersion + "-win32-x64.tgz"
+		claudeNPMWinX64 = "claude-code-win32-x64-" + LockedClaudeVersion + ".tgz"
+		// Signed offline DMGs and MSIX include the workspace and Claude Code.
+		claudeOfflineBase = "https://downloads.claude.ai/releases-offline/"
+		claudeOfflineFile = "/19.9903.1/Claude-f254c3e77c997354f53c20415f7be138de1bcb8e-offline"
+		codexDesktopARM   = "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-" + LockedCodexDesktopVersion + ".zip"
+		codexDesktopX64   = "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-x64-" + LockedCodexDesktopVersion + ".zip"
 	)
-	claudeDesktop := func(arch string) Asset {
+	claudeDesktop := func(arch string, size int64, digest string) Asset {
 		return Asset{
 			TargetID: TargetClaudeDesktop, Arch: arch, Version: LockedClaudeDesktopVersion, Source: SourceOfficialAnthropic,
-			BundleName: "Claude.app", BundleIdentifier: "com.anthropic.claudefordesktop", TeamIdentifier: "Q6L2SF6YDW",
-			Sources: []Source{
-				{
-					Kind: SourceKindOfficial, Layout: LayoutAppBundleZip, URL: claudeDesktopZip,
-					Size: 355648442, SHA256: "494c3c6e791c5c0a5041371f8234a6dffa9c9426165d5ef4c7dbcf85ade58617",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutAppBundleDMG, URL: claudeDesktopMirrorViaGHProxy,
-					Size: 353897855, SHA256: "c5451dba21b8bf4232f8feffbff946dc7be4d6a64ee22d3190954e16f62444c9",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutAppBundleDMG, URL: claudeDesktopMirrorViaGHFast,
-					Size: 353897855, SHA256: "c5451dba21b8bf4232f8feffbff946dc7be4d6a64ee22d3190954e16f62444c9",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutAppBundleDMG, URL: claudeDesktopMirrorDMG,
-					Size: 353897855, SHA256: "c5451dba21b8bf4232f8feffbff946dc7be4d6a64ee22d3190954e16f62444c9",
-				},
-			},
+			MinOS: "13.0", BundleName: "Claude.app", BundleIdentifier: "com.anthropic.claudefordesktop", TeamIdentifier: "Q6L2SF6YDW",
+			Sources: []Source{{Kind: SourceKindOfficial, Layout: LayoutAppBundleDMG,
+				URL: claudeOfflineBase + "darwin/" + arch + claudeOfflineFile + ".dmg", Size: size, SHA256: digest}},
 		}
 	}
 	codexDesktop := func(arch, url string, size int64, sha256 string) Asset {
 		return Asset{
 			TargetID: TargetCodexDesktop, Arch: arch, Version: LockedCodexDesktopVersion, Source: SourceOfficialOpenAI,
-			BundleName: "Codex.app", BundleAliases: []string{"ChatGPT.app"}, BundleIdentifier: "com.openai.codex", TeamIdentifier: "2DC432GLL2",
+			MinOS: "13.0", BundleName: "Codex.app", BundleAliases: []string{"ChatGPT.app"}, BundleIdentifier: "com.openai.codex", TeamIdentifier: "2DC432GLL2",
 			Sources: []Source{{Kind: SourceKindOfficial, Layout: LayoutAppBundleZip, URL: url, Size: size, SHA256: sha256}},
 		}
 	}
@@ -452,140 +412,134 @@ func DefaultAssets() []Asset {
 		// only the @openai/codex platform tarballs carry; the GitHub release
 		// archives hold the bare codex binary and are no longer a source.
 		// registry.npmjs.org is OpenAI's own channel, npmmirror the mainland
-		// China fallback with identical bytes (verified 2026-09-10).
+		// China fallback subject to the same digest check.
 		{
 			TargetID: TargetCodexCLI, Arch: ArchARM64, Version: LockedCodexVersion, Source: SourceOfficialOpenAI,
-			BinarySHA256: "b973d440acac501fd2594a43e7ca9ce41e0a65b9dfb28d0d7a7837c99e1261e3",
+			BinarySHA256: "cc8389183181e651fcab5c92413918be51dfaf8fda5b03fb610dd52546fff377",
 			Sources: []Source{
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballTree, Member: "package/vendor/aarch64-apple-darwin",
 					URL:    "https://registry.npmjs.org/@openai/codex/-/" + codexNPMARM64,
-					Size:   115672312,
-					SHA256: "535d301b49131abfda3264f959fb0defa40bbc306976d98ddbc15c424636c55c",
+					Size:   141270815,
+					SHA256: "36c1be20358cb69de2152265ebede052e9fc5cc0160f26a739d429e87cebe357",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballTree, Member: "package/vendor/aarch64-apple-darwin",
 					URL:    "https://registry.npmmirror.com/@openai/codex/-/" + codexNPMARM64,
-					Size:   115672312,
-					SHA256: "535d301b49131abfda3264f959fb0defa40bbc306976d98ddbc15c424636c55c",
+					Size:   141270815,
+					SHA256: "36c1be20358cb69de2152265ebede052e9fc5cc0160f26a739d429e87cebe357",
 				},
 			},
 		},
 		{
 			TargetID: TargetCodexCLI, Arch: ArchX64, Version: LockedCodexVersion, Source: SourceOfficialOpenAI,
-			BinarySHA256: "88ecd2cbf8044832a49e7710394d9d328f7205fa5e8c8ebbdd015e002b4f6e21",
+			BinarySHA256: "c55dde71aca623ba749c57dd0ef70415d7d0f64a952ba4c247b42ccde6306a97",
 			Sources: []Source{
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-apple-darwin",
 					URL:    "https://registry.npmjs.org/@openai/codex/-/" + codexNPMX64,
-					Size:   123544033,
-					SHA256: "5e468958503c60e940b1b1af3fe2064c16fd141f1607111caf99f2c0a0e80725",
+					Size:   152428509,
+					SHA256: "6b2129bbbca3acd3cc297a2d882c6a011cc4b10666331afa5bff750108d5c8ef",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-apple-darwin",
 					URL:    "https://registry.npmmirror.com/@openai/codex/-/" + codexNPMX64,
-					Size:   123544033,
-					SHA256: "5e468958503c60e940b1b1af3fe2064c16fd141f1607111caf99f2c0a0e80725",
+					Size:   152428509,
+					SHA256: "6b2129bbbca3acd3cc297a2d882c6a011cc4b10666331afa5bff750108d5c8ef",
 				},
 			},
 		},
 		{
 			TargetID: TargetClaudeCLI, Arch: ArchARM64, Version: LockedClaudeVersion, Source: SourceOfficialAnthropic,
-			BinarySHA256: "ef5d2909c8af49f31ab6d5487e90316777bc2fac170adfe8160716caa8aaf4f9",
+			BinarySHA256: "65f4f3b6c732e4207d2aec33a56242f7d56174de531c76ac7ac5af402dc62136",
 			Sources: []Source{
 				{
 					Kind: SourceKindOfficial, Layout: LayoutBareBinary,
-					URL:    "https://downloads.claude.ai/claude-code-releases/2.1.263/darwin-arm64/claude",
-					Size:   199257984,
-					SHA256: "ef5d2909c8af49f31ab6d5487e90316777bc2fac170adfe8160716caa8aaf4f9",
+					URL:    "https://downloads.claude.ai/claude-code-releases/" + LockedClaudeVersion + "/darwin-arm64/claude",
+					Size:   319535184,
+					SHA256: "65f4f3b6c732e4207d2aec33a56242f7d56174de531c76ac7ac5af402dc62136",
 				},
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballMember, Member: "package/claude",
 					URL:    "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/" + claudeNPMARM,
-					Size:   87267290,
-					SHA256: "f1c0d2da0e49acdb26f87d9d1a6fd036d03c1d31d9ae8a5682c453c8f127f32e",
+					Size:   149868428,
+					SHA256: "022e14d9e7f2030a5acc16079d325dbe34c320014bc54a6b219f5a3e2d9da3b1",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballMember, Member: "package/claude",
 					URL:    "https://registry.npmmirror.com/@anthropic-ai/claude-code-darwin-arm64/-/" + claudeNPMARM,
-					Size:   87267290,
-					SHA256: "f1c0d2da0e49acdb26f87d9d1a6fd036d03c1d31d9ae8a5682c453c8f127f32e",
+					Size:   149868428,
+					SHA256: "022e14d9e7f2030a5acc16079d325dbe34c320014bc54a6b219f5a3e2d9da3b1",
 				},
 			},
 		},
 		{
 			TargetID: TargetClaudeCLI, Arch: ArchX64, Version: LockedClaudeVersion, Source: SourceOfficialAnthropic,
-			BinarySHA256: "a94a8b229fa85c3a316c6b4a35e0aa22bec1aabbd3d1422826ce1d10ddc88751",
+			BinarySHA256: "f82a20200d901a49b42fcfba618eabcce33c6f51858f96220ab3c6634bc63fba",
 			Sources: []Source{
 				{
 					Kind: SourceKindOfficial, Layout: LayoutBareBinary,
-					URL:    "https://downloads.claude.ai/claude-code-releases/2.1.263/darwin-x64/claude",
-					Size:   208025952,
-					SHA256: "a94a8b229fa85c3a316c6b4a35e0aa22bec1aabbd3d1422826ce1d10ddc88751",
+					URL:    "https://downloads.claude.ai/claude-code-releases/" + LockedClaudeVersion + "/darwin-x64/claude",
+					Size:   298533872,
+					SHA256: "f82a20200d901a49b42fcfba618eabcce33c6f51858f96220ab3c6634bc63fba",
 				},
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballMember, Member: "package/claude",
 					URL:    "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/" + claudeNPMX64,
-					Size:   91268005,
-					SHA256: "9804d73f7e6dfe4d3c1f5cf0816499ea60d5d2e31099d210efe31d7e3fcfaf33",
+					Size:   148985822,
+					SHA256: "fb60409d228f225ae86486bcad4c42820203281d6b8c5b347ff7669ac1f25825",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballMember, Member: "package/claude",
 					URL:    "https://registry.npmmirror.com/@anthropic-ai/claude-code-darwin-x64/-/" + claudeNPMX64,
-					Size:   91268005,
-					SHA256: "9804d73f7e6dfe4d3c1f5cf0816499ea60d5d2e31099d210efe31d7e3fcfaf33",
+					Size:   148985822,
+					SHA256: "fb60409d228f225ae86486bcad4c42820203281d6b8c5b347ff7669ac1f25825",
 				},
 			},
 		},
 		// Windows x64 CLIs follow the macOS ones (tests index the first four
 		// and the last entry). Codex is the same package tree as on macOS
 		// (bin/codex.exe, bin/codex-code-mode-host.exe, codex-path/rg.exe,
-		// codex-resources/); GitHub release digests via the releases API.
+		// codex-resources/).
 		{
 			TargetID: TargetCodexCLI, Platform: PlatformWindows, Arch: ArchX64, Version: LockedCodexVersion, Source: SourceOfficialOpenAI,
-			BinarySHA256: "444a3f0008050605cae73cd9b7a2dcac61294062dfaab56dd20430fd6498518b",
+			BinarySHA256: "93964f27dbf1e66e88abb933a8dc31e8e8985228ed3a12d001edff8753d082c2",
 			Sources: []Source{
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-pc-windows-msvc",
 					URL:    "https://registry.npmjs.org/@openai/codex/-/" + codexNPMWinX64,
-					Size:   141495386,
-					SHA256: "05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca",
+					Size:   165841936,
+					SHA256: "f519573db75b9a5174d8e28339e7a5d523c663ab5d66b1fdaee822092324dcc3",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-pc-windows-msvc",
 					URL:    "https://registry.npmmirror.com/@openai/codex/-/" + codexNPMWinX64,
-					Size:   141495386,
-					SHA256: "05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutTarballTree, Member: "package/vendor/x86_64-pc-windows-msvc",
-					URL:    "https://downloads.lightarrives.com/tools/windows/x64/05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca/" + codexNPMWinX64,
-					Size:   141495386,
-					SHA256: "05f473573f38b3f4dc9484e6807a511a1bb0e128dfa50816dafc5f79e553cdca",
+					Size:   165841936,
+					SHA256: "f519573db75b9a5174d8e28339e7a5d523c663ab5d66b1fdaee822092324dcc3",
 				},
 			},
 		},
 		{
 			TargetID: TargetClaudeCLI, Platform: PlatformWindows, Arch: ArchX64, Version: LockedClaudeVersion, Source: SourceOfficialAnthropic,
-			BinarySHA256: "0b35df94c1307004f07b738390bfef8dfca5e9af29aaf6517f305bf086b95b03",
+			BinarySHA256: "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a",
 			Sources: []Source{
 				{
 					Kind: SourceKindOfficial, Layout: LayoutBareBinary,
-					URL:    "https://downloads.claude.ai/claude-code-releases/2.1.263/win32-x64/claude.exe",
-					Size:   218746016,
-					SHA256: "0b35df94c1307004f07b738390bfef8dfca5e9af29aaf6517f305bf086b95b03",
+					URL:    "https://downloads.claude.ai/claude-code-releases/" + LockedClaudeVersion + "/win32-x64/claude.exe",
+					Size:   309195424,
+					SHA256: "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a",
 				},
 				{
 					Kind: SourceKindNPMRegistry, Layout: LayoutTarballMember, Member: "package/claude.exe",
 					URL:    "https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/" + claudeNPMWinX64,
-					Size:   99788276,
-					SHA256: "ced273be517e9afdbc91be4d7923d0bc8f7ce40e439c68db70b8d7015d0fe362",
+					Size:   158210331,
+					SHA256: "0d45c91d57a09a3c9a657395bab704e1a03701e1969ba460607318980982fc4e",
 				},
 				{
 					Kind: SourceKindNPMMirror, Layout: LayoutTarballMember, Member: "package/claude.exe",
 					URL:    "https://registry.npmmirror.com/@anthropic-ai/claude-code-win32-x64/-/" + claudeNPMWinX64,
-					Size:   99788276,
-					SHA256: "ced273be517e9afdbc91be4d7923d0bc8f7ce40e439c68db70b8d7015d0fe362",
+					Size:   158210331,
+					SHA256: "0d45c91d57a09a3c9a657395bab704e1a03701e1969ba460607318980982fc4e",
 				},
 			},
 		},
@@ -593,35 +547,17 @@ func DefaultAssets() []Asset {
 		workBuddyAsset(PlatformMacOS, ArchARM64, "darwin-arm64", ".zip", 449759259, "26a9e617c30bff038efb651ee5fc8eec7c188c37ec0f32231726793302a91156"),
 		workBuddyAsset(PlatformMacOS, ArchX64, "darwin-x64", ".zip", 477328376, "0e3764bb07c868a31ea367903bdbfc432a19578ab80b0e5563e01507d74355c7"),
 		workBuddyAsset(PlatformWindows, ArchX64, "win32-x64-user", ".exe", 459823168, "2fd40059eea2f9a2d641c675a66f2476d71b49d9eb32f19db8c318768133b56b"),
-		claudeDesktop(ArchARM64),
-		claudeDesktop(ArchX64),
-		codexDesktop(ArchARM64, codexDesktopARM, 534731967, "d948dc36b8358f5a2924b033fbf08398eea7860dc9e97cb5ab9b354490283a0a"),
-		codexDesktop(ArchX64, codexDesktopX64, 494464945, "5a8eb9bca0c021b994e56c93ef3502bdbc105975bcb83f99aef40f2ae56d48cc"),
+		claudeDesktop(ArchARM64, 2316194497, "fe6ebd0506bd640a67a53df69ac487b89f65011ea59e276508032b50ad3b1042"),
+		claudeDesktop(ArchX64, 2399717035, "1b463291c02ac95d273d673ab3fc8d4c7645f64aa568aff97bb5e3beca141aa4"),
+		codexDesktop(ArchARM64, codexDesktopARM, 687680377, "8953b2422557bb9b72d8174b7c8475bbb3d36266b88bd142178b6cdfe3b5c29c"),
+		codexDesktop(ArchX64, codexDesktopX64, 712868161, "cba4943041560481711cc36e8b633bb5541792222d1428e397b36938dfae2525"),
 		// Use the versioned MSIX URLs from the publishers. OpenAI's top-level
 		// ChatGPT-x64.msix changes independently of the compiled size and hash.
 		{
 			TargetID: TargetClaudeDesktop, Platform: PlatformWindows, Arch: ArchX64, Version: LockedClaudeDesktopVersionWindows, Source: SourceOfficialAnthropic,
-			MinOS: "10.0.18362", PackageName: "Claude", PackagePublisherID: "pzs8sxrjxfjjc", SignerName: "Anthropic, PBC", RequiresElevation: true,
-			Sources: []Source{
-				{
-					Kind: SourceKindOfficial, Layout: LayoutMSIX,
-					URL:    "https://downloads.claude.ai/releases/win32/x64/1.49585.0/Claude-41ad1dff5275eedc8af25989f59f33c5efe14063.msix",
-					Size:   277248271,
-					SHA256: "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutMSIX, URL: "https://gh-proxy.com/" + claudeDesktopWindowsMirror,
-					Size: 277248271, SHA256: "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutMSIX, URL: "https://ghfast.top/" + claudeDesktopWindowsMirror,
-					Size: 277248271, SHA256: "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca",
-				},
-				{
-					Kind: SourceKindCommunityMirror, Layout: LayoutMSIX, URL: claudeDesktopWindowsMirror,
-					Size: 277248271, SHA256: "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca",
-				},
-			},
+			MinOS: "10.0.19041", PackageName: "Claude", PackagePublisherID: "pzs8sxrjxfjjc", SignerName: "Anthropic, PBC", RequiresElevation: true,
+			Sources: []Source{{Kind: SourceKindOfficial, Layout: LayoutMSIX,
+				URL: claudeOfflineBase + "win32/x64" + claudeOfflineFile + ".msix", Size: 2573205519, SHA256: "dec388f1cdf8d482009af91bda2b326d3c8e44989b7f4a5d1dba82e70ac588ff"}},
 		},
 		{
 			TargetID: TargetCodexDesktop, Platform: PlatformWindows, Arch: ArchX64, Version: LockedCodexDesktopVersionWindows, Source: SourceOfficialOpenAI,
@@ -630,14 +566,13 @@ func DefaultAssets() []Asset {
 				{
 					Kind: SourceKindOfficial, Layout: LayoutMSIX,
 					URL:    "https://persistent.oaistatic.com/codex-app-prod/releases/" + LockedCodexDesktopVersionWindows + ".0/ChatGPT-x64.msix",
-					Size:   727816422,
-					SHA256: "e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff",
+					Size:   773568003,
+					SHA256: "603e38dad5e1e50c7e206045291f786048849a28ceafc03bef57382ff04f9ef2",
 				},
 			},
 		},
 	}
 	for i := range assets {
-		assets[i].preferWindowsDesktopMirror()
 		assets[i].preferBuiltInToolMirror()
 	}
 	return assets
@@ -646,7 +581,7 @@ func DefaultAssets() []Asset {
 const toolMirrorHost = "file.zbwork.cn"
 
 // The OSS publisher indexes desktop archives and CLI npm tarballs by their
-// locked version and digest. The Claude universal ZIP is shared by both Macs.
+// locked version and digest.
 func (a *Asset) preferBuiltInToolMirror() {
 	var kind string
 	switch a.TargetID {
@@ -679,15 +614,10 @@ func (a *Asset) preferWindowsDesktopMirror() {
 	if a.PlatformName() != PlatformWindows || a.Arch != ArchX64 {
 		return
 	}
-	var filename, digest string
-	switch a.TargetID {
-	case TargetCodexDesktop:
-		filename, digest = "Codex-26.1201.5006-x64.msix", "e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff"
-	case TargetClaudeDesktop:
-		filename, digest = "Claude-1.49585.0-x64.msix", "dfc789cb60a88a5ba794c25903ebfc0f4552c650a157933b056c984366dbedca"
-	default:
+	if a.TargetID != TargetCodexDesktop {
 		return
 	}
+	const filename, digest = "Codex-26.1201.5006-x64.msix", "e0c287fb14ba150802b63814d632e6cd5288b362dddbd5b85c9d4317ebe22bff"
 	for _, source := range a.Sources {
 		if source.Layout == LayoutMSIX && source.SHA256 == digest {
 			source.Kind = SourceKindDesktopMirror

@@ -18,10 +18,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 )
 
 const (
@@ -84,67 +85,100 @@ var (
 // PrepareManagedDesktop uses the switch record as the user's intent. A saved
 // API key alone also exists after an explicit restore and cannot imply intent.
 func (m *Manager) PrepareManagedDesktop(ctx context.Context, target, installationID string) (bool, error) {
+	managed, _, err := m.prepareManagedDesktop(ctx, target, installationID)
+	return managed, err
+}
+
+// Reconciliation already builds a fresh catalog, so only intact configurations
+// need a separate refresh. Official launches skip both paths.
+func (m *Manager) prepareManagedDesktop(ctx context.Context, target, installationID string) (bool, catalogChange, error) {
 	record, err := m.snapshot(m.globalManifestPath(target), false)
 	if err != nil {
-		return false, err
+		return false, catalogChange{}, err
 	}
 	if _, ok := decodeGlobalManifest(target, record.Bytes); record.Exists && !ok {
-		return false, ErrGlobalParseFailed
+		return false, catalogChange{}, ErrGlobalParseFailed
 	}
 	status, err := m.GlobalStatus(ctx, target)
 	if err != nil || (!status.SwitchedByReadyAgent && !(status.CurrentService == ServiceReadyAgent && status.Drifted)) {
-		return false, err
+		return false, catalogChange{}, err
 	}
 	if status.CurrentService == ServiceReadyAgent && !status.Drifted && !status.UpgradeAvailable {
-		return true, nil
+		if target == TargetCodexDesktop && m.codexCatalogEnabledFeature() {
+			status, err := m.refreshGlobalModelCatalog(ctx, target, true)
+			return true, status, err
+		}
+		return true, catalogChange{}, nil
 	}
 	plan, err := m.PlanWithType(ctx, target, installationID, PlanTypeReconcileGlobal)
 	if err != nil {
-		return true, err
+		if target == TargetCodexDesktop && errors.Is(err, ErrValidationFailed) {
+			return true, catalogChange{}, ErrCodexModelsUnavailable
+		}
+		return true, catalogChange{}, err
 	}
 	_, err = m.Execute(ctx, plan.PlanID)
-	return true, err
+	return true, catalogChange{status: plan.catalogStatus}, err
 }
 
 // PrepareClaudeDesktop checks the active configuration before the launcher opens
 // Claude. An official launch never contacts a third-party gateway.
-func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID string, fetch func(context.Context, GatewayProfile) ([]string, error)) error {
+func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID string, fetch func(context.Context, GatewayProfile) ([]string, error)) (string, int64, error) {
 	const target = TargetClaudeDesktop
 	managed, err := m.PrepareManagedDesktop(ctx, target, installationID)
 	if err != nil {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	if !managed {
-		return nil
+		return "", 0, nil
 	}
 	if err := m.ensureClaudeDesktopHelper(); err != nil {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	status, err := m.GlobalStatus(ctx, target)
 	if err != nil || !status.SwitchedByReadyAgent || status.Drifted {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	auth, err := m.resolveAuthorization(ctx, target)
 	if err != nil {
-		return gatewaymodels.ErrAccessDenied
+		return "", 0, gatewaymodels.ErrAccessDenied
 	}
 	profile, ok := m.profiles[auth.Environment][target]
 	if !ok || profile.Version != status.ProfileVersion || profile.Version != auth.ProfileVersion || status.CurrentService != ServiceReadyAgent {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	models, fetchErr := fetch(ctx, profile)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	state, err := m.snapshot(m.globalManifestPath(target), false)
 	if err != nil {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	recorded, ok := decodeGlobalManifest(target, state.Bytes)
 	if !ok || recorded.ProfileVersion != profile.Version {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
+	// Switching writes the configured models before the first successful
+	// discovery. Later launches compare with the last list actually applied.
+	previous := profile.DesktopModels
+	if recorded.DesktopCatalog != nil {
+		previous = recorded.DesktopCatalog.Models
+	}
+	var change catalogChange
 	switch {
 	case fetchErr == nil:
+		if len(previous) > 0 {
+			known := make(map[string]bool, len(previous))
+			for _, id := range previous {
+				known[id] = true
+			}
+			for _, id := range models {
+				if !known[id] {
+					change = catalogChange{status: "added", addedAt: m.now().UnixMilli()}
+					break
+				}
+			}
+		}
 	case errors.Is(fetchErr, gatewaymodels.ErrAccessDenied):
 		// Invalidate the old list so a later timeout cannot resurrect it.
 		models = nil
@@ -162,9 +196,10 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 		// server response are not evidence that the models are available.
 		cache := recorded.DesktopCatalog
 		if cache == nil || cache.ProfileVersion != profile.Version || cache.ConfiguredOnly || len(cache.Models) == 0 {
-			return ErrClaudeModelsUnavailable
+			return "", 0, ErrClaudeModelsUnavailable
 		}
 		models = slices.Clone(cache.Models)
+		change.status = "cached"
 	}
 	if i := slices.Index(models, profile.Model); i > 0 {
 		copy(models[1:i+1], models[:i])
@@ -173,25 +208,25 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models, ConfiguredOnly: errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported)}
 	plan, err := m.planGlobalLocked(ctx, target, installationID, PlanTypeSwitchGlobal, nil, catalog)
 	if err != nil {
-		return ErrClaudeModelSetup
+		return "", 0, ErrClaudeModelSetup
 	}
 	pending := m.plans[plan.PlanID]
 	delete(m.plans, plan.PlanID)
 	if plan.Action != ActionNone {
 		if _, err := m.executeGlobalLocked(ctx, pending); err != nil {
-			return ErrClaudeModelSetup
+			return "", 0, ErrClaudeModelSetup
 		}
 	}
 	if errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
-		return gatewaymodels.ErrAccessDenied
+		return "", 0, gatewaymodels.ErrAccessDenied
 	}
 	if len(models) == 0 {
 		if errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported) {
-			return ErrClaudeModelsUnconfigured
+			return "", 0, ErrClaudeModelsUnconfigured
 		}
-		return ErrClaudeModelsEmpty
+		return "", 0, ErrClaudeModelsEmpty
 	}
-	return nil
+	return change.status, change.addedAt, nil
 }
 
 // claudeDesktopLibraryDir is the config library under the platform's

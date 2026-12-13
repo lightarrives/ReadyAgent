@@ -344,13 +344,13 @@ func (m *Manager) Requirements(_ context.Context, targetID string) (Requirements
 // requirements reports the install-mode view, which is what requirements.get
 // shows the user before a fresh install.
 func (m *Manager) requirements(asset Asset) Requirements {
-	return m.requirementsFor(asset, ModeInstall)
+	return m.requirementsFor(asset, ModeInstall, "")
 }
 
 // requirementsFor evaluates the preconditions for mode. Repair expects the
 // damaged binary to still occupy the locked path, so that alone is not a
 // conflict there.
-func (m *Manager) requirementsFor(asset Asset, mode string) Requirements {
+func (m *Manager) requirementsFor(asset Asset, mode, fromVersion string) Requirements {
 	minOS := minOSVersion()
 	if asset.MinOS != "" && catalog.CompareVersions(asset.MinOS, minOS) > 0 {
 		minOS = asset.MinOS
@@ -360,6 +360,10 @@ func (m *Manager) requirementsFor(asset Asset, mode string) Requirements {
 		DownloadSizeBytes: asset.Primary().Size, RequiredFreeBytes: largestSourceSize(asset) * requiredFreeFactor,
 		DownloadHost: asset.Host(), FallbackHosts: asset.FallbackHosts(),
 		InstallLocationKind: installLocationKindUserHom, Issues: []string{},
+	}
+	if asset.claudeOffline() && mode == ModeInstall {
+		// Leave space for Claude to expand the workspace on first launch.
+		result.RequiredFreeBytes = max(result.RequiredFreeBytes, 16<<30)
 	}
 	paths := m.layoutFor(asset)
 	if paths.locationKind != "" {
@@ -395,7 +399,7 @@ func (m *Manager) requirementsFor(asset Asset, mode string) Requirements {
 	if !writable {
 		result.Issues = append(result.Issues, IssueTargetDirNotWritable)
 	}
-	if (asset.RequiresElevation || asset.Primary().Layout == LayoutMSIX) && !canElevate() {
+	if (asset.RequiresElevation || asset.Primary().Layout == LayoutMSIX) && !asset.seedWindowsClaude(mode, fromVersion) && !canElevate() {
 		result.Issues = append(result.Issues, IssueAdminRequired)
 	}
 	if m.hasConflict(asset, paths, mode) {
@@ -424,7 +428,7 @@ func (m *Manager) Plan(ctx context.Context, targetID, mode string) (Plan, error)
 		return Plan{}, err
 	}
 	asset := chosen.asset
-	if requirements := m.requirementsFor(asset, mode); !requirements.Satisfied {
+	if requirements := m.requirementsFor(asset, mode, chosen.fromVersion); !requirements.Satisfied {
 		return Plan{}, operation.Fail(installCode(targetID, "REQUIREMENTS_UNMET"), errors.New(strings.Join(requirements.Issues, ",")))
 	}
 
@@ -495,7 +499,7 @@ func (m *Manager) selectAsset(ctx context.Context, targetID, mode string) (selec
 			return selection{}, operation.Fail(installCode(targetID, "NOT_UPGRADABLE"), nil)
 		}
 		asset, ok := m.assetFor(targetID)
-		if !ok || catalog.CompareVersions(asset.Version, state.InstalledVersion) <= 0 {
+		if !ok || !needsUpgrade(asset, state) {
 			return selection{}, operation.Fail(installCode(targetID, "NOT_UPGRADABLE"), nil)
 		}
 		chosen = selection{asset: asset, fromVersion: state.InstalledVersion, origin: originOf(asset)}
@@ -592,7 +596,7 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 	if err := m.checkInstallable(ctx, chosen, mode); err != nil {
 		return nil, err
 	}
-	if requirements := m.requirementsFor(asset, mode); !requirements.Satisfied {
+	if requirements := m.requirementsFor(asset, mode, chosen.fromVersion); !requirements.Satisfied {
 		return nil, operation.Fail(installCode(targetID, "REQUIREMENTS_UNMET"), nil)
 	}
 	paths := m.layoutFor(asset)
@@ -635,7 +639,13 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 	defer temporary.Close()
 	_ = temporaryName
 
-	registration, err := m.prepareRegistration(ctx, report, asset, temporary.Name()+".msix", mode)
+	var registration packageRegistration
+	// The elevated registration helper has a limited waiting time. Don't
+	// start its timer while downloading a multi-gigabyte offline package.
+	lateRegistration := asset.claudeOffline() && asset.PlatformName() == PlatformWindows
+	if !lateRegistration {
+		registration, err = m.prepareRegistration(ctx, report, asset, temporary.Name()+".msix", mode)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -702,6 +712,21 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 		return nil, ctx.Err()
 	}
 
+	// The desktop may have been reopened or auto-updated during a long download.
+	if asset.claudeOffline() {
+		if err := m.checkInstallable(ctx, chosen, mode); err != nil {
+			return nil, err
+		}
+	}
+	if lateRegistration && !asset.seedWindowsClaude(mode, chosen.fromVersion) {
+		registration, err = m.prepareRegistration(ctx, report, asset, temporary.Name()+".msix", mode)
+		if err != nil {
+			return nil, err
+		}
+		if registration != nil {
+			defer registration.Close()
+		}
+	}
 	report.Stage(StageInstalling, false)
 	if source.Layout == LayoutUserInstaller {
 		if err := temporary.Close(); err != nil {
@@ -931,7 +956,7 @@ func (m *Manager) detectInstalled(ctx context.Context, report *operation.Reporte
 		}
 		state, err = m.detect(ctx, targetID)
 		if err == nil && state.UIState == detect.UIStateInstalledUnmanaged && state.InstalledVersion == asset.Version &&
-			state.InstallSource == detect.SourceOfficial {
+			state.InstallSource == detect.SourceOfficial && (!asset.claudeOffline() || offlineReady(state)) {
 			return Result{ToolState: state}, nil
 		}
 	}
@@ -997,6 +1022,9 @@ func (m *Manager) checkState(state detect.State, chosen selection, mode string) 
 			return operation.Fail(installCode(targetID, "DETECT_MISMATCH"), nil)
 		}
 	case ModeUpgrade, ModeRollback:
+		if mode == ModeUpgrade && !needsUpgrade(chosen.asset, state) {
+			return operation.Fail(installCode(targetID, "NOT_UPGRADABLE"), nil)
+		}
 		reason := "NOT_UPGRADABLE"
 		if mode == ModeRollback {
 			reason = "NOT_ROLLBACKABLE"

@@ -316,6 +316,7 @@ class _ModelServiceProviderListPaneState
                   ProviderListTile(
                     key: ValueKey(row.key),
                     name: row.name,
+                    showValueBadge: row.isBeeBridge,
                     iconAssetPath: row.iconAssetPath,
                     enabled: rowEnabled(row),
                     selected: index == widget.activeIndex,

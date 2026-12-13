@@ -39,6 +39,7 @@ import 'package:readyagent_ui/widgets/ui_sheet_header.dart';
 
 part 'workbuddy_tool_row.dart';
 part 'tool_upgrade_dialog.dart';
+part 'desktop_model_updates.dart';
 
 /// 厂商卡展示桌面端及服务状态，安装时一并补齐员工使用的命令行。
 enum _RowState {
@@ -67,11 +68,13 @@ class LocalCodingToolsPage extends ConsumerStatefulWidget {
       _LocalCodingToolsPageState();
 }
 
-Future<void> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
-    {LocalCodingVendor? only, bool desktopPreviouslyInstalled = false}) async {
+Future<bool> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
+    {LocalCodingVendor? only, bool desktopPreviouslyInstalled = false,
+    bool restoreHost = true}) async {
+  var ok = true;
   final managed = await LocalCodingToolsNotifier.installedPairs();
   for (final vendor in only == null ? LocalCodingVendor.profileVendors : [only]) {
-    if (!ref.context.mounted) return;
+    if (!ref.context.mounted) return false;
     final desktop = data.snapshot.tools[vendor.desktopTarget];
     final cli = data.snapshot.tools[vendor.cliTarget];
     if (desktop == null || desktop.resultUnreadable || data.hasRunningBatch(vendor)) continue;
@@ -85,15 +88,20 @@ Future<void> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
       if (restore && cli != null && !cli.resultUnreadable) {
         await ref.read(ensureEmployeeToolsProvider)(vendor.name);
       }
-      if (!ref.context.mounted) return;
-      if (vendor == LocalCodingVendor.claude) {
+      if (!ref.context.mounted) return false;
+      if (restoreHost && vendor == LocalCodingVendor.claude) {
         final error = await ref.read(localCodingToolsProvider.notifier).restoreDetectedHost();
-        if (error != null && ref.context.mounted) BotToast.showText(text: _userMessage(error));
+        if (error != null) {
+          ok = false;
+          if (ref.context.mounted) BotToast.showText(text: _userMessage(error));
+        }
       }
     } catch (error) {
+      ok = false;
       if (ref.context.mounted) BotToast.showText(text: error.toString());
     }
   }
+  return ok;
 }
 
 class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> with WidgetsBindingObserver {
@@ -140,7 +148,15 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
           continue;
         }
         final row = _VendorCard._rowView(latest, target, latest.batchFor(vendor));
-        if (row.state == _RowState.switchedUnverified) {
+        final code = row._verifyFailure?.code ?? '';
+        final retryLocal = row.state == _RowState.needsAttention &&
+            row.config.switchedToReadyAgent && !row.config.globalDrifted &&
+            !row.config.pathUnsafe && !row.authorizationLost &&
+            row.repairError == null &&
+            (code.endsWith('-VERIFY-NOT_CONFIGURED') ||
+             code.endsWith('-VERIFY-COMPONENT_MISSING') ||
+             code.endsWith('-VERIFY-INSTALLATION_CHANGED'));
+        if (row.state == _RowState.switchedUnverified || retryLocal) {
           await notifier.recheckVendor(vendor, formFactor: LocalCodingFormFactor.desktop);
         }
       }
@@ -379,6 +395,7 @@ class _RowView {
     required this.batchItem,
     required this.state,
     this.authorizationLost = false,
+    this.repairError,
     this.proxyRepairSuggested = false,
     this.proxyEndpoint = '',
     this.sharedConfigTooOld = false,
@@ -395,6 +412,18 @@ class _RowView {
   /// 配置仍指向ReadyAgent,但本环境的设备授权没了(退出过ReadyAgent / 切过环境 / 重装):
   /// 换票必然失败,修复配置会先重新接入。
   final bool authorizationLost;
+  final String? repairError;
+
+  bool get keyMissing => AppConfig.communityEdition &&
+      (authorizationLost || repairError?.endsWith('-AUTH-DEVICE_MISSING') == true ||
+       _verifyFailure?.code == 'byok_required' ||
+       _verifyFailure?.code.endsWith('-AUTH-DEVICE_MISSING') == true);
+
+  bool get componentUnverified =>
+      _verifyFailure?.code.endsWith('-VERIFY-COMPONENT_MISSING') == true;
+
+  bool get networkFailure =>
+      _verifyFailure?.code.endsWith('-GATEWAY-UNREACHABLE') == true;
 
   /// 真实验证失败且诊断提示代理可能有影响,才提供用户主动设置例外的入口。
   final bool proxyRepairSuggested;
@@ -425,7 +454,6 @@ class _RowView {
   bool get repairHostOnly =>
       target == LocalCodingTarget.claudeDesktop &&
       state == _RowState.componentMissing &&
-      !config.switchedToReadyAgent &&
       !config.pathUnsafe;
 
   /// 卡级「恢复官方配置」可作用的形态:配置仍指向ReadyAgent的,需要处理的也算
@@ -588,7 +616,7 @@ class _VendorCard extends ConsumerWidget {
     final batchItem = batch != null && batch.targets.contains(target)
         ? batch.itemFor(target)
         : null;
-    final authorizationLost = config.switchedToReadyAgent &&
+    final authorizationLost = (config.switchedToReadyAgent || config.globalSwitched) &&
         (AppConfig.communityEdition
             ? (snapshot.expectedProfileVersions[target] ?? '').isEmpty
             : snapshot.registrationAvailable &&
@@ -615,6 +643,7 @@ class _VendorCard extends ConsumerWidget {
       compound: compound,
       batchItem: batchItem,
       authorizationLost: authorizationLost,
+      repairError: snapshot.repairErrors[target],
       proxyRepairSuggested: proxyRepairSuggested,
       proxyEndpoint: snapshot.proxyStatus?.endpoint ?? '',
       sharedConfigTooOld: sharedConfigTooOld,
@@ -626,6 +655,7 @@ class _VendorCard extends ConsumerWidget {
         batchItem: batchItem,
         batchRunning: batch != null && !batch.done,
         authorizationLost: authorizationLost,
+        repairFailed: snapshot.repairErrors.containsKey(target),
         proxyRepairSuggested: proxyRepairSuggested,
         sharedConfigTooOld: sharedConfigTooOld,
       ),
@@ -958,6 +988,8 @@ class _CardFacts {
         if (attention.state == _RowState.componentMissing) {
           return const _Fact('缺少运行组件', _DotColor.error);
         }
+        if (attention.keyMissing) return const _Fact('API Key 不可用', _DotColor.error);
+        if (attention.repairError != null) return const _Fact('配置修复未完成', _DotColor.error);
         if (attention.authorizationLost) {
           return const _Fact('授权已失效', _DotColor.error);
         }
@@ -972,6 +1004,14 @@ class _CardFacts {
               : const _Fact('缺少切换记录', _DotColor.error);
         }
         switch (attention.relayFailure) {
+          case LocalCodingRelayFailure.invalidKey:
+            return const _Fact('API Key 验证失败', _DotColor.error);
+          case LocalCodingRelayFailure.forbidden:
+            return const _Fact('服务商拒绝访问', _DotColor.error);
+          case LocalCodingRelayFailure.paymentRequired:
+            return const _Fact('服务商要求付费', _DotColor.error);
+          case LocalCodingRelayFailure.endpointMissing:
+            return const _Fact('找不到模型接口', _DotColor.error);
           case LocalCodingRelayFailure.upstreamUnavailable:
             return const _Fact('中转站暂时不可用', _DotColor.error);
           case LocalCodingRelayFailure.quotaExhausted:
@@ -1044,6 +1084,7 @@ class _CardBody extends ConsumerStatefulWidget {
 class _CardBodyState extends ConsumerState<_CardBody> {
   bool _checkingInstall = false;
   bool _openingDesktop = false;
+  String? _catalogHint;
   bool get _switchingService => widget.switchingService;
   LocalCodingVendor get vendor => widget.vendor;
   List<_RowView> get rows => widget.rows;
@@ -1106,6 +1147,11 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       rows.where((r) => r.restorable).toList();
   List<_RowView> get _attentionRows =>
       rows.where((r) => r.needsRepair).toList();
+  List<_RowView> get _connectionIssues => [
+    ..._attentionRows,
+    if (widget.cli case final cli? when cli.needsRepair &&
+        (cli.config.switchedToReadyAgent || cli.config.globalSwitched)) cli,
+  ];
   List<_RowView> get _unsupportedRows =>
       rows.where((r) => r.state == _RowState.unsupported).toList();
   bool get _processing => _switchingService || widget.data.batchFor(vendor)?.done == false || widget.cardState == _RowState.processing;
@@ -1123,7 +1169,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   bool get _recheckOnly =>
       _attentionRows.isNotEmpty &&
       _attentionRows
-          .every((r) => r.relayFailure != null || r.config.pathUnsafe);
+          .every((r) => r.relayFailure != null || r.config.pathUnsafe ||
+              r.keyMissing || r.networkFailure || r.componentUnverified || r.repairError != null);
 
   /// 需要处理的是安装损坏:诊断详情挂在软件状态行,否则挂在服务连接行。
   bool get _attentionIsDamage =>
@@ -1137,6 +1184,21 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         rows: rows, cardState: widget.cardState, inspecting: _inspecting);
     final versions = facts.versions();
     final notice = _switchingService ? null : _notice();
+    final hint = LocalCodingVendor.profileVendors.contains(vendor) && !_switchingService
+        ? _catalogHint : null;
+    final catalogInfo = hint == null ? null : Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(children: [
+        Icon(CupertinoIcons.info_circle, size: 16, color: scheme.primary),
+        const SizedBox(width: 8),
+        Expanded(child: Text(hint, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13))),
+        IconButton(
+          tooltip: '关闭提示',
+          icon: const Icon(CupertinoIcons.xmark, size: 14),
+          onPressed: () => setState(() => _catalogHint = null),
+        ),
+      ]),
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth >= _toolTableMinWidth) {
@@ -1182,6 +1244,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               ),
             ),
             if (note != null) Padding(padding: const EdgeInsets.only(top: 12), child: _NoticeStrip(text: note)),
+            if (catalogInfo != null) catalogInfo,
           ]);
         }
         final wide = constraints.maxWidth >= 560;
@@ -1254,6 +1317,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             else
               _footer(context,
                   wide: wide, note: notice == null ? _note() : null),
+            if (catalogInfo != null) catalogInfo,
           ],
         );
       },
@@ -1262,13 +1326,9 @@ class _CardBodyState extends ConsumerState<_CardBody> {
 
   /// 需要处理时底部上方的橙色提示:点名哪个形态、为什么、修复配置会做什么。
   String? _notice() {
-    switch (widget.cardState) {
-      case _RowState.needsAttention:
-      case _RowState.componentMissing:
-        return _rowHint(_attentionRows.first) ?? '有形态需要处理，可点「修复配置」。';
-      default:
-        return null;
-    }
+    if (_processing || _inspecting) return null;
+    final hints = _connectionIssues.map(_rowHint).whereType<String>();
+    return hints.isEmpty ? null : hints.join('\n');
   }
 
   /// 底部按钮旁的一句说明;不重复信息行里已经写明的内容。
@@ -1515,7 +1575,9 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       if (!mounted) return;
       final data = ref.read(localCodingToolsProvider).value;
       if (data != null) {
-        await _restoreDetectedTools(ref, data, only: selectedVendor, desktopPreviouslyInstalled: hadDesktop);
+        await _restoreDetectedTools(ref, data, only: selectedVendor,
+            desktopPreviouslyInstalled: hadDesktop,
+            restoreHost: data.batchFor(selectedVendor)?.componentFor(selectedVendor.desktopTarget) == null);
       }
     };
   }
@@ -1566,20 +1628,21 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final incomplete = cli != null && (!cli.installed || cli.tool.uiState == LocalCodingToolUiState.repairable);
     final fact = _installedRows.isNotEmpty && incomplete
         ? const _Fact('命令行未就绪', _DotColor.warning)
-        : desktop.tone == _DotColor.success && cliFact != null ? cliFact : desktop;
+        : cliFact != null && (desktop.tone == _DotColor.success ||
+            (desktop.tone == _DotColor.muted && cliFact.tone == _DotColor.error)) ? cliFact : desktop;
     final busy = _inspecting || _processing;
     final abnormal = fact.tone == _DotColor.error || fact.tone == _DotColor.warning;
     final details = <String>{
       fact.value,
-      for (final row in _attentionRows)
+      for (final row in _connectionIssues)
         if (_rowHint(row) case final String hint) hint,
     }.join('\n');
     return _ConnectionValue(
       fact: busy ? const _Fact('检测中', _DotColor.info)
           : abnormal ? const _Fact('异常', _DotColor.error) : fact,
       reason: !busy && abnormal ? details : null,
-      onDetails: !busy && abnormal && _attentionRows.isNotEmpty && snapshot.canDiagnose
-          ? () => _showDiagnostics(context, _attentionRows.first.target) : null,
+      onDetails: !busy && abnormal && _connectionIssues.isNotEmpty && snapshot.canDiagnose
+          ? () => _showDiagnostics(context, _connectionIssues.first.target) : null,
       checking: busy,
       onRecheck: busy ? null : _recheckPressed(context),
     );
@@ -1596,27 +1659,52 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         ],
       );
 
+  String get _desktopName => vendor == LocalCodingVendor.codex
+      ? 'Codex（ChatGPT）'
+      : vendor.displayName;
+
   Future<void> _openApp(BuildContext context, LocalCodingTarget target) async {
     if (_openingDesktop) return;
-    setState(() => _openingDesktop = true);
+    setState(() {
+      _openingDesktop = true;
+      _catalogHint = null;
+    });
     try {
-      if (!await _upgradeBeforeAction(context, ref, vendor)) return;
+      if (!await _upgradeBeforeAction(context, ref, vendor) || !context.mounted) return;
+      final data = ref.read(localCodingToolsProvider).value;
+      if (data == null || !await _restoreDetectedTools(ref, data, only: vendor,
+          desktopPreviouslyInstalled: true)) {
+        return;
+      }
       while (context.mounted) {
-        final error = await ref.read(localCodingToolsProvider.notifier).openApp(target);
-        if (!context.mounted) return;
-        if (error == null) {
+        try {
+          final result = await ref.read(localCodingToolsProvider.notifier).openApp(
+            target,
+            confirmDesktopRestart: () => _confirmDesktopRestart(context, vendor),
+          );
+          if (!context.mounted) return;
+          if (LocalCodingVendor.profileVendors.contains(vendor)) {
+            _catalogHint = switch (result.modelCatalogStatus) {
+              'deferred' => '新模型将在下次完全退出并重新打开 ${vendor.displayName} 后生效。',
+              'updated' => '模型列表已更新。如果看不到新模型，请保存任务，完全退出 $_desktopName 后重新打开。',
+              'cached' => '暂时无法更新模型列表，已沿用上次的列表。稍后可再点「打开桌面端」重试。',
+              _ => null,
+            };
+          }
           TaskGuideScope.report(context, 'open.${vendor.name}', true);
-          BotToast.showText(text: '已打开 ${localCodingTargetName(target)}');
+          BotToast.showText(text: result.modelCatalogStatus == 'restarted'
+              ? '已重启 ${vendor.displayName}，模型列表已更新'
+              : '已打开 ${localCodingTargetName(target)}');
           return;
+        } on LocalCodingToolsException catch (error) {
+          if (!context.mounted) return;
+          if (!error.code.startsWith('LCT-CLAUDE_DESKTOP-LAUNCH-') ||
+              !{'NO_CLAUDE_MODELS', 'MODEL_LIST_UNAVAILABLE', 'MODEL_ACCESS_DENIED', 'MODEL_SETUP_CHANGED', 'MODELS_NOT_CONFIGURED'}
+                  .contains(error.code.split('-').last)) {
+            rethrow;
+          }
+          if (!await _showClaudeLaunchIssue(context, error)) return;
         }
-        if (error is! LocalCodingToolsException ||
-            !error.code.startsWith('LCT-CLAUDE_DESKTOP-LAUNCH-') ||
-            !{'NO_CLAUDE_MODELS', 'MODEL_LIST_UNAVAILABLE', 'MODEL_ACCESS_DENIED', 'MODEL_SETUP_CHANGED', 'MODELS_NOT_CONFIGURED'}
-                .contains(error.code.split('-').last)) {
-          BotToast.showText(text: _userMessage(error));
-          return;
-        }
-        if (!await _showClaudeLaunchIssue(context, error)) return;
       }
     } catch (error) {
       if (context.mounted) BotToast.showText(text: _userMessage(error));
@@ -1786,8 +1874,11 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   }
 
   Future<void> _repairHost(BuildContext context) async {
-    final run = ref.read(localCodingToolsProvider.notifier)
-        .installComponent(LocalCodingTarget.claudeDesktop);
+    const target = LocalCodingTarget.claudeDesktop;
+    final notifier = ref.read(localCodingToolsProvider.notifier);
+    final run = snapshot.tools[target]?.canUpgrade == true
+        ? notifier.upgradeTargets([target])
+        : notifier.installComponent(target);
     final dialog = _showBatchDialog(context, vendor);
     final error = await run;
     if (error != null && context.mounted) BotToast.showText(text: _userMessage(error));
@@ -1826,6 +1917,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
 
   Future<void> _selectService(String? value) async {
     if (value == null || _processing || _inspecting) return;
+    if (_catalogHint != null) setState(() => _catalogHint = null);
     if (value == 'add') {
       final created = await showCreateModelServiceDialog(context, ref);
       if (created != null && mounted) {
@@ -1845,8 +1937,12 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       final notifier = ref.read(localCodingToolsProvider.notifier);
       await _duringServiceSwitch(() async {
       try {
-        final latest = await notifier.inspectForToolAction();
-        if (!mounted) return;
+        var latest = await notifier.inspectForToolAction();
+        if (!mounted || !await _restoreDetectedTools(ref, latest, only: vendor,
+            restoreHost: false) || !mounted) {
+          return;
+        }
+        latest = ref.read(localCodingToolsProvider).requireValue;
         final installed = [
           for (final target in [vendor.cliTarget, vendor.desktopTarget])
             if (latest.snapshot.hasTarget(target))
@@ -2004,6 +2100,15 @@ String? _rowHint(_RowView row) {
       if (row.config.pathUnsafe) {
         return '$name 的配置目录权限或链接不满足安全要求，ReadyAgent 暂时无法访问配置；请检查后重新检测';
       }
+      if (row.componentUnverified) {
+        return '$name 运行组件缺失或无法校验，请检查安装目录和版本后重新检测';
+      }
+      if (row.keyMissing) {
+        return '$name 无法读取 API Key，请在「模型服务」确认密钥已保存，再重新选择服务商';
+      }
+      if (row.repairError case final code?) {
+        return '$name 自动修复未完成：${localCodingErrorMessage(code)}';
+      }
       final compound = row.compound;
       if (compound != null &&
           compound.failed &&
@@ -2033,13 +2138,24 @@ String? _rowHint(_RowView row) {
         return '$name 检测未通过：${localCodingRelayFailureSummary(relay!, row.relayDetail)}';
       }
       if (relay != null) {
-        return '$name 检测未通过：${localCodingRelayFailureSummary(relay, row.relayDetail)}；中转站原话见「诊断详情」';
+        final more = localCodingRelayStatus(row.relayDetail).isEmpty
+            ? '' : '，中转站原话见「诊断详情」';
+        return '$name 检测未通过：${localCodingRelayFailureSummary(relay, row.relayDetail)}$more';
       }
       if (row.config.switchedToReadyAgent) {
-        return '$name 当前无法连接自定义模型 API，点「修复配置」后继续使用';
+        final failure = row._verifyFailure;
+        if (failure != null && failure.code.startsWith('LCT-')) {
+          return '$name 检测未通过：${localCodingErrorMessage(failure.code)}';
+        }
+        return '$name 检测未通过，请查看「诊断详情」并重新检测';
       }
       return '$name 安装已损坏，点「修复配置」按锁定版本重新安装';
     case _RowState.componentMissing:
+      final item = row.batchItem;
+      if (item?.status == LocalCodingBatchItemStatus.failed &&
+          item!.errorMessage.isNotEmpty) {
+        return '$name 运行组件补装未完成：${item.errorMessage}';
+      }
       final version = row.tool.hostComponent?.version ?? '';
       return '$name 需要补装 Claude Code 运行组件${version.isEmpty ? '' : '（$version）'}。';
     case _RowState.unsupported:
@@ -2474,6 +2590,8 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
     final brand = _brand(widget.vendor);
     final name = localCodingVendorName(widget.vendor);
     final kind = batch?.kind ?? _inferKind(items.keys, data);
+    final claudeDesktop = items.containsKey(LocalCodingTarget.claudeDesktop);
+    const offlineHint = 'Claude 完整离线包约 2.3–2.6 GB，下载时间取决于网速';
     late String title;
     late String subtitle;
     late String footer;
@@ -2482,13 +2600,13 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
       case LocalCodingBatchKind.install:
         title = '正在安装 $name';
         subtitle = '请保持 ReadyAgent 运行，安装完成后将自动检测';
-        footer = '安装过程通常需要 1–3 分钟';
+        footer = claudeDesktop ? offlineHint : '安装过程通常需要 1–3 分钟';
         cancelLabel = '取消安装';
         break;
       case LocalCodingBatchKind.connect:
         title = '正在接入 $name';
         subtitle = '请保持 ReadyAgent 运行，完成后将自动检测服务连接';
-        footer = '要下载新版本时通常需要 1–3 分钟，否则半分钟内完成';
+        footer = claudeDesktop ? '如需补齐 Claude 工作区，将下载完整离线包' : '要下载新版本时通常需要 1–3 分钟，否则半分钟内完成';
         cancelLabel = '取消';
         break;
       case LocalCodingBatchKind.switchToReadyAgent:
@@ -2512,7 +2630,7 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
       case LocalCodingBatchKind.upgrade:
         title = '正在升级 $name';
         subtitle = '请保持 ReadyAgent 运行，升级不改动你的配置；已切换的形态完成后将自动检测连接';
-        footer = '升级通常需要 1–3 分钟';
+        footer = claudeDesktop ? offlineHint : '升级通常需要 1–3 分钟';
         cancelLabel = '取消升级';
         break;
       case LocalCodingBatchKind.restore:
@@ -3409,6 +3527,7 @@ _RowState _resolveRowState({
   required LocalCodingBatchItem? batchItem,
   required bool batchRunning,
   bool authorizationLost = false,
+  bool repairFailed = false,
   bool proxyRepairSuggested = false,
   bool sharedConfigTooOld = false,
 }) {
@@ -3433,6 +3552,8 @@ _RowState _resolveRowState({
   if (tool.uiState == LocalCodingToolUiState.notInstalled) {
     return _RowState.notInstalled;
   }
+  if (tool.componentNeedsProvisioning) return _RowState.componentMissing;
+  if (repairFailed) return _RowState.needsAttention;
   // 验证失败只对配置仍指向ReadyAgent的形态有意义。恢复官方配置之后遗留的失败记录
   // (Codex 两形态共用配置,只恢复桌面端也会把命令行带回官方)不再算"需要处理",
   // 否则主按钮「修复配置」一点又接回ReadyAgent(12900 真机)。
@@ -3468,11 +3589,6 @@ _RowState _resolveRowState({
   if ((!tool.supportsEnable || sharedConfigTooOld) &&
       (tool.target.isDesktop || !config.switchedToReadyAgent)) {
     return _RowState.enableUnsupported;
-  }
-  // M3 Task 8 · 桌面端缺运行组件(如 Claude Desktop 的 Claude Code 宿主包)时,
-  // 不论是否已切换都发不出消息,先修组件。
-  if (tool.componentNeedsProvisioning) {
-    return _RowState.componentMissing;
   }
   if (config.switchedToReadyAgent) {
     if (tool.target.isDesktop) {

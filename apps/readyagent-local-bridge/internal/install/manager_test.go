@@ -784,6 +784,9 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 			if mirror.Host() != toolMirrorHost || mirror.Kind != SourceKindCommunityMirror || !contains(DefaultAllowedHosts(), mirror.Host()) {
 				t.Fatalf("%s/%s missing primary tool mirror: %+v", asset.TargetID, asset.Arch, mirror)
 			}
+			if !strings.Contains(mirror.URL, "/"+asset.Version+"/") || !strings.Contains(mirror.URL, "/"+mirror.SHA256+"/") {
+				t.Fatalf("unversioned mirror: %s", mirror.URL)
+			}
 			// Verify the remaining upstream and fallback sources independently.
 			asset.Sources = asset.Sources[1:]
 		}
@@ -799,10 +802,6 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 					source.SHA256 != asset.Sources[0].SHA256 || source.Size != asset.Sources[0].Size {
 					t.Fatalf("%s/%s source = %+v, want the same package tree", asset.TargetID, asset.Arch, source)
 				}
-			}
-		} else if asset.PlatformName() == PlatformWindows && (asset.TargetID == TargetCodexDesktop || asset.TargetID == TargetClaudeDesktop) {
-			if len(asset.Sources) < 2 || asset.Primary().Kind != SourceKindDesktopMirror || asset.Primary().Host() != "downloads.lightarrives.com" || asset.Sources[1].Kind != SourceKindOfficial {
-				t.Fatalf("%s must try Cloudflare before the publisher", asset.TargetID)
 			}
 		} else if asset.Primary().Kind != SourceKindOfficial {
 			t.Fatalf("%s/%s primary source is %s, want official", asset.TargetID, asset.Arch, asset.Primary().Kind)
@@ -825,14 +824,15 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 					t.Fatalf("%s/%s package source = %+v", asset.TargetID, asset.Arch, source)
 				}
 			}
-			if asset.TargetID == TargetClaudeDesktop && (!asset.RequiresElevation || len(asset.Sources) != 5) {
-				t.Fatalf("Claude Desktop on Windows needs elevation and four mirror sources: %+v", asset)
+			if asset.TargetID == TargetClaudeDesktop && (!asset.RequiresElevation || len(asset.Sources) != 1 || !asset.claudeOffline()) {
+				t.Fatalf("Claude Desktop on Windows needs elevation and the official offline MSIX: %+v", asset)
 			}
 		} else if asset.IsBundle() {
-			// Desktop bundles: the publisher's own zip first; Claude Desktop also
-			// carries the community mirror's DMG (M3 Task 9). The bundle is
-			// verified by signature, not by a locked binary hash.
-			if len(asset.Sources) == 0 || asset.Sources[0].Layout != LayoutAppBundleZip || asset.BinarySHA256 != "" ||
+			expectedLayout := LayoutAppBundleZip
+			if asset.TargetID == TargetClaudeDesktop {
+				expectedLayout = LayoutAppBundleDMG
+			}
+			if len(asset.Sources) == 0 || asset.Sources[0].Layout != expectedLayout || asset.BinarySHA256 != "" ||
 				asset.BundleName == "" || asset.TeamIdentifier == "" {
 				t.Fatalf("%s/%s desktop asset = %+v", asset.TargetID, asset.Arch, asset)
 			}
@@ -842,18 +842,8 @@ func TestDefaultAssetsAreValid(t *testing.T) {
 				}
 			}
 		} else if asset.TargetID == TargetCodexCLI {
-			wantSources := 2
-			if asset.PlatformName() == PlatformWindows {
-				wantSources = 3
-			}
-			if len(asset.Sources) != wantSources || asset.Sources[1].Kind != SourceKindNPMMirror || asset.BinarySHA256 == "" {
+			if len(asset.Sources) != 2 || asset.Sources[1].Kind != SourceKindNPMMirror || asset.BinarySHA256 == "" {
 				t.Fatalf("%s/%s sources = %+v", asset.TargetID, asset.Arch, asset.Sources)
-			}
-			if asset.PlatformName() == PlatformWindows {
-				mirror := asset.Sources[2]
-				if mirror.Host() != "downloads.lightarrives.com" || !strings.Contains(mirror.URL, "/"+mirror.SHA256+"/") {
-					t.Fatalf("unexpected Windows Codex CLI mirror: %s", mirror.URL)
-				}
 			}
 		} else if len(asset.Sources) != 3 || asset.Sources[1].Kind != SourceKindNPMRegistry || asset.Sources[2].Kind != SourceKindNPMMirror ||
 			asset.Sources[1].SHA256 != asset.Sources[2].SHA256 || asset.Sources[1].Size != asset.Sources[2].Size || asset.BinarySHA256 == "" {

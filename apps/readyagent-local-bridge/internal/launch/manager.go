@@ -49,6 +49,7 @@ var (
 	ErrTicketExpired           = errors.New("launch: ticket expired")
 	ErrTicketStoreFailed       = errors.New("launch: ticket store failed")
 	ErrTerminalLaunchFailed    = errors.New("launch: terminal launch failed")
+	ErrDesktopQuitFailed       = errors.New("launch: desktop did not exit normally")
 	ErrProcessLaunchFailed     = errors.New("launch: process launch failed")
 
 	safeValuePattern = regexp.MustCompile(`^[0-9A-Za-z._+-]{1,128}$`)
@@ -87,6 +88,10 @@ type ExecuteFunc func(context.Context, Execution) error
 // M3): no terminal, no working directory, no arguments.
 type ApplicationOpener func(context.Context, string) error
 
+// DesktopPreflight returns the catalog status and the time an addition was
+// detected, in Unix milliseconds. An empty status needs no prompt.
+type DesktopPreflight func(context.Context, string) (string, int64, error)
+
 type TicketStore interface {
 	Create(launchTicket) (string, error)
 	Claim(string) (launchTicket, error)
@@ -103,8 +108,8 @@ type ManagerConfig struct {
 	Tickets                    TicketStore
 	OpenTerminal               TerminalOpener
 	Execute                    ExecuteFunc
-	BeforeOpenCodexDesktop     func(context.Context, string) error
-	BeforeOpenClaudeDesktop    func(context.Context, string) error
+	BeforeOpenCodexDesktop     DesktopPreflight
+	BeforeOpenClaudeDesktop    DesktopPreflight
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
 	Random                     io.Reader
@@ -132,9 +137,11 @@ type Plan struct {
 }
 
 type ExecuteResult struct {
-	State       string `json:"state"`
-	TargetID    string `json:"target_id"`
-	ProjectName string `json:"project_name"`
+	ResumePlanID       string `json:"resume_plan_id,omitempty"`
+	ModelCatalogStatus string `json:"model_catalog_status,omitempty"`
+	State              string `json:"state"`
+	TargetID           string `json:"target_id"`
+	ProjectName        string `json:"project_name"`
 }
 
 type Execution struct {
@@ -169,7 +176,10 @@ type pendingPlan struct {
 	ExpiresAt     time.Time
 	// Desktop marks an application-bundle plan: executed by opening the
 	// bundle, never through a terminal ticket.
-	Desktop bool
+	Desktop     bool
+	refreshOnly bool
+	// Only a one-use continuation, issued for a running instance, may quit it.
+	quitDesktop func(context.Context) error
 }
 
 type launchTicket struct {
@@ -196,9 +206,10 @@ type Manager struct {
 	tickets                    TicketStore
 	openTerminal               TerminalOpener
 	execute                    ExecuteFunc
-	beforeOpenCodexDesktop     func(context.Context, string) error
-	beforeOpenClaudeDesktop    func(context.Context, string) error
+	beforeOpenCodexDesktop     DesktopPreflight
+	beforeOpenClaudeDesktop    DesktopPreflight
 	openApplication            ApplicationOpener
+	findDesktop                func(context.Context, string, int64) func(context.Context) error
 	now                        func() time.Time
 	random                     io.Reader
 
@@ -234,19 +245,40 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		homeDir: home, supportedVersions: supportedVersions, resolveBookmark: config.ResolveBookmark,
 		resolveInstallation: config.ResolveInstallation, resolveCurrentInstallation: config.ResolveCurrentInstallation,
 		resolveConfiguration: config.ResolveConfiguration, tickets: config.Tickets,
-		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication,
+		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication, findDesktop: runningDesktop,
 		beforeOpenClaudeDesktop: config.BeforeOpenClaudeDesktop, beforeOpenCodexDesktop: config.BeforeOpenCodexDesktop,
 		now: now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
 	}, nil
 }
 
 func (m *Manager) Execute(ctx context.Context, planID string) (ExecuteResult, error) {
+	return m.ExecuteLaunch(ctx, planID, false)
+}
+
+// RefreshDesktopModels consumes a fresh desktop plan. Even a declined
+// continuation must never open or activate the app in the background.
+func (m *Manager) RefreshDesktopModels(ctx context.Context, planID string) (ExecuteResult, error) {
 	plan, err := m.consumePlan(planID)
 	if err != nil {
 		return ExecuteResult{}, err
 	}
+	if !plan.Desktop || !IsDesktopTarget(plan.Public.TargetID) || plan.quitDesktop != nil {
+		return ExecuteResult{}, ErrInvalidInput
+	}
+	plan.refreshOnly = true
+	return m.executeDesktop(ctx, plan, false)
+}
+
+func (m *Manager) ExecuteLaunch(ctx context.Context, planID string, restartDesktop bool) (ExecuteResult, error) {
+	plan, err := m.consumePlan(planID)
+	if err != nil {
+		return ExecuteResult{}, err
+	}
+	if restartDesktop && (plan.quitDesktop == nil || !plan.Desktop || !IsDesktopTarget(plan.Public.TargetID)) {
+		return ExecuteResult{}, ErrInvalidInput
+	}
 	if plan.Desktop {
-		return m.executeDesktop(ctx, plan)
+		return m.executeDesktop(ctx, plan, restartDesktop)
 	}
 	if m.tickets == nil || m.openTerminal == nil {
 		return ExecuteResult{}, ErrTicketStoreFailed
@@ -726,7 +758,7 @@ func (m *Manager) planDesktop(ctx context.Context, request PlanRequest, mode str
 
 // executeDesktop opens the bundle after re-resolving it; there is no ticket,
 // no terminal and no working directory involved.
-func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan) (ExecuteResult, error) {
+func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartDesktop bool) (ExecuteResult, error) {
 	if m.openApplication == nil {
 		return ExecuteResult{}, ErrProcessLaunchFailed
 	}
@@ -735,20 +767,57 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan) (Execute
 		installationFingerprint(installation) != installationFingerprint(plan.Installation) {
 		return ExecuteResult{}, ErrInstallationChanged
 	}
-	if installation.TargetID == TargetCodexDesktop && m.beforeOpenCodexDesktop != nil {
-		if err := m.beforeOpenCodexDesktop(ctx, installation.InstallationID); err != nil {
+	var beforeOpen DesktopPreflight
+	switch installation.TargetID {
+	case TargetCodexDesktop:
+		beforeOpen = m.beforeOpenCodexDesktop
+	case TargetClaudeDesktop:
+		beforeOpen = m.beforeOpenClaudeDesktop
+	}
+	var catalogStatus string
+	if plan.quitDesktop != nil {
+		// The model list was already refreshed before asking. "Later" just
+		// brings the existing window to the foreground.
+		if restartDesktop {
+			quitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if err := plan.quitDesktop(quitCtx); err != nil {
+				return ExecuteResult{TargetID: installation.TargetID}, ErrDesktopQuitFailed
+			}
+			catalogStatus = "restarted"
+		} else {
+			catalogStatus = "deferred"
+		}
+	} else if beforeOpen != nil {
+		var addedAt int64
+		catalogStatus, addedAt, err = beforeOpen(ctx, installation.InstallationID)
+		if err != nil {
 			return ExecuteResult{TargetID: installation.TargetID}, err
+		}
+		if catalogStatus == "added" {
+			if quit := m.findDesktop(ctx, installation.Executable, addedAt); quit != nil {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				m.pruneLocked()
+				id, err := m.newIDLocked(m.plans)
+				if err != nil {
+					return ExecuteResult{}, err
+				}
+				plan.quitDesktop = quit
+				plan.Public.LaunchPlanID = id
+				plan.ExpiresAt = m.now().Add(launchPlanTTL)
+				m.plans[id] = plan
+				return ExecuteResult{State: "restart_available", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus, ResumePlanID: id}, nil
+			}
 		}
 	}
-	if installation.TargetID == TargetClaudeDesktop && m.beforeOpenClaudeDesktop != nil {
-		if err := m.beforeOpenClaudeDesktop(ctx, installation.InstallationID); err != nil {
-			return ExecuteResult{TargetID: installation.TargetID}, err
-		}
+	if plan.refreshOnly && !restartDesktop {
+		return ExecuteResult{State: "models_checked", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus}, nil
 	}
 	if err := m.openApplication(ctx, installation.Executable); err != nil {
 		return ExecuteResult{}, ErrProcessLaunchFailed
 	}
-	return ExecuteResult{State: "launched", TargetID: plan.Public.TargetID, ProjectName: plan.Public.ProjectName}, nil
+	return ExecuteResult{State: "launched", TargetID: plan.Public.TargetID, ProjectName: plan.Public.ProjectName, ModelCatalogStatus: catalogStatus}, nil
 }
 
 // validateBundleInstallation accepts the installation directory of a desktop

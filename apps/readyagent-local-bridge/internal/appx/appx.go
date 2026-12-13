@@ -76,7 +76,8 @@ type Manifest struct {
 	Architecture string
 	// AppID is the first <Application Id>; with the family name it forms the
 	// application user model id the shell launches (Family!AppID).
-	AppID string
+	AppID      string
+	Executable string
 }
 
 type manifestXML struct {
@@ -88,7 +89,8 @@ type manifestXML struct {
 	} `xml:"Identity"`
 	Applications struct {
 		Application []struct {
-			ID string `xml:"Id,attr"`
+			Executable string `xml:"Executable,attr"`
+			ID         string `xml:"Id,attr"`
 		} `xml:"Application"`
 	} `xml:"Applications"`
 }
@@ -105,6 +107,7 @@ func ParseManifest(data []byte) (Manifest, error) {
 	}
 	if len(decoded.Applications.Application) > 0 {
 		manifest.AppID = decoded.Applications.Application[0].ID
+		manifest.Executable = decoded.Applications.Application[0].Executable
 	}
 	if !namePattern.MatchString(manifest.Name) || !versionPattern.MatchString(manifest.Version) || manifest.AppID == "" {
 		return Manifest{}, ErrInvalid

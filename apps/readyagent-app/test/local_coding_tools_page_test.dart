@@ -32,6 +32,54 @@ late ModelCatalog _testCatalog;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async => _testCatalog = await const ModelCatalogLoader().load());
+  testWidgets('启动后和每六小时刷新两个桌面端，重绘不重置计时，网络失败互不影响', (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(authorized: false))
+      ..onModelRefresh = (target, _) async {
+        if (target == LocalCodingTarget.codexDesktop) throw const SocketException('offline');
+      };
+    Widget shell(String label) => ProviderScope(
+      overrides: [localCodingToolsServiceProvider.overrideWithValue(service)],
+      child: MaterialApp(home: DesktopModelUpdates(child: Text(label))),
+    );
+    const both = [LocalCodingTarget.codexDesktop, LocalCodingTarget.claudeDesktop];
+    await tester.pumpWidget(shell('chat'));
+    await tester.pumpAndSettle();
+    expect(service.modelRefreshes, both);
+    await tester.pump(const Duration(hours: 5));
+    await tester.pumpWidget(shell('tools'));
+    expect(service.modelRefreshes, both);
+    await tester.pump(const Duration(hours: 1));
+    expect(service.modelRefreshes, [...both, ...both]);
+    await tester.pump(const Duration(hours: 6));
+    expect(service.modelRefreshes, [...both, ...both, ...both]);
+    expect(service.openAppCalls, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(hours: 6));
+    expect(service.modelRefreshes, hasLength(6));
+  });
+
+  testWidgets('后台发现两个应用新增模型时依次询问，稍后不启动应用', (tester) async {
+    final answers = <LocalCodingTarget, bool>{};
+    final service = _FakeOperations(inspect: () async => _snapshot(authorized: false))
+      ..onModelRefresh = (target, confirm) async {
+        answers[target] = await confirm();
+      };
+    await tester.pumpWidget(ProviderScope(
+      overrides: [localCodingToolsServiceProvider.overrideWithValue(service)],
+      child: const MaterialApp(home: DesktopModelUpdates(child: SizedBox())),
+    ));
+    await tester.pumpAndSettle();
+    for (final vendor in LocalCodingVendor.profileVendors) {
+      expect(find.text('发现新模型，立即重启 ${vendor.displayName}？'), findsOneWidget);
+      expect(find.text('稍后'), findsOneWidget);
+      await tester.tap(find.text('稍后'));
+      await tester.pumpAndSettle();
+    }
+    expect(answers, {LocalCodingTarget.codexDesktop: false, LocalCodingTarget.claudeDesktop: false});
+    expect(service.openAppCalls, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final host in [LocalCodingComponentState.missing, LocalCodingComponentState.stale]) {
     testWidgets('进页检测到 Claude 宿主 ${host.name} 时自动补装且不切换账号', (tester) async {
       late final _FakeOperations service;
@@ -39,6 +87,8 @@ void main() {
         authorized: false, registrationAvailable: false,
         supportedMethods: const {'install.execute', 'operation.get'},
         claudeHost: service.installedComponents.isEmpty ? host : null,
+        updateVendor: LocalCodingVendor.claude,
+        desktopAvailableVersion: host == LocalCodingComponentState.stale ? '1.46389.5' : '',
       ));
       service.startInstallResponse = _operation(
         target: LocalCodingTarget.claudeDesktop,
@@ -1007,6 +1057,52 @@ void main() {
     });
   }
 
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    for (final restart in [false, true]) {
+      testWidgets('${vendor.displayName} 运行时发现新模型，等待用户选择重启或稍后，restart=$restart', (tester) async {
+        final service = _FakeOperations(
+          inspect: () async => _snapshot(authorized: true),
+          openApp: (target) async => LocalCodingLaunchResult(
+            target: target, state: 'launched', projectName: '',
+            modelCatalogStatus: restart ? 'restarted' : 'deferred',
+          ),
+        )..offerRestart = true;
+        await _pumpPage(tester, service);
+        await tester.pumpAndSettle();
+        expect(find.text('立即重启'), findsNothing);
+        await tester.tap(find.text('打开桌面端').at(vendor == LocalCodingVendor.codex ? 0 : 1));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新模型，立即重启 ${vendor.displayName}？'), findsOneWidget);
+        expect(service.restartChoice, isNull);
+        await tester.tap(find.text(restart ? '立即重启' : '稍后'));
+        await tester.pumpAndSettle();
+        expect(service.restartChoice, restart);
+        expect(find.text('立即重启'), findsNothing);
+        expect(find.textContaining('新模型将在下次'), restart ? findsNothing : findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('Codex 每次打开返回最新的同步提示，无变化时清除旧提示', (tester) async {
+    final statuses = ['updated', 'cached', ''];
+    final service = _FakeOperations(
+      inspect: () async => _snapshot(authorized: true),
+      openApp: (target) async => LocalCodingLaunchResult.fromJson({
+        'target_id': 'codex_desktop',
+        'state': 'launched',
+        'model_catalog_status': statuses.removeAt(0),
+      }),
+    );
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('打开桌面端').first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('完全退出 Codex'), i == 0 ? findsOneWidget : findsNothing);
+      expect(find.textContaining('已沿用上次的列表'), i == 1 ? findsOneWidget : findsNothing);
+    }
+  });
+
   testWidgets('Claude 模型列表暂不可用时显示原因并支持重试', (tester) async {
     var attempts = 0;
     final service = _FakeOperations(inspect: () async => _snapshot(authorized: true),
@@ -1101,6 +1197,26 @@ void main() {
     expect(service.installedTargets, isEmpty);
     expect(service.openAppCalls, 0);
     expect(service.switchCalls, 0);
+  });
+
+  testWidgets('同版本 Claude 普通版在打开时提示补齐工作区', (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false,
+      updateVendor: LocalCodingVendor.claude,
+      desktopAvailableVersion: '1.46388.4',
+      supportedMethods: {'install.execute'},
+    ));
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开桌面端').last);
+    await tester.pumpAndSettle();
+    expect(find.text('补齐工作区并打开 Claude？'), findsOneWidget);
+    expect(find.text('完整离线版'), findsOneWidget);
+    expect(find.text('补齐并打开'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(service.installedTargets, isEmpty);
+    expect(service.openAppCalls, 0);
   });
 
   testWidgets('下拉切换服务: 直接写入并验证桌面端配置，不弹确认框', (tester) async {
@@ -1277,7 +1393,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.verifiedTargets, [LocalCodingTarget.codexDesktop, LocalCodingTarget.codexCli]);
     expect(find.text('需要处理'), findsNothing);
-    expect(find.text('修复配置'), findsOneWidget);
+    expect(find.text('修复配置'), findsNothing);
+    expect(find.textContaining('请检查 API 地址、网络和代理设置'), findsWidgets);
 
     await _chooseService(tester, LocalCodingVendor.codex, 'Codex 官方账号');
     await tester.pumpAndSettle();
@@ -1395,8 +1512,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.verifiedTargets, [LocalCodingTarget.claudeDesktop, LocalCodingTarget.claudeCli]);
     expect(find.text('需要处理'), findsNothing);
-    // 主按钮仍是修复配置;恢复官方配置是多出来的一条退路。
-    expect(find.text('修复配置'), findsOneWidget);
+    expect(find.text('修复配置'), findsNothing);
+    expect(find.textContaining('请检查 API 地址、网络和代理设置'), findsWidgets);
 
     await _chooseService(tester, LocalCodingVendor.claude, 'Claude 官方账号');
     await tester.pumpAndSettle();
@@ -2028,6 +2145,80 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.switchCalls, greaterThan(0));
     expect(service.proxyFixCalls, 0);
+  });
+
+  testWidgets('检测期间 Claude 宿主丢失，只补装一次并重新验证桌面端', (tester) async {
+    late final _FakeOperations service;
+    const desktop = LocalCodingTarget.claudeDesktop;
+    var missing = false;
+    service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      currentService: LocalCodingCurrentService.readyagent,
+      desktopGlobalVerificationLevel: 'l2',
+      globalVerificationLevel: 'l3',
+      claudeHost: missing ? LocalCodingComponentState.missing : LocalCodingComponentState.present,
+      supportedMethods: const {'verify.execute', 'install.execute', 'operation.get'},
+    ));
+    service.startVerifyResponse = _operation(target: desktop, kind: LocalCodingOperationKind.verify,
+        state: LocalCodingOperationState.running, stage: 'l1');
+    service.startInstallResponse = _operation(target: desktop, kind: LocalCodingOperationKind.install,
+        state: LocalCodingOperationState.running, stage: 'downloading');
+    service.pollHandler = () {
+      if (service.installedComponents.isEmpty) {
+        missing = true;
+        return _operation(target: desktop, kind: LocalCodingOperationKind.verify,
+            state: LocalCodingOperationState.failed, stage: 'l1',
+            errorCode: 'LCT-CLAUDE_DESKTOP-VERIFY-COMPONENT_MISSING');
+      }
+      if (missing) {
+        missing = false;
+        return _operation(target: desktop, kind: LocalCodingOperationKind.install,
+            state: LocalCodingOperationState.succeeded, stage: 'detecting');
+      }
+      return _operation(target: service.verifiedTargets.last, kind: LocalCodingOperationKind.verify,
+          state: LocalCodingOperationState.succeeded, stage: 'l2');
+    };
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('重新检测').last);
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    await tester.pumpAndSettle();
+    expect(service.installedComponents, ['claude_desktop:claude_code_host']);
+    expect(service.verifiedTargets, [desktop, desktop, LocalCodingTarget.claudeCli]);
+    expect(service.switchedTargets, isEmpty);
+    expect(find.text('修复配置'), findsNothing);
+  });
+
+  testWidgets('桌面端正常但 CLI 密钥验证失败时，卡片展示原因且不引导重写配置', (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      currentService: LocalCodingCurrentService.readyagent,
+      globalVerificationLevel: 'l3',
+      desktopGlobalVerificationLevel: 'l2',
+      supportedMethods: const {'verify.execute'},
+    ));
+    service.startVerifyResponse = _operation(kind: LocalCodingOperationKind.verify,
+        state: LocalCodingOperationState.running, stage: 'l1');
+    service.pollHandler = () => service.verifiedTargets.last.isDesktop
+        ? _operation(kind: LocalCodingOperationKind.verify,
+            state: LocalCodingOperationState.succeeded, stage: 'l2')
+        : _operation(kind: LocalCodingOperationKind.verify,
+            state: LocalCodingOperationState.failed, stage: 'l3',
+            errorCode: 'LCT-CODEX_CLI-AUTH-TOKEN_EXPIRED',
+            errorDetail: 'HTTP 401 · private text');
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('重新检测').first);
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    await tester.pumpAndSettle();
+    expect(find.byTooltip(RegExp(r'^API Key 验证失败[\s\S]*HTTP 401')), findsOneWidget);
+    expect(find.textContaining('private text'), findsNothing);
+    expect(find.text('修复配置'), findsNothing);
+    expect(service.switchedTargets, isEmpty);
   });
 
   for (final failure in ['PROXY_INTERFERENCE', 'QUOTA_EXHAUSTED']) {
@@ -3005,15 +3196,33 @@ class _FakeOperations implements LocalCodingToolsOperations {
   int restoreCalls = 0;
   final List<LocalCodingTarget> restoredTargets = [];
 
+  final modelRefreshes = <LocalCodingTarget>[];
+  Future<void> Function(LocalCodingTarget, Future<bool> Function())? onModelRefresh;
+
   @override
-  Future<LocalCodingLaunchResult> openApp(LocalCodingTarget target) async {
+  Future<void> refreshDesktopModels(
+    LocalCodingTarget target, {
+    required Future<bool> Function() confirmDesktopRestart,
+  }) async {
+    modelRefreshes.add(target);
+    await onModelRefresh?.call(target, confirmDesktopRestart);
+  }
+
+  @override
+  Future<LocalCodingLaunchResult> openApp(
+    LocalCodingTarget target, {
+    Future<bool> Function()? confirmDesktopRestart,
+  }) async {
     openAppCalls++;
     openedTarget = target;
+    if (offerRestart) restartChoice = await confirmDesktopRestart?.call();
     final handler = _openApp;
     if (handler == null) throw UnimplementedError();
     return handler(target);
   }
 
+  bool offerRestart = false;
+  bool? restartChoice;
   int openAppCalls = 0;
   LocalCodingTarget? openedTarget;
 

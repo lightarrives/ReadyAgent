@@ -54,8 +54,16 @@ class _ToolUpgradeDialog extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final name = vendor.displayName;
     final switching = providerName != null;
-    final title = switching ? '升级 $name 并切换到$providerName？' : '升级并打开 $name？';
-    final description = !switching
+    final completeClaude = updates.any((tool) =>
+        tool.target == LocalCodingTarget.claudeDesktop &&
+        tool.installedVersion == tool.upgradeVersion);
+    final action = completeClaude ? '补齐' : '升级';
+    final title = completeClaude
+        ? (switching ? '补齐 Claude 工作区并切换到$providerName？' : '补齐工作区并打开 Claude？')
+        : (switching ? '升级 $name 并切换到$providerName？' : '升级并打开 $name？');
+    final description = completeClaude
+        ? '将下载完整离线安装包，保留现有配置。完成后会自动${switching ? '切换服务并检测连接' : '打开 Claude'}。'
+        : !switching
         ? '升级会保留现有配置，完成后自动打开 $name 桌面端。'
         : vendor == LocalCodingVendor.workBuddy
             ? '升级后会保留现有配置，并将所选服务的模型添加到 WorkBuddy。'
@@ -69,6 +77,8 @@ class _ToolUpgradeDialog extends StatelessWidget {
     final detailStyle =
         TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurfaceVariant);
     final notes = [
+      if (vendor == LocalCodingVendor.claude && hasDesktop)
+        '离线包约 2.3–2.6 GB，包含工作区和内置运行组件。',
       if (updates.any((tool) => tool.canAdopt)) '命令行将安装到标准位置，并更新终端命令路径。',
       ...otherChanges,
     ];
@@ -112,7 +122,7 @@ class _ToolUpgradeDialog extends StatelessWidget {
                         decoration:
                             BoxDecoration(color: scheme.surfaceContainerLow),
                         children: [
-                          for (final label in ['组件', '当前版本', '升级后'])
+                          for (final label in ['组件', '当前版本', completeClaude ? '补齐后' : '升级后'])
                             _cell(
                                 label,
                                 detailStyle.copyWith(
@@ -131,7 +141,9 @@ class _ToolUpgradeDialog extends StatelessWidget {
                               detailStyle.copyWith(color: scheme.onSurface)),
                           _cell(tool.installedVersion, detailStyle),
                           _cell(
-                              tool.upgradeVersion,
+                              completeClaude && tool.target.isDesktop
+                                  ? '完整离线版'
+                                  : tool.upgradeVersion,
                               detailStyle.copyWith(
                                   color: scheme.onSurface,
                                   fontWeight: FontWeight.w600)),
@@ -162,7 +174,7 @@ class _ToolUpgradeDialog extends StatelessWidget {
                               shape: shape,
                               backgroundColor: _toolActionColor(scheme)),
                           onPressed: () => Navigator.pop(context, true),
-                          child: Text(switching ? '升级并切换' : '升级并打开')),
+                          child: Text(switching ? '$action并切换' : '$action并打开')),
                     ]),
               ]),
         ),

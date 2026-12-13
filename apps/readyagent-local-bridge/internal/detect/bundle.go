@@ -101,10 +101,17 @@ func ClaudeDesktopComponents(homeDir, arch string) ComponentsFunc {
 			return nil
 		}
 		manifest, err := claudecode.ReadEmbeddedManifest(candidate.RealPath)
+		if claudecode.HasPreseed(candidate.RealPath, arch) {
+			return []Component{{ID: claudecode.ComponentID, Version: manifest.Version, State: claudecode.StatePresent, OfflineReady: true}}
+		}
 		if err != nil {
 			return []Component{{ID: claudecode.ComponentID, State: claudecode.StateUnknown}}
 		}
-		return []Component{claudecode.Status(homeDir, manifest, arch)}
+		host := claudecode.Status(homeDir, manifest, arch)
+		if host.State == claudecode.StatePresent {
+			host.OfflineReady = claudecode.CachedWorkspace(homeDir, arch, manifest.Version)
+		}
+		return []Component{host}
 	}
 }
 

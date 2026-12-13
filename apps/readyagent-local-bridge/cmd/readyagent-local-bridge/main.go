@@ -214,15 +214,7 @@ func main() {
 				if err != nil {
 					return nil, err
 				}
-				ids, err := gatewaymodels.List(ctx, modelListClient, baseURL, key)
-				if errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported) {
-					// A manually configured Responses endpoint may omit /models.
-					if len(profile.DesktopModels) != 0 {
-						return profile.DesktopModels, nil
-					}
-					return []string{profile.Model}, nil
-				}
-				return ids, err
+				return gatewaymodels.List(ctx, modelListClient, baseURL, key)
 			}
 			token, exchangeErr := credentials.ExchangeToken(ctx, targetID)
 			if exchangeErr != nil {
@@ -266,7 +258,7 @@ func main() {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
 		os.Exit(1)
 	}
-	checkClaudeDesktop := func(ctx context.Context, installationID string) error {
+	checkClaudeDesktop := func(ctx context.Context, installationID string) (string, int64, error) {
 		return configurations.PrepareClaudeDesktop(ctx, installationID, func(ctx context.Context, profile configuration.GatewayProfile) ([]string, error) {
 			const target = credential.TargetClaudeDesktop
 			var key string
@@ -324,11 +316,8 @@ func main() {
 		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
 		Execute:                 launch.NewMacOSExecutor(),
 		BeforeOpenClaudeDesktop: checkClaudeDesktop,
-		BeforeOpenCodexDesktop: func(ctx context.Context, id string) error {
-			_, err := configurations.PrepareManagedDesktop(ctx, configuration.TargetCodexDesktop, id)
-			return err
-		},
-		OpenApplication: launch.NewMacOSApplicationOpener(),
+		BeforeOpenCodexDesktop:  configurations.PrepareCodexDesktop,
+		OpenApplication:         launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")

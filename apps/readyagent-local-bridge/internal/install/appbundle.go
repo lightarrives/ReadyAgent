@@ -187,6 +187,9 @@ func (m *Manager) placeBundle(ctx context.Context, targetDir *os.File, asset Ass
 		return newBundleFailure(errPublisherMismatch, "验证应用签名（codesign）", err)
 	}
 
+	if asset.claudeOffline() && !claudecode.HasPreseed(stagedBundle, asset.Arch) {
+		return newBundleFailure(errArchiveInvalid, "离线安装包缺少 Claude 工作区或运行组件", errArchiveInvalid)
+	}
 	// Install never replaces anything, under any of the names. Repair, upgrade
 	// and rollback move the existing bundle aside under every name, so an
 	// upgrade from Codex.app to ChatGPT.app leaves no second installation.

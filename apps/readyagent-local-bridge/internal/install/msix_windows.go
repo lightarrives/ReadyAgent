@@ -134,6 +134,12 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 		identity.Arch != windowsPackageArch(asset.Arch) {
 		return nil, m.mapPlaceError(targetID, errArchiveInvalid)
 	}
+	if plan.asset.seedWindowsClaude(plan.public.Mode, plan.fromVersion) {
+		if err := m.seedInstalledClaude(ctx, plan, packagePath); err != nil {
+			return nil, m.mapPlaceError(targetID, err)
+		}
+		return m.detectInstalled(ctx, report, targetID, asset)
+	}
 	if registration == nil {
 		return nil, operation.Fail(installCode(targetID, "AUTHORIZATION_FAILED"), errors.New("missing pre-download authorization"))
 	}

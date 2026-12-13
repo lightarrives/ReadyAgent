@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
@@ -10,6 +11,132 @@ void main() {
   const deviceCredential = 'lctd.$credentialId.'
       'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV';
   const profiles = {'codex_cli': 'codex-v1', 'claude_cli': 'claude-v1'};
+
+  LocalCodingToolsService communityService(_CommunitySession session) =>
+      LocalCodingToolsService(
+        communityConfiguration: true,
+        bridgeFactory: session,
+        api: _FakeApi(events: session.events),
+        deviceIdLoader: () async => deviceId,
+        environmentLoader: () => 'prod',
+        pendingRevocationStore: _MemoryPendingRevocationStore(),
+      );
+
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 官方服务及不支持后台刷新的旧版均不启动应用', () async {
+      for (final official in [true, false]) {
+        final session = _CommunitySession()..healthyDesktop = true;
+        if (official) {
+          session.supported = {...session.supported, 'launch.refresh_models'};
+        } else {
+          session.switchedGlobalTargets.add(vendor.desktopTarget);
+        }
+        await communityService(session).refreshDesktopModels(vendor.desktopTarget,
+            confirmDesktopRestart: () async => fail('unexpected prompt'));
+        expect(session.events.where((e) => e.startsWith('launch.')), isEmpty);
+        expect(session.events.last, 'close');
+      }
+    });
+    for (final restart in [null, false, true]) {
+      test('${vendor.name} 后台刷新只在明确同意时执行重启，restart=$restart', () async {
+        final session = _CommunitySession()
+          ..healthyDesktop = true
+          ..offerRestart = restart != null
+          ..switchedGlobalTargets.add(vendor.desktopTarget);
+        session.supported = {...session.supported, 'launch.refresh_models'};
+        var prompted = false;
+        await communityService(session).refreshDesktopModels(vendor.desktopTarget,
+            confirmDesktopRestart: () async {
+          prompted = true;
+          expect(session.events.last, 'launch.refresh_models');
+          return restart == true;
+        });
+        expect(prompted, restart != null);
+        expect(session.events, contains('launch.refresh_models'));
+        expect(session.events.where((e) => e == 'launch.execute'),
+            hasLength(restart == true ? 1 : 0));
+        expect(session.restartRequested, restart == true ? true : null);
+        expect(session.events.last, 'close');
+      });
+    }
+    for (final restart in [true, false]) {
+      test('仅在用户确认后用同一会话的后续计划重启 ${vendor.displayName}，restart=$restart', () async {
+        final session = _CommunitySession()..offerRestart = true;
+        final result = await communityService(session).openApp(
+          vendor.desktopTarget,
+          confirmDesktopRestart: () async {
+            expect(session.events.last, 'launch.execute');
+            expect(session.restartRequested, isNull);
+            return restart;
+          },
+        );
+        expect(result.state, 'launched');
+        expect(session.restartRequested, restart);
+        expect(session.events.where((e) => e == 'launch.execute'), hasLength(2));
+        expect(session.events.last, 'close');
+      });
+    }
+  }
+
+  test('社区版只修复有切换记录的配置，保留官方服务和不安全路径', () async {
+    final session = _CommunitySession()
+      ..switchedGlobalTargets.addAll([
+        LocalCodingTarget.codexDesktop,
+        LocalCodingTarget.claudeDesktop,
+        LocalCodingTarget.claudeCli,
+      ])
+      ..unsafeTargets.add(LocalCodingTarget.claudeCli);
+    final result = await communityService(session).inspect();
+    expect(session.events.where((e) => e.startsWith('config.plan.')), [
+      'config.plan.codex_desktop.reconcile_global',
+      'config.plan.claude_desktop.reconcile_global',
+    ]);
+    expect(result.configurationFor(LocalCodingTarget.codexDesktop).switchedToReadyAgent, isTrue);
+    expect(result.configurationFor(LocalCodingTarget.claudeDesktop).switchedToReadyAgent, isTrue);
+    expect(result.configurationFor(LocalCodingTarget.codexCli).switchedToReadyAgent, isFalse);
+    expect(result.repairErrors, isEmpty);
+  });
+
+  test('修复失败保留原因，缺密钥不重写配置也不启动到官方服务', () async {
+    final session = _CommunitySession()
+      ..switchedGlobalTargets.addAll([
+        LocalCodingTarget.codexDesktop, LocalCodingTarget.claudeDesktop,
+      ])
+      ..failSwitchExecuteTimes = 1
+      ..missingKey = LocalCodingVendor.claude;
+    final service = communityService(session);
+    final snap = await service.inspect();
+    expect(snap.repairErrors[LocalCodingTarget.codexDesktop], endsWith('PRECONDITION_CHANGED'));
+    expect(snap.expectedProfileVersions[LocalCodingTarget.claudeDesktop], isEmpty);
+    expect(session.events.where((e) => e == 'config.execute'), hasLength(1));
+    await expectLater(service.openApp(LocalCodingTarget.claudeDesktop),
+        throwsA(isA<LocalCodingToolsException>().having((e) => e.code, 'code', 'byok_required')));
+    expect(session.launchInstallationId, isNull);
+  });
+
+  test('社区版按时间段更新 CDN 清单地址，Bus 仍按平台和架构请求', () async {
+    final dio = Dio();
+    addTearDown(dio.close);
+    final urls = <Uri>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      urls.add(options.uri);
+      handler.resolve(Response(
+        requestOptions: options,
+        data: {'catalog': {}, 'kid': 'test', 'signature': 'abc'},
+      ));
+    }));
+    const interval = Duration(minutes: 15);
+    final start = DateTime.now().millisecondsSinceEpoch ~/ interval.inMilliseconds;
+    for (final community in [true, false]) {
+      await DioLocalCodingCatalogApi(dio: dio, community: community)
+          .fetchCatalog(platform: 'windows', arch: 'x64');
+    }
+    final end = DateTime.now().millisecondsSinceEpoch ~/ interval.inMilliseconds;
+    expect(urls.first.host, 'file.zbwork.cn');
+    expect(urls.first.path, '/readyagent/tools/channels/stable/windows-x64.json');
+    expect(int.parse(urls.first.queryParameters['v']!), inInclusiveRange(start, end));
+    expect(urls.last.queryParameters, {'platform': 'windows', 'arch': 'x64'});
+  });
 
   test('project launch uses picker bookmark and one initialized session',
       () async {
@@ -1435,6 +1562,73 @@ class _FakeSessionFactory implements LocalCodingBridgeSessionFactory {
   }
 }
 
+class _CommunitySession extends _FakeSession
+    implements LocalCodingBYOKSession, LocalCodingBridgeSessionFactory {
+  // Inspection and each write must have separate fail-closed sessions.
+  bool _opened = false;
+  @override
+  Future<LocalCodingBridgeSession> open() async {
+    if (!_opened) {
+      _opened = true;
+      return this;
+    }
+    return _CommunitySession.withEvents(events)
+      ..missingKey = missingKey
+      ..switchedGlobalTargets.addAll(switchedGlobalTargets)
+      ..failSwitchExecuteTimes = failSwitchExecuteTimes;
+  }
+
+  _CommunitySession.withEvents(List<String> events) : super(events: events) {
+    supported = {...supported, 'byok.settings'};
+  }
+
+  _CommunitySession() : this.withEvents([]);
+
+  bool healthyDesktop = false;
+  LocalCodingVendor? missingKey;
+
+  @override
+  Future<LocalCodingConfigurationPlan> planConfiguration({
+    required LocalCodingTarget target,
+    String installationId = '',
+    LocalCodingConfigurationType? type,
+  }) async {
+    expect(installationId, 'opaque-${identityHashCode(this)}-${target.id}');
+    return super.planConfiguration(target: target, installationId: installationId, type: type);
+  }
+
+  @override
+  Future<Map<String, dynamic>> byokSettings({
+    required LocalCodingTarget target,
+    String? baseUrl,
+    String? model,
+    List<String>? desktopModels,
+    String? apiKey,
+    bool save = false,
+    bool delete = false,
+  }) async => {
+    'profile_version': _profileVersion(target.scopeTarget),
+    'key_configured': target.vendor != missingKey,
+  };
+
+  @override
+  Future<LocalCodingConfigurationStatus> configurationStatus(LocalCodingTarget target) async {
+    if (healthyDesktop || !switchedGlobalTargets.contains(target) || unsafeTargets.contains(target)) {
+      return super.configurationStatus(target);
+    }
+    return LocalCodingConfigurationStatus(
+      target: target,
+      state: LocalCodingConfigurationState.notConfigured,
+      verificationLevel: 'l0',
+      nextActions: const ['switch_global'],
+      globalSwitched: true,
+      currentService: target.isDesktop && target.vendor == LocalCodingVendor.claude
+          ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
+      globalUpgradeAvailable: target.vendor == LocalCodingVendor.claude,
+    );
+  }
+}
+
 class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
   @override
   Future<Map<String, dynamic>> workBuddyModels(Map<String, dynamic> request) async {
@@ -1564,7 +1758,8 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
       target: target,
       generation: 1,
       uiState: LocalCodingToolUiState.installedUnmanaged,
-      installationId: 'opaque-${target.id}',
+      installationId: this is _CommunitySession
+          ? 'opaque-${identityHashCode(this)}-${target.id}' : 'opaque-${target.id}',
       installedVersion: '1.2.3',
       installSource: 'official',
       verificationLevel: 'l0',
@@ -1632,7 +1827,8 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
     return LocalCodingConfigurationPlan(
       planId: 'plan-token',
       target: target,
-      action: type == LocalCodingConfigurationType.switchGlobal
+      action: type == LocalCodingConfigurationType.switchGlobal ||
+              type == LocalCodingConfigurationType.reconcileGlobal
           ? (switchPlanAction ?? LocalCodingConfigurationAction.switchGlobal)
           : type == LocalCodingConfigurationType.restoreGlobal
               ? LocalCodingConfigurationAction.restoreGlobal
@@ -1662,7 +1858,8 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
   ) async {
     events.add('config.execute');
     final target = plannedTarget!;
-    if (lastConfigType == LocalCodingConfigurationType.switchGlobal) {
+    if (lastConfigType == LocalCodingConfigurationType.switchGlobal ||
+        lastConfigType == LocalCodingConfigurationType.reconcileGlobal) {
       if (failSwitchExecuteTimes > 0) {
         failSwitchExecuteTimes -= 1;
         aborted = true;
@@ -1684,8 +1881,36 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
   }
 
   @override
-  Future<LocalCodingLaunchResult> executeLaunch(String planId) async {
+  Future<LocalCodingLaunchResult> refreshDesktopModels(String planId) async {
+    events.add('launch.refresh_models');
+    expect(planId, 'opaque-launch-plan');
+    return LocalCodingLaunchResult.fromJson({
+      'target_id': plannedTarget!.id,
+      'state': offerRestart ? 'restart_available' : 'models_checked',
+      if (offerRestart) 'resume_plan_id': 'continuation',
+      if (offerRestart) 'model_catalog_status': 'added',
+    });
+  }
+
+  bool offerRestart = false;
+  bool? restartRequested;
+
+  @override
+  Future<LocalCodingLaunchResult> executeLaunch(String planId, {bool restartDesktop = false}) async {
     events.add('launch.execute');
+    if (offerRestart && planId == 'opaque-launch-plan') {
+      expect(restartDesktop, isFalse);
+      return LocalCodingLaunchResult.fromJson({
+        'target_id': plannedTarget!.id,
+        'state': 'restart_available',
+        'resume_plan_id': 'continuation',
+        'model_catalog_status': 'added',
+      });
+    }
+    if (offerRestart) {
+      expect(planId, 'continuation');
+      restartRequested = restartDesktop;
+    }
     return LocalCodingLaunchResult(
       target: plannedTarget!,
       state: 'launched',
@@ -1911,7 +2136,7 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
   }
 
   String _profileVersion(LocalCodingTarget target) =>
-      target == LocalCodingTarget.codexCli ? 'codex-v1' : 'claude-v1';
+      target.scopeTarget == LocalCodingTarget.codexCli ? 'codex-v1' : 'claude-v1';
 }
 
 class _FakeCatalogApi implements LocalCodingCatalogApi {

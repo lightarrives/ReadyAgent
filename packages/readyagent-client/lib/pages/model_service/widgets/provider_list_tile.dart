@@ -1,4 +1,5 @@
 import 'package:readyagent_ui/themes/night_style.dart';
+import 'package:readyagent_ui/widgets/ui_tag.dart';
 import 'package:readyagent_client/config/appearance_colors.dart';
 import 'package:flutter/material.dart';
 
@@ -12,6 +13,7 @@ class ProviderListTile extends StatefulWidget {
     required this.enabled,
     required this.selected,
     required this.onTap,
+    this.showValueBadge = false,
     this.pressedFeedback = false,
     this.dragHandle,
   });
@@ -21,6 +23,7 @@ class ProviderListTile extends StatefulWidget {
   final bool enabled;
   final bool selected;
   final VoidCallback onTap;
+  final bool showValueBadge;
   final bool pressedFeedback;
 
   /// 拖动排序手柄，只在列表处于"可拖动"状态（未搜索/未筛选）时由外层传入；
@@ -98,15 +101,26 @@ class _ProviderListTileState extends State<ProviderListTile> {
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          widget.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: scheme.onSurface,
-                          ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                widget.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            if (widget.showValueBadge)
+                              const Padding(
+                                padding: EdgeInsets.only(left: 7, right: 6),
+                                child: _ValueBadge(),
+                              ),
+                          ],
                         ),
                       ),
                       if (widget.enabled)
@@ -145,6 +159,42 @@ class _ProviderListTileState extends State<ProviderListTile> {
                 ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ValueBadge extends StatelessWidget {
+  const _ValueBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = scheme.brightness == Brightness.dark;
+    final gold = Colors.amber.shade700;
+    const radius = BorderRadius.all(Radius.circular(7));
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: gold.withValues(alpha: 0.55), width: 0.75),
+      ),
+      child: UiTag(
+        label: '高性价比',
+        backgroundColor: Color.alphaBlend(
+          gold.withValues(alpha: dark ? 0.14 : 0.18),
+          scheme.surface,
+        ),
+        textColor: dark
+            ? Colors.amber.shade200
+            : Color.lerp(Colors.orange.shade800, scheme.onSurface, 0.32)!,
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        borderRadius: radius,
+        textStyle: const TextStyle(
+          fontSize: 11,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

@@ -658,21 +658,32 @@ class LocalCodingLaunchResult {
     required this.target,
     required this.state,
     required this.projectName,
+    this.modelCatalogStatus = '',
+    this.resumePlanId = '',
   });
 
   final LocalCodingTarget target;
   final String state;
   final String projectName;
+  final String modelCatalogStatus;
+  final String resumePlanId;
 
   factory LocalCodingLaunchResult.fromJson(Map<String, dynamic> json) {
     final state = _requiredString(json['state']);
-    if (state != 'launched') {
+    final target = LocalCodingTarget.parse(json['target_id']);
+    final desktop = target == LocalCodingTarget.codexDesktop ||
+        target == LocalCodingTarget.claudeDesktop;
+    final pending = desktop && state == 'restart_available' &&
+        json['model_catalog_status'] == 'added';
+    if (state != 'launched' && !pending && !(desktop && state == 'models_checked')) {
       throw const FormatException('unsupported launch state');
     }
     return LocalCodingLaunchResult(
-      target: LocalCodingTarget.parse(json['target_id']),
+      target: target,
+      resumePlanId: pending ? _requiredString(json['resume_plan_id']) : '',
       state: state,
       projectName: _optionalDisplayName(json['project_name']),
+      modelCatalogStatus: _optionalString(json['model_catalog_status']),
     );
   }
 }
@@ -868,6 +879,7 @@ class LocalCodingToolsSnapshot {
     required this.tools,
     required this.configurations,
     required this.expectedProfileVersions,
+    this.repairErrors = const {},
     required this.registrationAvailable,
     this.remoteRevocationPending = false,
     this.supportedMethods = const {},
@@ -881,6 +893,8 @@ class LocalCodingToolsSnapshot {
   final Map<LocalCodingTarget, LocalCodingToolState> tools;
   final Map<LocalCodingTarget, LocalCodingConfigurationStatus> configurations;
   final Map<LocalCodingTarget, String> expectedProfileVersions;
+  // Only stable bridge codes, never credentials or raw command output.
+  final Map<LocalCodingTarget, String> repairErrors;
   final bool registrationAvailable;
   final bool remoteRevocationPending;
   final Set<String> supportedMethods;
@@ -1506,6 +1520,10 @@ String localCodingModelWarningText(LocalCodingModelWarning warning) {
 /// 检测失败里"你配置的模型服务自己拒绝了请求"的几类(2026-09-15):一键修复修不好,
 /// 卡片要说清是中转站的问题,原话放诊断详情。其它失败(网络、授权、进程)为 null。
 enum LocalCodingRelayFailure {
+  invalidKey,
+  forbidden,
+  paymentRequired,
+  endpointMissing,
   upstreamUnavailable, // HTTP 5xx / 上游过载
   quotaExhausted, // HTTP 429 / 用量或频率
   modelDenied, // 模型没有可用线路
@@ -1540,9 +1558,18 @@ LocalCodingRelayFailure? localCodingRelayFailure(
   if (errorCode.endsWith('-GATEWAY-MODEL_DENIED')) {
     return LocalCodingRelayFailure.modelDenied;
   }
-  if (errorCode.endsWith('-GATEWAY-PROTOCOL_MISMATCH') &&
-      errorDetail.isNotEmpty) {
-    return LocalCodingRelayFailure.rejected;
+  if (errorCode.endsWith('-AUTH-TOKEN_EXPIRED') ||
+      errorCode.endsWith('-GATEWAY-PROTOCOL_MISMATCH')) {
+    final status = localCodingRelayStatus(errorDetail);
+    return switch (status) {
+      'HTTP 401' => LocalCodingRelayFailure.invalidKey,
+      'HTTP 402' => LocalCodingRelayFailure.paymentRequired,
+      'HTTP 403' => LocalCodingRelayFailure.forbidden,
+      'HTTP 404' => LocalCodingRelayFailure.endpointMissing,
+      '' => errorCode.endsWith('-AUTH-TOKEN_EXPIRED')
+          ? LocalCodingRelayFailure.invalidKey : null,
+      _ => LocalCodingRelayFailure.rejected,
+    };
   }
   return null;
 }
@@ -1563,13 +1590,21 @@ String localCodingRelayFailureSummary(
   final status = localCodingRelayStatus(errorDetail);
   final paren = status.isEmpty ? '' : '（$status）';
   return switch (failure) {
+    LocalCodingRelayFailure.invalidKey =>
+      '模型服务未通过身份验证$paren，请在「模型服务」检查 API Key 是否正确、已过期或被停用',
+    LocalCodingRelayFailure.forbidden =>
+      '模型服务拒绝访问$paren，请检查 API Key 的模型权限和服务商的访问限制',
+    LocalCodingRelayFailure.paymentRequired =>
+      '模型服务要求付费$paren，请检查服务商账户余额和套餐状态',
+    LocalCodingRelayFailure.endpointMissing =>
+      '找不到模型接口$paren，请核对「模型服务」中的 API 地址和接口路径',
     LocalCodingRelayFailure.upstreamUnavailable =>
       '你配置的模型服务暂时不可用$paren，不是本机问题，稍后再检测',
     LocalCodingRelayFailure.quotaExhausted =>
       '你配置的模型服务拒绝了请求$paren，可能是用量已用完或请求过于频繁，稍后再检测',
     LocalCodingRelayFailure.modelDenied =>
       '你配置的模型服务没有为当前模型开放可用线路$paren，需要管理员处理',
-    LocalCodingRelayFailure.rejected => '你配置的模型服务返回错误$paren，不是本机问题',
+    LocalCodingRelayFailure.rejected => '模型服务返回错误$paren，请核对模型名称和接口格式',
     LocalCodingRelayFailure.proxyDiverted =>
       '请求你配置的模型服务失败，可能受代理软件的分流规则影响；在代理软件里把 api.beeaicloud.com 设为直连，或暂时关闭 TUN / 增强模式后再检测',
     LocalCodingRelayFailure.insufficientCredit =>

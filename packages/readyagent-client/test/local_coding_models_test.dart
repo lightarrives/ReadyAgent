@@ -501,7 +501,29 @@ void main() {
     expect(
         localCodingRelayFailure(
             'LCT-CODEX_CLI-AUTH-TOKEN_EXPIRED', 'HTTP 401 · invalid'),
-        isNull);
+        LocalCodingRelayFailure.invalidKey);
+  });
+
+  test('服务商错误区分密钥、权限、付费和地址，不回显原始凭据', () {
+    for (final vendor in ['CLAUDE', 'CODEX']) {
+      for (final entry in {
+        401: LocalCodingRelayFailure.invalidKey,
+        402: LocalCodingRelayFailure.paymentRequired,
+        403: LocalCodingRelayFailure.forbidden,
+        404: LocalCodingRelayFailure.endpointMissing,
+      }.entries) {
+        final reason = [401, 403].contains(entry.key)
+            ? 'AUTH-TOKEN_EXPIRED' : 'GATEWAY-PROTOCOL_MISMATCH';
+        final detail = 'HTTP ${entry.key} · sensitive-value';
+        final failure = localCodingRelayFailure('LCT-${vendor}_CLI-$reason', detail);
+        expect(failure, entry.value);
+        final message = localCodingRelayFailureSummary(failure!, detail);
+        expect(message, contains('HTTP ${entry.key}'));
+        expect(message, isNot(contains('sensitive-value')));
+      }
+    }
+    expect(localCodingRelayFailure('LCT-CODEX_CLI-GATEWAY-PROTOCOL_MISMATCH',
+        'unrecognized command'), isNull);
   });
 
   // 契约 §2.7 · GATEWAY-UNREACHABLE 的 error_detail(2026-09-17):命令行原话和

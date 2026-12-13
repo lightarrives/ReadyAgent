@@ -47,7 +47,8 @@ type ConfigurationManager interface {
 type ProjectLaunchManager interface {
 	CreateProjectGrant(context.Context, string) (launch.ProjectGrant, error)
 	Plan(context.Context, launch.PlanRequest) (launch.Plan, error)
-	Execute(context.Context, string) (launch.ExecuteResult, error)
+	RefreshDesktopModels(context.Context, string) (launch.ExecuteResult, error)
+	ExecuteLaunch(context.Context, string, bool) (launch.ExecuteResult, error)
 	Consume(context.Context, string, []string) error
 }
 
@@ -213,8 +214,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				ProjectGrantID: params.ProjectGrantID, ProfileVersion: params.ProfileVersion, Mode: params.Mode,
 			})
 		}
-		rpcConfig.LaunchExecute = func(ctx context.Context, planID string) (any, error) {
-			result, err := config.Launches.Execute(ctx, planID)
+		rpcConfig.RefreshDesktopModels = func(ctx context.Context, planID string) (any, error) {
+			return config.Launches.RefreshDesktopModels(ctx, planID)
+		}
+		rpcConfig.LaunchExecute = func(ctx context.Context, params rpc.LaunchExecuteParams) (any, error) {
+			result, err := config.Launches.ExecuteLaunch(ctx, params.PlanID, params.RestartDesktop)
 			if code := launchErrorCode(result.TargetID, err); code != "" {
 				if config.Diagnostics != nil {
 					config.Diagnostics.Record(result.TargetID, diagnostics.KindLaunch, "execute", code)
@@ -360,15 +364,17 @@ func launchErrorCode(targetID string, err error) string {
 	}
 	prefix := "LCT-" + strings.ToUpper(targetID) + "-LAUNCH-"
 	switch {
+	case errors.Is(err, launch.ErrDesktopQuitFailed):
+		return prefix + "QUIT_FAILED"
 	case errors.Is(err, configuration.ErrClaudeModelsUnconfigured):
 		return prefix + "MODELS_NOT_CONFIGURED"
 	case errors.Is(err, configuration.ErrClaudeModelsEmpty):
 		return prefix + "NO_CLAUDE_MODELS"
-	case errors.Is(err, configuration.ErrClaudeModelsUnavailable):
+	case errors.Is(err, configuration.ErrClaudeModelsUnavailable), errors.Is(err, configuration.ErrCodexModelsUnavailable):
 		return prefix + "MODEL_LIST_UNAVAILABLE"
 	case errors.Is(err, gatewaymodels.ErrAccessDenied):
 		return prefix + "MODEL_ACCESS_DENIED"
-	case errors.Is(err, configuration.ErrClaudeModelSetup):
+	case errors.Is(err, configuration.ErrClaudeModelSetup), errors.Is(err, configuration.ErrPreconditionChanged):
 		return prefix + "MODEL_SETUP_CHANGED"
 	case errors.Is(err, launch.ErrProjectPermissionDenied), errors.Is(err, launch.ErrProjectChanged):
 		return prefix + "PROJECT_PERMISSION_DENIED"

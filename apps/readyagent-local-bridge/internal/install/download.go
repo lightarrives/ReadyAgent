@@ -153,7 +153,11 @@ func (d *downloadClient) validateURL(target *url.URL, catalog bool) error {
 // while reporting whole-percent progress. It returns the parent context error
 // unchanged so the operation registry can classify a cancellation.
 func (d *downloadClient) fetch(ctx context.Context, asset Source, destination *os.File, progress func(int)) error {
-	deadline, cancel := context.WithTimeout(ctx, downloadTotalTimeout)
+	timeout := downloadTotalTimeout
+	if asset.Size >= 2<<30 {
+		timeout = 3 * time.Hour
+	}
+	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := d.fetchOnce(deadline, asset, destination, progress)
 	if errors.Is(err, errInterruptedBody) && deadline.Err() == nil {

@@ -181,13 +181,14 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 	var response = []string{"claude-new", profile.Model}
 	var failure error
 	refresh := func() error {
-		return f.manager.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(_ context.Context, active GatewayProfile) ([]string, error) {
+		_, _, err := f.manager.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(_ context.Context, active GatewayProfile) ([]string, error) {
 			calls++
 			if active.Version != profile.Version || active.BaseURL != profile.BaseURL {
 				t.Fatal("wrong credential revision or gateway")
 			}
 			return response, failure
 		})
+		return err
 	}
 	expect := func(want error) {
 		t.Helper()
@@ -241,6 +242,44 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 		t.Fatal("official launch queried a gateway")
 	}
 
+}
+
+func TestClaudeRestartOnlyForNewlyAppliedModels(t *testing.T) {
+	f := newDesktopPickerFixture(t)
+	const target = TargetClaudeDesktop
+	profile := f.manager.profiles[EnvironmentProd][target]
+	profile.DesktopModels = []string{profile.Model, "claude-old"}
+	f.manager.profiles[EnvironmentProd][target] = profile
+	f.switchTo(t, target)
+	ctx := context.Background()
+	check := func(ids []string, failure error, want string, wantErr error) {
+		t.Helper()
+		calls := 0
+		status, addedAt, err := f.manager.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(context.Context, GatewayProfile) ([]string, error) {
+			calls++
+			return slices.Clone(ids), failure
+		})
+		if !errors.Is(err, wantErr) || status != want || (addedAt > 0) != (want == "added") || calls != 1 {
+			t.Fatalf("models %v status=%q addedAt=%d err=%v calls=%d", ids, status, addedAt, err, calls)
+		}
+	}
+	check([]string{profile.Model, "claude-old", "claude-new"}, nil, "added", nil)
+	check([]string{"claude-new", profile.Model, "claude-old"}, nil, "", nil)
+	check([]string{profile.Model, "claude-new"}, nil, "", nil)
+	check(nil, gatewaymodels.ErrUnavailable, "cached", nil)
+	check([]string{"claude-latest", "claude-new"}, nil, "added", nil)
+	check([]string{"claude-latest", "claude-new"}, nil, "", nil)
+	check(nil, gatewaymodels.ErrDiscoveryUnsupported, "", nil)
+	check(nil, gatewaymodels.ErrAccessDenied, "", gatewaymodels.ErrAccessDenied)
+	check(nil, nil, "", ErrClaudeModelsEmpty)
+	f.restore(t, target)
+	status, at, err := f.manager.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(context.Context, GatewayProfile) ([]string, error) {
+		t.Fatal("official launch queried provider")
+		return nil, nil
+	})
+	if err != nil || status != "" || at != 0 {
+		t.Fatalf("official launch: %s %d %v", status, at, err)
+	}
 }
 
 func TestClaudeDesktopSwitchWritesLibraryEntryAndHelper(t *testing.T) {
@@ -469,7 +508,7 @@ func TestClaudeLaunchRepairsSelectedGatewayAndKeepsSignInPreference(t *testing.T
 	calls := 0
 	open := func() {
 		t.Helper()
-		err := f.manager.PrepareClaudeDesktop(ctx, id, func(_ context.Context, profile GatewayProfile) ([]string, error) {
+		_, _, err := f.manager.PrepareClaudeDesktop(ctx, id, func(_ context.Context, profile GatewayProfile) ([]string, error) {
 			calls++
 			return []string{profile.Model}, nil
 		})

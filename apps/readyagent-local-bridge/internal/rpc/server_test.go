@@ -389,8 +389,8 @@ func TestServerDispatchesProjectGrantAndLaunchPlanWithoutPathParameters(t *testi
 			planned = params
 			return map[string]string{"launch_plan_id": "plan", "target_id": params.TargetID, "project_name": "project", "expires_at": "2026-09-07T10:02:00Z"}, nil
 		},
-		LaunchExecute: func(_ context.Context, planID string) (any, error) {
-			executed = planID
+		LaunchExecute: func(_ context.Context, params LaunchExecuteParams) (any, error) {
+			executed = params.PlanID
 			return map[string]string{"state": "launched", "target_id": "codex_cli", "project_name": "project"}, nil
 		},
 	})
@@ -434,7 +434,7 @@ func TestServerRejectsUnsafeProjectGrantAndLaunchPlanParams(t *testing.T) {
 		BridgeVersion: "test", Platform: "macos", Arch: "arm64",
 		ProjectGrantCreate: func(context.Context, ProjectGrantCreateParams) (any, error) { called = true; return nil, nil },
 		LaunchPlan:         func(context.Context, LaunchPlanParams) (any, error) { called = true; return nil, nil },
-		LaunchExecute:      func(context.Context, string) (any, error) { called = true; return nil, nil },
+		LaunchExecute:      func(context.Context, LaunchExecuteParams) (any, error) { called = true; return nil, nil },
 	})
 	input := strings.Join([]string{
 		validInitialize("init"),

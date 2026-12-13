@@ -630,6 +630,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     _pollFailures.remove(target);
     _lastTerminal.remove(target);
     try {
+      if (data.compoundFor(target)?.failed == true) _setCompound(target, null);
+      _clearOperation(target);
       final op = await _service.startVerify(target, scope: scope);
       _updateOperation(target, op);
       _schedulePoll(target, op.operationId);
@@ -1044,17 +1046,25 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// An independent CLI can be healthy while Desktop's version-pinned host is missing.
   Future<Object?> restoreDetectedHost() async {
     const target = LocalCodingTarget.claudeDesktop;
-    final snapshot = state.value?.snapshot;
-    final tool = snapshot?.tools[target];
-    final config = snapshot?.configurations[target];
-    if (snapshot == null || !snapshot.canInstall || tool == null ||
-        tool.installedVersion.isEmpty || !tool.componentNeedsProvisioning ||
-        !const {LocalCodingToolUiState.installedUnmanaged, LocalCodingToolUiState.ready,
-          LocalCodingToolUiState.configuredUnverified}.contains(tool.uiState) ||
-        config == null || config.pathUnsafe || config.policyConflict) {
+    if (!_canRestoreHost(target) ||
+        state.value?.hasRunningBatch(target.vendor) == true || _isBusy(target)) {
       return null;
     }
     return installComponent(target);
+  }
+
+  // Provision the host pinned by the installed app. Replacing the app itself
+  // still goes through the upgrade confirmation.
+  bool _canRestoreHost(LocalCodingTarget target) {
+    final snapshot = state.value?.snapshot;
+    final tool = snapshot?.tools[target];
+    final config = snapshot?.configurations[target];
+    return _needsHostComponent(target) && snapshot?.canInstall == true &&
+        tool != null && tool.installedVersion.isNotEmpty &&
+        tool.componentNeedsProvisioning &&
+        const {LocalCodingToolUiState.installedUnmanaged, LocalCodingToolUiState.ready,
+          LocalCodingToolUiState.configuredUnverified}.contains(tool.uiState) &&
+        config != null && !config.pathUnsafe && !config.policyConflict;
   }
 
   /// 仅预置桌面端要求的运行组件，进页自动修复与手动重试共用。
@@ -1125,20 +1135,47 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
     final error = await switchToReadyAgent(target, repair: repair);
     if (error != null) return _failure(error);
-    await _awaitOperation(target);
-    final compound = state.value?.compoundFor(target);
-    if (compound != null && compound.failed) {
-      final code =
-          compound.errorCode.isEmpty ? 'UNKNOWN' : compound.errorCode;
-      return LocalCodingBatchItem(
-        status: LocalCodingBatchItemStatus.failed,
-        errorCode: code,
-        errorMessage:
-            code.startsWith('LCT-') ? localCodingErrorMessage(code) : '',
-      );
+    return _awaitOperationOutcome(target);
+  }
+
+  Future<LocalCodingBatchItem> _recheckTarget(LocalCodingTarget target) async {
+    final repairCode = state.value?.snapshot.repairErrors[target];
+    if (repairCode != null) {
+      return _failure(LocalCodingToolsException(repairCode, localCodingErrorMessage(repairCode)));
     }
-    return const LocalCodingBatchItem(
-        status: LocalCodingBatchItemStatus.succeeded);
+    final profile = state.value?.snapshot.expectedProfileVersions[target];
+    var provisioned = false;
+    Future<LocalCodingBatchItem> verify() async {
+      if (!provisioned && _canRestoreHost(target)) {
+        provisioned = true;
+        final component = await _provisionComponent(target);
+        if (component.status != LocalCodingBatchItemStatus.succeeded) return component;
+      }
+      final error = await startVerify(target, scope: LocalCodingVerifyScope.global);
+      if (error != null) return _failure(error);
+      return _awaitOperationOutcome(target);
+    }
+
+    final result = await verify();
+    // The terminal callback has refreshed the snapshot and reconciled drift.
+    // Retry just once, only for a local failure and the same service.
+    if (!result.errorCode.endsWith('-VERIFY-NOT_CONFIGURED') &&
+        !result.errorCode.endsWith('-VERIFY-COMPONENT_MISSING')) {
+      return result;
+    }
+    final latest = state.value?.snapshot;
+    final config = latest?.configurations[target];
+    if (config == null || !config.switchedToReadyAgent || config.pathUnsafe ||
+        config.policyConflict || config.globalDrifted ||
+        latest!.expectedProfileVersions[target] != profile ||
+        latest.repairErrors.containsKey(target)) {
+      return result;
+    }
+    if (result.errorCode.endsWith('-VERIFY-COMPONENT_MISSING') &&
+        (provisioned || !_canRestoreHost(target))) {
+      return result;
+    }
+    return verify();
   }
 
   /// 卡片「重新检测」(2026-09-15):先带进度读本机状态,再对该厂商已切换的形态做
@@ -1188,7 +1225,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       final targets = [
         for (final target in vendorTargets)
           if (snap.hasTarget(target) &&
-              snap.configurationFor(target).switchedToReadyAgent &&
+              (snap.configurationFor(target).switchedToReadyAgent ||
+                  snap.repairErrors.containsKey(target)) &&
               snap.stateFor(target).uiState !=
                   LocalCodingToolUiState.notInstalled)
             target,
@@ -1209,10 +1247,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         targets,
         (target) async {
           try {
-            final startError =
-                await startVerify(target, scope: LocalCodingVerifyScope.global);
-            if (startError != null) return _failure(startError);
-            return await _awaitOperationOutcome(target);
+            return await _recheckTarget(target);
           } finally {
             completed++;
             report(LocalCodingInspectProgress(
@@ -1257,7 +1292,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
               kind: LocalCodingPageBannerKind.needsAttention,
               title: localCodingInspectDoneTitle,
               text: relayText == null
-                  ? '${localCodingVendorName(vendor)} 暂时连不上自定义模型 API，可在卡片上查看原因'
+                  ? _userFacingError(error, '${localCodingVendorName(vendor)} 检测失败，请查看诊断详情')
                   : '${localCodingVendorName(vendor)}：$relayText',
             ),
           ));
@@ -1539,10 +1574,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     // 一行 LCT-… 码,用户不知道下一步(2026-09-16:升级桌面端报 TARGET_IN_USE,
     // 页面没告诉用户要先退出应用)。
     final code = op.errorCode.isEmpty ? 'UNKNOWN' : op.errorCode;
+    final relay = localCodingRelayFailure(code, op.errorDetail);
     return LocalCodingBatchItem(
       status: LocalCodingBatchItemStatus.failed,
       errorCode: code,
-      errorMessage: code.startsWith('LCT-') ? localCodingErrorMessage(code) : '',
+      errorMessage: relay != null
+          ? localCodingRelayFailureSummary(relay, op.errorDetail)
+          : code.startsWith('LCT-') ? localCodingErrorMessage(code) : '',
       errorDetail: op.errorDetail,
     );
   }
@@ -1580,14 +1618,48 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     _setBatch(vendor, batch.withComponent(target, item));
   }
 
-  /// 「打开应用」:CLI 在系统终端于用户主目录按其全局配置启动;桌面端由 Bridge
-  /// 以 open -a 打开。不选项目、不改配置。
-  Future<Object?> openApp(LocalCodingTarget target) async {
+  final _refreshingModels = <LocalCodingTarget, Future<void>>{};
+  final _opening = <LocalCodingTarget>{};
+
+  Future<void> refreshDesktopModels(
+    LocalCodingTarget target, {
+    required Future<bool> Function() confirmDesktopRestart,
+  }) async {
+    final vendor = target.vendor;
+    if (!LocalCodingVendor.profileVendors.contains(vendor) || !target.isDesktop ||
+        _opening.contains(target) || _refreshingModels.containsKey(target) ||
+        state.value?.hasRunningBatch(vendor) == true ||
+        _isBusy(target) || _isBusy(vendor.cliTarget)) {
+      return;
+    }
+    final refresh = _service.refreshDesktopModels(
+      target, confirmDesktopRestart: confirmDesktopRestart,
+    );
+    _refreshingModels[target] = refresh;
     try {
-      await _service.openApp(target);
-      return null;
-    } catch (error) {
-      return error;
+      await refresh;
+    } finally {
+      _refreshingModels.remove(target);
+    }
+  }
+
+  /// Avoid racing two bridge processes writing the same catalog. An explicit
+  /// open always performs its own live check, even after a background failure.
+  Future<LocalCodingLaunchResult> openApp(
+    LocalCodingTarget target, {
+    Future<bool> Function()? confirmDesktopRestart,
+  }) async {
+    _opening.add(target);
+    try {
+      try {
+        final refresh = _refreshingModels[target];
+        if (refresh != null) await refresh;
+      } catch (_) {
+        // Foreground preflight reports its own errors.
+      }
+      return await _service.openApp(target, confirmDesktopRestart: confirmDesktopRestart);
+    } finally {
+      _opening.remove(target);
     }
   }
 

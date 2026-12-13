@@ -1,9 +1,5 @@
 package install
 
-// M3 Task 9: fallback download sources that are reachable from mainland China
-// without a proxy — the community mirror's DMG for Claude Desktop and the
-// npmmirror tarball of the Claude Code host executable.
-
 import (
 	"archive/tar"
 	"archive/zip"
@@ -146,41 +142,25 @@ func TestClaudeDesktopFallsBackToCommunityMirrorDMG(t *testing.T) {
 
 func TestDefaultAssetsCarryMirrorSources(t *testing.T) {
 	t.Parallel()
-	desktops := 0
+	seen := map[string]bool{}
 	for _, asset := range DefaultAssets() {
-		if asset.TargetID != TargetClaudeDesktop || asset.PlatformName() != PlatformMacOS {
-			// The Windows package (MSIX) has its own shape; see
-			// TestDefaultAssetsAreValid.
+		if asset.TargetID != TargetClaudeDesktop {
 			continue
 		}
-		desktops++
-		if asset.Host() != toolMirrorHost || !strings.Contains(asset.Primary().URL, "/macos/universal/") {
-			t.Fatalf("missing universal CDN archive: %s", asset.Primary().URL)
-		}
-		asset.Sources = asset.Sources[1:]
-		if len(asset.Sources) != 4 || asset.Sources[0].Kind != SourceKindOfficial || asset.Sources[0].Layout != LayoutAppBundleZip {
-			t.Fatalf("Claude Desktop %s sources = %+v", asset.Arch, asset.Sources)
-		}
-		for _, mirror := range asset.Sources[1:] {
-			if mirror.Kind != SourceKindCommunityMirror || mirror.Layout != LayoutAppBundleDMG ||
-				!strings.Contains(mirror.URL, "github.com/Wangnov/claude-app-mirror/releases/download/claude-app-v"+LockedClaudeDesktopVersion+"/Claude-mac-universal.dmg") ||
-				mirror.Size != asset.Sources[1].Size || mirror.SHA256 != asset.Sources[1].SHA256 {
-				t.Fatalf("Claude Desktop %s mirror source = %+v", asset.Arch, mirror)
-			}
-			if !contains(DefaultAllowedHosts(), mirror.Host()) {
-				t.Fatalf("mirror host %s not allowed", mirror.Host())
-			}
-		}
+		platform := asset.PlatformName() + "/" + asset.Arch
+		seen[platform] = true
 		if err := asset.Validate(); err != nil {
-			t.Fatalf("Claude Desktop %s asset invalid: %v", asset.Arch, err)
+			t.Fatal(err)
 		}
-		// Fast GitHub proxies first, the crawling direct link last.
-		if hosts := asset.FallbackHosts(); len(hosts) != 3 || hosts[0] != "gh-proxy.com" || hosts[1] != "ghfast.top" || hosts[2] != "github.com" {
-			t.Fatalf("Claude Desktop fallback hosts = %v", hosts)
+		if !asset.claudeOffline() || len(asset.Sources) != 2 || asset.Host() != toolMirrorHost ||
+			!strings.Contains(asset.Primary().URL, "/"+platform+"/") || asset.Primary().Size <= 2<<30 ||
+			asset.Sources[1].Kind != SourceKindOfficial || !strings.HasPrefix(asset.Sources[1].URL, "https://downloads.claude.ai/releases-offline/") ||
+			!strings.Contains(asset.Sources[1].URL, "/"+asset.Arch+"/"+asset.Version+"/") {
+			t.Fatalf("Expected the identical architecture-specific offline package on CDN and publisher: %+v", asset)
 		}
 	}
-	if desktops != 2 {
-		t.Fatalf("expected arm64 and x64 Claude Desktop assets, got %d", desktops)
+	if !seen["macos/arm64"] || !seen["macos/x64"] || !seen["windows/x64"] {
+		t.Fatal(seen)
 	}
 	// Layout / asset consistency: a DMG only fits a bundle asset; the host
 	// layouts never fit a build-time asset.

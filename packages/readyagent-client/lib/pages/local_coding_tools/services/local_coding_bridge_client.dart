@@ -112,7 +112,8 @@ abstract interface class LocalCodingBridgeSession {
     LocalCodingLaunchMode mode,
   });
 
-  Future<LocalCodingLaunchResult> executeLaunch(String planId);
+  Future<LocalCodingLaunchResult> refreshDesktopModels(String planId);
+  Future<LocalCodingLaunchResult> executeLaunch(String planId, {bool restartDesktop = false});
 
   Future<LocalCodingRequirements> requirementsGet(LocalCodingTarget target);
 
@@ -914,10 +915,22 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
   }
 
   @override
-  Future<LocalCodingLaunchResult> executeLaunch(String planId) async {
+  Future<LocalCodingLaunchResult> refreshDesktopModels(String planId) async {
     _requireInitialized();
     return _decodeTyped(
-      await _call('launch.execute', {'plan_id': planId}),
+      await _call('launch.refresh_models', {'plan_id': planId}),
+      LocalCodingLaunchResult.fromJson,
+    );
+  }
+
+  @override
+  Future<LocalCodingLaunchResult> executeLaunch(String planId, {bool restartDesktop = false}) async {
+    _requireInitialized();
+    return _decodeTyped(
+      await _call('launch.execute', {
+        'plan_id': planId,
+        if (restartDesktop) 'restart_desktop': true,
+      }),
       LocalCodingLaunchResult.fromJson,
     );
   }
@@ -1249,12 +1262,20 @@ String _friendlyDomainMessage(String code) {
       return '该服务没有提供模型列表接口，请先在模型服务中配置可用的 Claude 模型。';
     case 'NO_CLAUDE_MODELS':
       return '当前模型服务没有可识别的 Claude 模型。请检查所选 Key 的模型权限，或更换模型服务。';
+    case 'QUIT_FAILED':
+      if (parts[1] == 'CLAUDE_DESKTOP') {
+        return 'Claude 未能正常退出。请保存任务，完全退出 Claude 后再打开。';
+      }
+      return 'Codex 未能正常退出。请保存任务，完全退出 Codex（ChatGPT）后再打开。';
     case 'MODEL_LIST_UNAVAILABLE':
+      if (parts[1] == 'CODEX_DESKTOP') {
+        return '无法更新 Codex 模型列表，也没有可用的缓存。请检查网络和模型服务后重试。';
+      }
       return '暂时无法获取 Claude 模型列表。请检查网络或稍后重试。';
     case 'MODEL_ACCESS_DENIED':
       return '无法使用当前 Key 访问模型列表。请检查授权或更换 Key。';
     case 'MODEL_SETUP_CHANGED':
-      return 'Claude 的本地连接配置未能自动修复，请检查配置文件权限和模型服务凭据。';
+      return '本地连接配置未能自动修复，请检查配置文件权限和模型服务凭据。';
     case 'MODEL_CONFLICT':
       return 'WorkBuddy 已有同名模型，请在模型服务中取消勾选重名项，或在 WorkBuddy 中处理后重试';
     case 'CONFIG_UNAVAILABLE':
@@ -1283,8 +1304,18 @@ String _friendlyDomainMessage(String code) {
       return '当前状态不满足一键修复条件';
     case 'REQUIREMENTS_UNMET':
       return '本机不满足安装要求，请查看系统要求';
+    case 'PARSE_FAILED':
+      return '无法解析本地配置或切换记录，已停止写入，请检查配置文件格式';
+    case 'VERSION_TOO_OLD':
+      return '当前版本不支持此配置，请先升级工具';
+    case 'COMPONENT_MANIFEST_UNTRUSTED':
+      return '运行组件清单未通过安全校验，已停止补装，请检查 Claude 安装来源';
+    case 'COMPONENT_MANIFEST_UNREADABLE':
+      return '无法读取运行组件清单，请检查 Claude 桌面端安装是否完整';
+    case 'COMPONENT_MISSING':
+      return '运行组件缺失或无法校验，请检查安装目录权限后重新检测';
     case 'NOT_CONFIGURED':
-      return '尚未接入 ReadyAgent，先完成一键接入再验证';
+      return '模型服务配置缺失或校验未通过，请重新检测以修复配置';
     case 'PRECONDITION_CHANGED':
       return '配置文件刚被其他程序改动，请重新检测后重试';
     case 'PLAN_EXPIRED':
@@ -1330,10 +1361,11 @@ String _friendlyDomainMessage(String code) {
     case 'DEVICE_MISSING':
     case 'DEVICE_REVOKED':
     case 'SCOPE_DENIED':
-    case 'TOKEN_EXPIRED':
       return '设备授权不可用，请重新接入 ReadyAgent';
+    case 'TOKEN_EXPIRED':
+      return '模型服务身份验证失败，请检查 API Key 是否正确或已过期';
     case 'UNREACHABLE':
-      return '无法连接 ReadyAgent 网关，请检查网络后重试';
+      return '无法连接模型服务，请检查 API 地址、网络和代理设置后重试';
     case 'PROTOCOL_MISMATCH':
       return '网关或工具响应不一致，请重试或联系客服';
     case 'MODEL_DENIED':

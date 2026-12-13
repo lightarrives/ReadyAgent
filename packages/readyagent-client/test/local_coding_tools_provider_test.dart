@@ -8,6 +8,31 @@ import 'package:readyagent_client/pages/local_coding_tools/providers/local_codin
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 void main() {
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 手动打开等待正在进行的检查，失败仍然实时检查并打开', () async {
+      final gate = Completer<void>();
+      final svc = _RecordingOperations()
+        ..snapshot = _snapshot()
+        ..modelRefresh = gate.future;
+      final container = _container(svc);
+      await container.read(localCodingToolsProvider.future);
+      final notifier = container.read(localCodingToolsProvider.notifier);
+      final target = vendor.desktopTarget;
+      Future<void> check() => notifier.refreshDesktopModels(
+          target, confirmDesktopRestart: () async => false);
+      final first = expectLater(check(), throwsStateError);
+      await check();
+      expect(svc.modelRefreshes, 1);
+      final launch = notifier.openApp(target);
+      await Future<void>.delayed(Duration.zero);
+      expect(svc.openAppCalls, 0);
+      gate.completeError(StateError('offline'));
+      await first;
+      expect((await launch).target, target);
+      expect(svc.openAppCalls, 1);
+    });
+  }
+
   test('slow operation polling never overlaps the next timer tick', () async {
     final svc = _RecordingOperations()
       ..snapshot = _snapshot()
@@ -1015,8 +1040,23 @@ class _RecordingOperations implements LocalCodingToolsOperations {
   int restoreCalls = 0;
   LocalCodingTarget? restoredTarget;
 
+  int modelRefreshes = 0;
+  Future<void>? modelRefresh;
+
   @override
-  Future<LocalCodingLaunchResult> openApp(LocalCodingTarget target) async {
+  Future<void> refreshDesktopModels(
+    LocalCodingTarget target, {
+    required Future<bool> Function() confirmDesktopRestart,
+  }) async {
+    modelRefreshes++;
+    await modelRefresh;
+  }
+
+  @override
+  Future<LocalCodingLaunchResult> openApp(
+    LocalCodingTarget target, {
+    Future<bool> Function()? confirmDesktopRestart,
+  }) async {
     openAppCalls++;
     openedTarget = target;
     return LocalCodingLaunchResult(

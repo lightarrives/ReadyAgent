@@ -199,6 +199,21 @@ func (s *Server) handleFrame(ctx context.Context, frame []byte) (Response, bool)
 			return errorResponse(request.ID, CodeNotInitialized, "Bridge not initialized"), true
 		}
 		return s.launchPlan(ctx, request)
+	case "launch.refresh_models":
+		if !s.initialized {
+			return errorResponse(request.ID, CodeNotInitialized, "Bridge not initialized"), true
+		}
+		if s.config.RefreshDesktopModels == nil {
+			return errorResponse(request.ID, CodeMethodNotFound, "Method not found"), true
+		}
+		var params struct {
+			PlanID string `json:"plan_id"`
+		}
+		if decodeStrict(request.Params, &params) != nil || !validOpaqueValue(params.PlanID) {
+			return errorResponse(request.ID, CodeInvalidParams, "Invalid params"), true
+		}
+		result, err := s.config.RefreshDesktopModels(ctx, params.PlanID)
+		return domainResponse(request.ID, result, err), true
 	case "launch.execute":
 		if !s.initialized {
 			return errorResponse(request.ID, CodeNotInitialized, "Bridge not initialized"), true
@@ -271,6 +286,9 @@ func (s *Server) supportedMethods() []string {
 	}
 	if s.config.LaunchPlan != nil {
 		methods = append(methods, "launch.plan")
+	}
+	if s.config.RefreshDesktopModels != nil {
+		methods = append(methods, "launch.refresh_models")
 	}
 	if s.config.LaunchExecute != nil {
 		methods = append(methods, "launch.execute")
@@ -663,7 +681,7 @@ func (s *Server) launchExecute(ctx context.Context, request Request) (Response, 
 	if s.config.LaunchExecute == nil {
 		return errorResponse(request.ID, CodeMethodNotFound, "Method not found"), true
 	}
-	result, err := s.config.LaunchExecute(ctx, params.PlanID)
+	result, err := s.config.LaunchExecute(ctx, params)
 	return domainResponse(request.ID, result, err), true
 }
 

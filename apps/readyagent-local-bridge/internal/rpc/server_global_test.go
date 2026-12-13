@@ -33,7 +33,7 @@ func TestServerAcceptsGlobalSwitchVerifyScopeAndHomeLaunch(t *testing.T) {
 			launches = append(launches, params)
 			return map[string]string{"launch_plan_id": "plan"}, nil
 		},
-		LaunchExecute:      func(context.Context, string) (any, error) { return nil, nil },
+		LaunchExecute:      func(context.Context, LaunchExecuteParams) (any, error) { return nil, nil },
 		ProjectGrantCreate: func(context.Context, ProjectGrantCreateParams) (any, error) { return nil, nil },
 	})
 	input := strings.Join([]string{
@@ -112,5 +112,37 @@ func TestServerConfigWriteFailuresCarryTheDomainCode(t *testing.T) {
 	// An unclassified failure stays opaque.
 	if responses[2].Error == nil || responses[2].Error.Code != CodeInternalError {
 		t.Fatalf("config.restore error = %+v", responses[2].Error)
+	}
+}
+
+func TestBackgroundModelRefreshCannotOpenOrRestart(t *testing.T) {
+	calls := 0
+	server := NewServer(Config{
+		BridgeVersion: "test", Platform: "macos", Arch: "arm64",
+		LaunchExecute: func(context.Context, LaunchExecuteParams) (any, error) {
+			t.Fatal("background RPC dispatched as launch")
+			return nil, nil
+		},
+		RefreshDesktopModels: func(_ context.Context, id string) (any, error) {
+			calls++
+			if id != "plan" {
+				t.Fatal("unexpected plan")
+			}
+			return map[string]string{"state": "models_checked"}, nil
+		},
+	})
+	input := strings.Join([]string{
+		validInitialize("init"),
+		`{"jsonrpc":"2.0","id":1,"method":"launch.refresh_models","params":{"plan_id":"plan"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"launch.refresh_models","params":{"plan_id":"plan","restart_desktop":true}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"launch.refresh_models","params":{}}`,
+	}, "\n") + "\n"
+	var stdout bytes.Buffer
+	if err := server.Serve(context.Background(), strings.NewReader(input), &stdout); err != nil {
+		t.Fatal(err)
+	}
+	replies := decodeResponses(t, stdout.String())
+	if len(replies) != 4 || !strings.Contains(string(replies[0].Result), "launch.refresh_models") || calls != 1 || replies[1].Error != nil || replies[2].Error == nil || replies[3].Error == nil {
+		t.Fatalf("calls=%d responses=%s", calls, stdout.String())
 	}
 }
