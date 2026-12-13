@@ -208,24 +208,34 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 | Sparkle 签名工具 | Pods 自带 | 路径 `macos/Pods/Sparkle/bin/sign_update` |
 | EdDSA 私钥 | macOS Keychain | 名为 "Private key for signing Sparkle updates"，见下方迁移说明 |
 
-### 社区版 GitHub Release 自动更新
+### 社区版自动更新（阿里云优先，GitHub 兜底）
 
-从包含更新入口的首个社区版起，桌面侧栏会检查 GitHub 最新正式 Release，按本机架构下载更新。已发布的 1.0.5 用户需要先手动安装一次。客户端按 pubspec 的整数构建号判断是否升级，每个新版都应递增构建号。
+桌面侧栏先读国内 CDN 上的签名清单 `https://file.zbwork.cn/readyagent/desktop/appcast-<platform>-<arch>.xml`，请求带时间参数绕过 CDN 缓存；读不到时再读 GitHub 最新正式 Release。客户端按 pubspec 的整数构建号判断是否升级，每个新版都应递增构建号。Mac 与 Windows 都按下面四步发布，少一步国内用户就看不到新版。
 
-在对应发布版本的 `apps/readyagent-app` 目录执行以下命令。请传入完成最终签名和公证的 DMG，Windows 则传入最终生成的 EXE。文件名中的版本需与本次构建的 pubspec 一致。
+1. 递增 `pubspec.yaml` 的构建号，完成最终签名、公证后得到安装包。
+2. 在对应发布版本的 `apps/readyagent-app` 目录生成清单。请传入完成最终签名和公证的 DMG，Windows 则传入最终生成的 EXE。文件名中的版本需与本次构建的 pubspec 一致。
 
-```sh
-node scripts/community_update_feed.mjs /path/to/ReadyAgent_1.0.6_macos_arm64.dmg
-node scripts/community_update_feed.mjs /path/to/ReadyAgent_1.0.6_macos_x64.dmg
-```
+   ```sh
+   node scripts/community_update_feed.mjs /path/to/ReadyAgent_1.0.6_macos_arm64.dmg
+   node scripts/community_update_feed.mjs /path/to/ReadyAgent_1.0.6_macos_x64.dmg
+   ```
 
-Windows 发布机使用自己的 Ed25519 PEM 私钥。
+   Windows 发布机使用自己的 Ed25519 PEM 私钥。
 
-```powershell
-node scripts/community_update_feed.mjs .\ReadyAgent_1.0.6_windows_x64.exe C:\signing\windows-update.pem
-```
+   ```powershell
+   node scripts/community_update_feed.mjs .\ReadyAgent_1.0.6_windows_x64.exe C:\signing\windows-update.pem
+   ```
 
-脚本在安装包旁生成 `appcast-macos-arm64.xml`、`appcast-macos-x64.xml` 或 `appcast-windows-x64.xml`。在 `lightarrives/ReadyAgent` 的同一个版本标签（如 `v1.0.6`）下，先上传安装包，再上传对应清单，并在对外发布时将该 Release 设为 Latest。各架构可以分批上传，对应清单就绪后该架构的用户才会看到新版。修改安装包后要重新生成清单。
+   旧版不能再用、必须升级时，加上 `--min-build=<构建号>`（如 `--min-build=10600`）。构建号低于它的客户端会弹出不能关闭的升级窗口，只能下载并重启安装。不加则照常在侧栏提示「点击升级」。
+
+3. 脚本在安装包旁生成 `appcast-macos-arm64.xml`、`appcast-macos-x64.xml` 或 `appcast-windows-x64.xml`。在 `lightarrives/ReadyAgent` 的同一个版本标签（如 `v1.0.6`）下，先上传安装包，再上传对应清单，并在对外发布时将该 Release 设为 Latest。各架构可以分批上传。修改安装包后要重新生成清单。
+4. 等下面的 R2 同步完成（或在 Actions 里手动运行），在存有阿里云钥匙串凭据的 Mac 上运行：
+
+   ```sh
+   python3 ~/.codex/skills/readyagent-oss-mirror/scripts/desktop.py
+   ```
+
+   脚本核对 GitHub Release 的 SHA-256 和大小，依次上传安装包、官网渠道清单和升级清单到 `readyagent/desktop/`，升级清单只改下载地址、签名不变，每一步都从 CDN 核验。Windows 机器打完包后，请在 Mac 上执行这一步；OSS 密钥只留在 Mac 钥匙串里，不放进仓库、GitHub Secrets 或日志。
 
 官网安装包由 [Sync desktop installers to R2](https://github.com/lightarrives/ReadyAgent/actions/workflows/sync-desktop-releases.yml) 自动同步。发布正式 Release 后，流程按版本号分别选择 Mac Apple Silicon、Mac Intel 和 Windows x64 最新的安装包，核对 GitHub 的 SHA-256 并检查公开下载地址后才更新该架构的官网链接。草稿和预发布版本会跳过。晚些时候补传的安装包由每半小时的补查接入，也可以在 Actions 中点 **Run workflow** 立即同步。
 

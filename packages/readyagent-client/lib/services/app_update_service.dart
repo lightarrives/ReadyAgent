@@ -52,12 +52,16 @@ class AppUpdateService {
   static const _releases =
       'https://github.com/lightarrives/ReadyAgent/releases';
 
+  /// 国内 CDN 上的升级清单和安装包，发版后由 OSS 同步脚本发布（见
+  /// apps/readyagent-app/CLAUDE.md「发版：升级清单」）。先查这里，失败再查 GitHub。
+  static const mirror = 'https://file.zbwork.cn/readyagent/desktop/';
+
   final Dio _dio;
 
   static String appcastUrl() {
     final platform = _currentPlatform();
     if (AppConfig.communityEdition) {
-      return '$_releases/latest/download/appcast-$platform-${_currentArch()}.xml';
+      return '${mirror}appcast-$platform-${_currentArch()}.xml';
     }
     return '${AppConfig.apiUrl()}/app/appcast?platform=$platform&channel=stable';
   }
@@ -113,8 +117,37 @@ class AppUpdateService {
       return null;
     }
     final filename = 'appcast-$platform-$arch.xml';
-    final response = await _dio.get<String>(
+    // CDN 不按源站的缓存头过期，每次请求带上时间参数直接取最新清单。
+    final sources = [
+      '$mirror$filename?r=${DateTime.now().millisecondsSinceEpoch}',
       '$_releases/latest/download/$filename',
+    ];
+    Object? lastError;
+    for (final source in sources) {
+      try {
+        return await _communityFeed(source,
+            platform: platform,
+            arch: arch,
+            filename: filename,
+            currentVersion: currentVersion,
+            currentBuild: currentBuild);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError!;
+  }
+
+  Future<AppUpdateInfo> _communityFeed(
+    String source, {
+    required String platform,
+    required String arch,
+    required String filename,
+    required String currentVersion,
+    required String currentBuild,
+  }) async {
+    final response = await _dio.get<String>(
+      source,
       options: Options(
         responseType: ResponseType.plain,
         validateStatus: (status) => status == 200 || status == 404,
@@ -122,6 +155,9 @@ class AppUpdateService {
     );
     // Each platform publishes independently. Older releases have no feed.
     if (response.statusCode == 404) {
+      if (source.startsWith(mirror)) {
+        throw const FormatException('国内升级清单尚未发布');
+      }
       return AppUpdateInfo(
         currentVersion: currentVersion,
         currentBuildNumber: currentBuild,
@@ -148,10 +184,14 @@ class AppUpdateService {
     }
     final release = '$_releases/download/v$version';
     final extension = platform == 'windows' ? 'exe' : 'dmg';
-    final artifact =
-        '$release/ReadyAgent_${version}_${platform}_$arch.$extension';
+    final name = 'ReadyAgent_${version}_${platform}_$arch.$extension';
     final enclosure = item?.getElement('enclosure');
-    if (enclosure?.getAttribute('url') != artifact ||
+    final url = enclosure?.getAttribute('url') ?? '';
+    // GitHub 清单指向 GitHub 安装包；国内清单指向同一个文件在 CDN 上按摘要命名的副本。
+    final mirrored = RegExp(
+      '^${RegExp.escape('${mirror}v$version/')}[a-f0-9]{64}/${RegExp.escape(name)}\$',
+    ).hasMatch(url);
+    if ((url != '$release/$name' && !mirrored) ||
         (int.tryParse(enclosure?.getAttribute('length') ?? '') ?? 0) <= 0 ||
         base64Decode(
               enclosure?.getAttribute('edSignature', namespace: sparkle) ?? '',
@@ -159,16 +199,35 @@ class AppUpdateService {
             64) {
       throw const FormatException('更新清单与当前平台的安装包不匹配');
     }
+    final available = BigInt.parse(build) > BigInt.parse(currentBuild);
     return AppUpdateInfo(
       currentVersion: currentVersion,
       currentBuildNumber: currentBuild,
       latestVersion: version,
       latestBuildNumber: build,
-      isUpdateAvailable: BigInt.parse(build) > BigInt.parse(currentBuild),
-      downloadUrl: artifact,
-      appcastUrl: '$release/$filename',
+      isUpdateAvailable: available,
+      isForced: available &&
+          isCriticalFor(item, currentBuild: currentBuild, namespace: sparkle),
+      downloadUrl: url,
+      appcastUrl: source.startsWith(mirror)
+          ? '$mirror$filename'
+          : '$release/$filename',
       appcastXml: response.data,
     );
+  }
+
+  /// Sparkle 的 `<sparkle:criticalUpdate sparkle:version="构建号"/>`：
+  /// 当前构建号低于它就必须升级；不写构建号表示所有旧版都必须升级。
+  static bool isCriticalFor(XmlElement? item,
+      {required String currentBuild, required String namespace}) {
+    final critical = item?.getElement('criticalUpdate', namespace: namespace);
+    if (critical == null) return false;
+    final minimum = critical.getAttribute('version', namespace: namespace);
+    if (minimum == null || minimum.trim().isEmpty) return true;
+    final min = BigInt.tryParse(minimum.trim());
+    final current = BigInt.tryParse(currentBuild);
+    if (min == null || current == null) return false;
+    return current < min;
   }
 }
 

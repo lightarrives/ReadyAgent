@@ -46,5 +46,12 @@ for (const target of ['windows-x64', 'macos-arm64', 'macos-x64']) {
     const signature = Buffer.from(/sparkle:edSignature="([^"]+)"/.exec(xml)[1], 'base64');
     assert(verify(null, bytes, publicKey, signature));
     assert.equal(xml.includes('/READYAGENTUPDATE=1'), windows);
+    assert(!xml.includes('criticalUpdate'));
+
+    execFileSync(process.execPath, [join(root, 'scripts/community_update_feed.mjs'), artifact, keyFile, '--min-build=10600']);
+    const forced = readFileSync(join(root, 'appcast-' + target + '.xml'), 'utf8');
+    assert(forced.includes('<sparkle:criticalUpdate sparkle:version="10600"></sparkle:criticalUpdate>'));
+    assert.throws(() => execFileSync(process.execPath,
+        [join(root, 'scripts/community_update_feed.mjs'), artifact, keyFile, '--min-build=10800'], {stdio:'pipe'}));
   });
 }

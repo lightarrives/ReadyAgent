@@ -6,6 +6,7 @@ import 'package:readyagent_client/services/app_update_service.dart';
 import 'package:readyagent_client/services/desktop_update_service.dart';
 import 'package:readyagent_ui/readyagent_ui.dart';
 
+import 'forced_update_dialog.dart';
 import 'sidebar_update_controller.dart';
 import 'sidebar_update_event.dart';
 import 'sidebar_update_install_command.dart';
@@ -30,6 +31,11 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   int _updateRevision = 0;
   StreamSubscription<Map<String, dynamic>>? _updateEventSub;
   bool _restartDialogVisible = false;
+
+  /// 强制升级：弹窗显示期间跟着侧栏的升级状态刷新。
+  final _forcedStatus =
+      ValueNotifier<(SidebarUpdateState?, double?)>((null, null));
+  bool _forcedDialogVisible = false;
   late final _installCommand = SidebarUpdateInstallCommand(
     controller: _update,
     install: () => DesktopUpdateService.installPendingUpdate(restartWhenReady: true),
@@ -59,6 +65,7 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   void dispose() {
     _pollTimer?.cancel();
     _updateEventSub?.cancel();
+    _forcedStatus.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -77,6 +84,7 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
     update();
     if (_update.snapshot == before) return;
     _updateRevision++;
+    _forcedStatus.value = (_update.stage, _update.progress);
     setState(() {});
   }
 
@@ -131,6 +139,10 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
           latestBuildNumber: info.latestBuildNumber,
         ),
       );
+      if ((PlatformUtils.isMacOS || PlatformUtils.isWindows) &&
+          info.isForced) {
+        unawaited(_showForcedUpdate(info));
+      }
       // 自动下载只在 available 时触发；failed 状态不自动重试，避免
       // "下载中→失败→又显示新版本发布了→点击又失败"的循环。
       if ((PlatformUtils.isMacOS || PlatformUtils.isWindows) &&
@@ -187,6 +199,8 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   }
 
   Future<void> _promptRestart() async {
+    // 强制升级弹窗里已经有重启按钮，不再叠一个可以选「稍后」的确认框。
+    if (_forcedDialogVisible) return;
     if (!mounted || _restartDialogVisible || !_update.claimRestartPrompt()) {
       return;
     }
@@ -207,6 +221,24 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
       await _executeInstall();
     } finally {
       _restartDialogVisible = false;
+    }
+  }
+
+  Future<void> _showForcedUpdate(AppUpdateInfo info) async {
+    if (_forcedDialogVisible || !mounted) return;
+    _forcedDialogVisible = true;
+    _forcedStatus.value = (_update.stage, _update.progress);
+    try {
+      await showForcedUpdateDialog(
+        context,
+        version: info.latestVersion,
+        downloadUrl: info.downloadUrl,
+        status: _forcedStatus,
+        onDownload: () => unawaited(_checkForUpdatesFromSidebar()),
+        onInstall: () => unawaited(_executeInstall()),
+      );
+    } finally {
+      _forcedDialogVisible = false;
     }
   }
 
