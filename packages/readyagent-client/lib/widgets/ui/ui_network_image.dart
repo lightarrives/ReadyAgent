@@ -138,9 +138,9 @@ class _UiNetworkImageState extends State<UiNetworkImage> {
         ),
       );
 
-  Widget _buildImage(Map<String, String>? headers, {String? fallback}) {
+  Widget _buildImage(Map<String, String>? headers) {
     final image = CachedNetworkImage(
-      imageUrl: fallback ?? _resourceUrl,
+      imageUrl: _resourceUrl,
       width: widget.width,
       height: widget.height,
       fit: widget.fit,
@@ -154,10 +154,6 @@ class _UiNetworkImageState extends State<UiNetworkImage> {
       placeholder: (ctx, url) =>
           widget.placeholderBuilder?.call(ctx, url) ?? _defaultPlaceholder(),
       errorWidget: (ctx, url, error) {
-        final alternate = CommunityResources.skillFallback(url);
-        if (fallback == null && alternate != null) {
-          return _buildImage(const {}, fallback: alternate);
-        }
         return widget.errorBuilder?.call(ctx, url, error) ?? _defaultPlaceholder();
       },
     );

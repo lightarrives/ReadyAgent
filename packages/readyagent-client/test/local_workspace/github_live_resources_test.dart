@@ -1,5 +1,6 @@
-// Explicit live verification: real GitHub Pages, no Bus/mock server.
+// Explicit live verification: real domestic skill and employee CDN, no Bus/mock server.
 import 'dart:convert';
+import 'package:readyagent_client/pages/skills/services/skill_example_artifact.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
@@ -25,7 +26,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const live = bool.fromEnvironment('VERIFY_GITHUB');
   test(
-      'all live GitHub images and packages use anonymous trusted hosts',
+      'all live official images and packages use anonymous trusted hosts',
       () => HttpOverrides.runWithHttpOverrides(() async {
             SharedPreferences.setMockInitialValues({});
             final audit = <Map<String, Object?>>[];
@@ -37,7 +38,9 @@ void main() {
                   connectTimeout: const Duration(seconds: 8),
                   receiveTimeout: const Duration(seconds: 15)));
               dio.interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
-                expect(o.uri.host == 'lightarrives.github.io', true);
+                expect(o.uri.host, 'file.zbwork.cn');
+                expect(o.uri.origin, Uri.parse(base).origin);
+                expect(o.uri.path, startsWith(Uri.parse(base).path));
                 expect(o.method, 'GET');
                 expect(
                     o.headers.keys
@@ -65,8 +68,9 @@ void main() {
               final skillClient = CommunitySkillCatalog(dio: skillDio);
               final data = await skillClient.fetch();
               final rows = (data['items'] as List).cast<Map>();
-              expect(employees.length, 20);
-              expect(rows.length, 81);
+              expect(employees, isNotEmpty);
+              expect(rows, isNotEmpty);
+              expect(rows.length, data['total']);
               final ids = rows.map((r) => r['skill_uuid']).toSet();
               for (final e in employees) {
                 expect(ids.containsAll(e['skill_uuids'] as List), true);
@@ -76,10 +80,19 @@ void main() {
                 for (final s in rows) s['icon_url'] as String? ?? ''
               }..remove('');
               await batches(images.toList(), (url) async {
-                final response = await skillDio.get<List<int>>(url,
+                if (url.startsWith('asset://')) return;
+                final dio = url.startsWith(CommunityResources.agentsBaseUrl)
+                    ? employeeDio
+                    : skillDio;
+                final response = await dio.get<List<int>>(url,
                     options: Options(responseType: ResponseType.bytes));
-                expect(sha256.convert(response.data!).toString(),
-                    Uri.parse(url).pathSegments.last.split('.').first);
+                expect(
+                    sha256.convert(response.data!).toString(),
+                    Uri.parse(url)
+                        .pathSegments
+                        .expand((s) => s.split('.'))
+                        .singleWhere(
+                            (s) => RegExp(r'^[0-9a-f]{64}$').hasMatch(s)));
                 final codec = await ui
                     .instantiateImageCodec(Uint8List.fromList(response.data!));
                 final frame = await codec.getNextFrame();
@@ -102,14 +115,39 @@ void main() {
                 expect((parsed['prompt'] as String).trim().isNotEmpty, true);
               });
               counts['packages'] = rows.length;
+              final dir = await Directory.systemTemp
+                  .createTemp('readyagent-live-examples-');
+              addTearDown(() => dir.delete(recursive: true));
+              const previews = {
+                'fredtalk': 'T01j',
+                'hyperframes': 'ai-answer-rank',
+                'claude-video-editing-skills': 'depth-type',
+                'motiongit': '605',
+              };
+              for (final entry in previews.entries) {
+                final row = rows.singleWhere((row) => row['code'] == entry.key);
+                expect(row['example_code'], entry.key);
+                final example = await SkillExampleArtifact.load(entry.key,
+                    dio: skillDio,
+                    cacheDirectory: dir,
+                    offlineFallback: false,
+                    published: row['example_code'] != null);
+                final item = example!.library!.items
+                    .singleWhere((i) => i.id == entry.value);
+                final cover = await example.bundle!.load(item.poster!);
+                expect(cover.lengthInBytes, greaterThan(0));
+                final video = await example.bundle!.load(item.video!.asset);
+                expect(video.getUint32(4), 0x66747970, reason: entry.key);
+              }
+              counts['videoPreviews'] = previews.length;
               counts['status'] = 'passed';
               expect(
                   audit
-                      .where((e) =>
-                          (e['path'] as String).startsWith('/skills/packages/'))
+                      .where((e) => (e['path'] as String).startsWith(
+                          '${Uri.parse(CommunityResources.skillsBaseUrl).path}packages/'))
                       .length,
-                  81);
-              debugPrint('Live GitHub verification passed: $counts');
+                  rows.length);
+              debugPrint('Live resource verification passed: $counts');
             } finally {
               await File('/tmp/github-live-resource-audit.json').writeAsString(
                   const JsonEncoder.withIndent('  ')

@@ -268,12 +268,15 @@ int wmain(int argc, wchar_t** argv) {
       if (arg == L"--network") { network = true; continue; }
       check(i + 1 < argc); std::wstring value = argv[++i];
       if (arg == L"--broker-port") { port = std::stoi(value); check(port > 0 && port <= 65535); }
-      else if (arg == L"--read" || arg == L"--directory-metadata" || arg == L"--write" || arg == L"--deny") {
+      else if (arg == L"--read" || arg == L"--directory-metadata" || arg == L"--write" || arg == L"--deny" || arg == L"--deny-write") {
         check(fs::path(value).is_absolute() && (arg == L"--deny" || fs::exists(value)));
         DWORD rights = arg == L"--read" ? (FILE_GENERIC_READ | FILE_GENERIC_EXECUTE) : (FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE);
+        // Deny mutations even under an inherited writable home grant, but
+        // preserve SYNCHRONIZE and READ_CONTROL for readers and executables.
+        if (arg == L"--deny-write") rights = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE;
         const bool directoryOnly = arg == L"--directory-metadata";
         if (directoryOnly) { check(fs::is_directory(value)); rights = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE; }
-        grants.push_back({(arg == L"--deny" ? fs::weakly_canonical(value) : fs::canonical(value)).wstring(), rights, arg == L"--deny" ? DENY_ACCESS : GRANT_ACCESS, directoryOnly});
+        grants.push_back({(arg == L"--deny" ? fs::weakly_canonical(value) : fs::canonical(value)).wstring(), rights, (arg == L"--deny" || arg == L"--deny-write") ? DENY_ACCESS : GRANT_ACCESS, directoryOnly});
       } else if (arg == L"--processes") { maxProcesses = std::stoul(value); check(maxProcesses > 0 && maxProcesses <= 64); }
       else if (arg == L"--memory-mb") { const auto n = std::stoul(value); check(n > 0 && n <= 2048); memory = static_cast<SIZE_T>(n) * 1024 * 1024; }
       else if (arg == L"--cpu-seconds") { const auto n = std::stoul(value); check(n > 0 && n <= 900); cpu = static_cast<LONGLONG>(n) * 10000000; }

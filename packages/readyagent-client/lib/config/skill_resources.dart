@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'community_resources.dart';
 
-/// The two origins serve the same publication. Custom origins stay isolated.
+/// Fetch only from the configured skill origin. Keep verified offline copies.
 class SkillResources {
   static Dio client() => Dio(BaseOptions(
         baseUrl: CommunityResources.skillsBaseUrl,
@@ -17,27 +17,6 @@ class SkillResources {
         connectTimeout: const Duration(seconds: 5),
         receiveTimeout: const Duration(seconds: 15),
       ));
-
-  static Future<T> fromOrigins<T>(
-      String url, Future<T> Function(String) read) async {
-    try {
-      return await read(url);
-    } catch (_) {
-      final fallback = CommunityResources.skillFallback(url);
-      if (fallback == null) rethrow;
-      return read(fallback);
-    }
-  }
-
-  /// 目录地址每小时换一个参数。下载域名的 CDN 不遵守源站的 5 分钟缓存头，
-  /// 同一个地址会一直返回旧目录；换了参数就会回源取最新的。本地缓存的键不带参数。
-  static String fresh(String url, int now) {
-    final uri = Uri.parse(url);
-    return uri.replace(queryParameters: {
-      ...uri.queryParameters,
-      'r': '${now ~/ const Duration(hours: 1).inMilliseconds}'
-    }).toString();
-  }
 
   static Future<T> index<T>(
     Dio dio,
@@ -57,12 +36,13 @@ class SkillResources {
       try {
         prefs = await SharedPreferences.getInstance();
         final record = jsonDecode(prefs.getString(key) ?? 'null');
-        if (record == null && CommunityResources.skillFallback(url) != null) {
+        if (record == null &&
+            url.startsWith(CommunityResources.defaultSkillsUrl)) {
           final prefix = path == 'catalog/v1/skills.json'
               ? 'community_skills_collection_v2'
               : 'skill_examples_v2';
           final legacy =
-              prefs.getString('$prefix.${CommunityResources.githubSkills}');
+              prefs.getString('$prefix.${CommunityResources.legacySkillsUrl}');
           if (legacy != null) {
             previous = await parse(
                 Map<String, dynamic>.from(jsonDecode(legacy) as Map));
@@ -86,45 +66,33 @@ class SkillResources {
       return previous;
     }
     try {
-      final data = await fromOrigins(url, (source) async {
-        final conditional =
-            saved != null && savedOrigin == source && etag != null;
-        final response = await dio.get(fresh(source, now),
-            options: Options(
-                followRedirects: false,
-                headers: conditional ? {'If-None-Match': etag} : null,
-                validateStatus: (s) => s == 200 || (conditional && s == 304)));
-        if (response.statusCode == 304 && conditional) {
-          return (
-            raw: saved,
-            parsed: previous as T,
-            source: source,
-            etag: etag
-          );
-        }
+      final conditional = saved != null && savedOrigin == url && etag != null;
+      final response = await dio.get(CommunityResources.freshIndex(url, now),
+          options: Options(
+              followRedirects: false,
+              headers: conditional ? {'If-None-Match': etag} : null,
+              validateStatus: (s) => s == 200 || (conditional && s == 304)));
+      final Map<String, dynamic> raw;
+      final T parsed;
+      if (response.statusCode == 304 && conditional) {
+        raw = saved;
+        parsed = previous as T;
+      } else {
         final body = response.data;
-        final result = Map<String, dynamic>.from(
+        raw = Map<String, dynamic>.from(
             (body is String ? jsonDecode(body) : body) as Map);
-        return (
-          raw: result,
-          parsed: await parse(result),
-          source: source,
-          etag: response.headers.value('etag')
-        );
-      });
+        parsed = await parse(raw);
+        etag = response.headers.value('etag');
+      }
       if (prefs != null) {
         try {
           await prefs.setString(
               key,
-              jsonEncode({
-                'checked': now,
-                'data': data.raw,
-                'etag': data.etag,
-                'source': data.source
-              }));
+              jsonEncode(
+                  {'checked': now, 'data': raw, 'etag': etag, 'source': url}));
         } catch (_) {}
       }
-      return data.parsed;
+      return parsed;
     } catch (_) {
       if (previous == null) rethrow;
       return previous;
@@ -167,30 +135,27 @@ class SkillResources {
         }
       } on FileSystemException {/* Cache miss. */}
     }
-    final data = await fromOrigins(url, (source) async {
-      final response = await dio.get<ResponseBody>(source,
-          options: Options(
-            followRedirects: false,
-            responseType: ResponseType.stream,
-            receiveTimeout: const Duration(minutes: 2),
-          ));
-      if (response.statusCode != null && response.statusCode != 200) {
-        await response.data!.stream.drain<void>();
-        throw const FormatException('资源下载响应无效');
+    final response = await dio.get<ResponseBody>(url,
+        options: Options(
+          followRedirects: false,
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(minutes: 2),
+        ));
+    if (response.statusCode != null && response.statusCode != 200) {
+      await response.data!.stream.drain<void>();
+      throw const FormatException('资源下载响应无效');
+    }
+    final buffer = BytesBuilder(copy: false);
+    await for (final chunk in response.data!.stream) {
+      if (buffer.length + chunk.length > limit) {
+        throw const FormatException('资源文件过大');
       }
-      final buffer = BytesBuilder(copy: false);
-      await for (final chunk in response.data!.stream) {
-        if (buffer.length + chunk.length > limit) {
-          throw const FormatException('资源文件过大');
-        }
-        buffer.add(chunk);
-      }
-      final data = buffer.takeBytes();
-      if (sha256.convert(data).toString() != digest) {
-        throw const FormatException('资源文件校验失败');
-      }
-      return data;
-    });
+      buffer.add(chunk);
+    }
+    final data = buffer.takeBytes();
+    if (sha256.convert(data).toString() != digest) {
+      throw const FormatException('资源文件校验失败');
+    }
     if (file != null) {
       Directory? stage;
       try {

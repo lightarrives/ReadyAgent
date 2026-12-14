@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:readyagent_client/config/app_config.dart';
 import 'package:readyagent_client/pages/local_workspace/local_workspace_app.dart';
 import 'package:readyagent_client/pages/local_workspace/services/local_workspace_store.dart';
+import 'package:readyagent_client/pages/local_workspace/services/community_runtime.dart';
 import 'package:readyagent_client/routes/route_paths.dart';
 import 'package:readyagent_ui/utils/platform_utils.dart';
 import 'package:readyagent_client/services/appearance_controller.dart';
@@ -42,6 +44,9 @@ Future<void> startCommunityWorkspace() async {
   await AppearanceController.instance.initialize();
   await WindowController.instance.init(hasToken: true);
   runApp(CommunityWorkspaceApp(startGuide: startGuide));
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(CommunityRuntime.sweepSkillCache());
+  });
 }
 
 class CommunityWorkspaceApp extends StatelessWidget {

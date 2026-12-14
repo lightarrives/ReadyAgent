@@ -58,6 +58,14 @@ class CommunityRuntime {
     }
   }
 
+  static Future<void> sweepSkillCache() async {
+    try {
+      await _queryComponent(['--skill-cache', 'sweep'], '暂时无法整理技能缓存');
+    } catch (_) {
+      // Maintenance must never block startup. Retry on the next launch.
+    }
+  }
+
   static Future<Map> _queryComponent(List<String> args, String failure) async {
     final process = await _startComponent(args);
     try {
@@ -66,7 +74,9 @@ class CommunityRuntime {
         process.stdout.transform(utf8.decoder).join(),
         process.stderr.drain<void>().then((_) => ''),
         process.exitCode,
-      ]).timeout(const Duration(seconds: 22));
+      ]).timeout(args.first == '--skill-cache'
+          ? const Duration(minutes: 3)
+          : const Duration(seconds: 22));
       if (results[2] != 0) throw LocalModelException(failure);
       return jsonDecode(results.first as String) as Map;
     } finally {
@@ -84,10 +94,13 @@ class CommunityRuntime {
         includeParentEnvironment: false,
         environment: {
           for (final key in [
-            'HOME', 'PATH', 'APPDATA', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
-            'OPENAI_API_KEY', 'OPENAI_BASE_URL','ANTHROPIC_API_KEY','ANTHROPIC_BASE_URL',
-            'ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','HTTP_PROXY','HTTPS_PROXY','NO_PROXY',
-
+            'HOME', 'PATH', 'APPDATA',
+            if (arguments.firstOrNull != '--skill-cache') ...[
+              'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
+              'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY',
+              'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN',
+              'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+            ],
             'USERPROFILE',
             'SystemRoot',
             'WINDIR',

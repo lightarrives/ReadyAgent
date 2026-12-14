@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'dart:convert';
+import 'package:readyagent_client/config/community_resources.dart';
 import 'package:readyagent_client/pages/local_workspace/services/community_runtime.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:readyagent_client/pages/local_workspace/local_workspace_controller.dart';
@@ -20,6 +21,35 @@ Map<String, dynamic> employee(String id) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test(
+      'employee catalog uses only the domestic CDN and migrates old avatars on failure',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'community_employee_catalog_github_v2.${CommunityResources.legacyAgentsUrl}':
+          jsonEncode([
+        {
+          ...employee('old'),
+          'avatar_url':
+              '${CommunityResources.legacyAgentsUrl}assets/agents/avatar.png'
+        }
+      ])
+    });
+    final dio = Dio(BaseOptions(baseUrl: CommunityResources.agentsBaseUrl));
+    final requests = <Uri>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options.uri);
+      expect(options.followRedirects, isFalse);
+      handler.reject(DioException(requestOptions: options));
+    }));
+    final rows =
+        await CommunityEmployeeCatalog(dio: dio, offlineFallback: true).fetch();
+    expect(requests.single.host, 'file.zbwork.cn');
+    expect(
+        requests.single.path, '/readyagent/agents/catalog/v1/employees.json');
+    expect(requests.single.queryParameters['r'], isNotEmpty);
+    expect(rows.single['avatar_url'],
+        'https://file.zbwork.cn/readyagent/agents/assets/agents/avatar.png');
+  });
   test('anonymous static snapshot caches the complete official catalog',
       () async {
     final dio = Dio(BaseOptions(baseUrl: 'https://catalog.example'));

@@ -1,0 +1,38 @@
+[
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/LICENSE",
+    "sha256": "b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d",
+    "size": 1063,
+    "name": "LICENSE"
+  },
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/README.md",
+    "sha256": "329373481008c7c38654aff8ecdcf0163c211557cc7ba8e2ef6f2f84b4f75ec8",
+    "size": 1998,
+    "name": "README.md"
+  },
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/vocabulary.txt",
+    "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+    "size": 459861,
+    "name": "vocabulary.txt"
+  },
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/config.json",
+    "sha256": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+    "size": 2370,
+    "name": "config.json"
+  },
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/tokenizer.json",
+    "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    "size": 2203239,
+    "name": "tokenizer.json"
+  },
+  {
+    "url": "https://file.zbwork.cn/readyagent/skills/runtime/faster-whisper-small/536b0662742c/model.bin",
+    "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+    "size": 483546902,
+    "name": "model.bin"
+  }
+]

@@ -13,7 +13,9 @@ import { CommandTimeoutError, PartialStopError, runOwnedCommand } from './proces
 import type { ActiveLocalRun } from './supervisor.js';
 import { LocalError } from './ledger.js';
 import { writeWorkspaceBytes } from './workspace-files.js';
-import { ensureComponent, shellComponents, componentStaging } from './optional-runtime.js';
+import { ensureComponent, shellComponents, components } from './optional-runtime.js';
+import { componentStaging, cacheRoot, useCache } from './component-cache.js';
+import { videoEnvironment, type VideoComponent } from './video-components.js';
 import { skillRuntime } from './skill-runtime.js';
 import { pptxQualityFeedback } from './deck-quality.js';
 
@@ -60,7 +62,7 @@ export function localTools(opts: LocalToolOptions): DesktopTool[] {
       // These fixed scripts use only Node built-ins. On Windows, granting the
       // dependency tree propagates ACLs through every package on each file call.
       readOnly: [workspace, ...(process.platform === 'win32' ? [] : opts.runtimeReadRoots ?? [])], readWrite: writable ? [workspace] : [], brokerPort: opts.brokerPort,
-      deny: [opts.privateRoot],
+      deny: [opts.privateRoot, ...(existsSync(cacheRoot) ? [cacheRoot] : [])],
     });
     const result = await runOwnedCommand(argv, { cwd: workspace, env: desktopEnvironment(workspace), signal, input: JSON.stringify(args) });
     if (result.code !== 0) {
@@ -178,10 +180,10 @@ export function localTools(opts: LocalToolOptions): DesktopTool[] {
       },
     },
     {
-      name: 'local_shell', description: '脚本需要 Python 或 Chromium 时用 skill_components 指定 python 或 browser；首次使用自动下载。在已授权工作目录执行命令；可用 node 执行代码，并通过 require 加载随包 docx、exceljs、pptxgenjs、officeparser 库处理或修改文件。ask/assist 逐次批准且禁止直接联网与工作目录外访问；full 按本机确认范围执行。' + (windows ? ' 在工作目录执行时请传 workspace_runtime：普通 PowerShell/cmd 选 system，Python 脚本或 Excel 统计选 python，Node 或混合工具选 bundled。完整访问模式下需要用户主目录时省略此参数。' : ''), operation: 'shell',
+      name: 'local_shell', description: '脚本需要 Python 或 Chromium 时用 skill_components 指定 python 或 browser。视频可按需指定 ffmpeg、asr（含本地模型）、hyperframes、remotion 或 remotion-three。首次下载，后续复用。在已授权工作目录执行命令；可用 node 执行代码，并通过 require 加载随包 docx、exceljs、pptxgenjs、officeparser 库处理或修改文件。ask/assist 逐次批准且禁止直接联网与工作目录外访问；full 按本机确认范围执行。' + (windows ? ' 在工作目录执行时请传 workspace_runtime：普通 PowerShell/cmd 选 system，Python 脚本或 Excel 统计选 python，Node 或混合工具选 bundled。完整访问模式下需要用户主目录时省略此参数。' : ''), operation: 'shell',
       isError: (result) => (result as { code: number }).code !== 0,
-      schema: z.object({ command: z.string().min(1).max(32_000), skill_components: z.array(z.enum(['python', 'browser'])).max(2).optional(), timeout_ms: z.number().int().min(100).max(300_000).optional(), ...(windows ? { workspace_runtime: shellEnvironment.optional() } : {}) }).strict(),
-      inputSchema: { type: 'object', properties: { command: { type: 'string' }, skill_components: {type: 'array', items: {type: 'string', enum: ['python','browser']}, maxItems: 2}, timeout_ms: { type: 'integer', minimum: 100, maximum: 300000 }, ...(windows ? { workspace_runtime: { type: 'string', enum: shellEnvironment.options } } : {}) }, required: ['command'] },
+      schema: z.object({ command: z.string().min(1).max(32_000), skill_components: z.array(z.enum(components)).max(components.length).optional(), timeout_ms: z.number().int().min(100).max(300_000).optional(), ...(windows ? { workspace_runtime: shellEnvironment.optional() } : {}) }).strict(),
+      inputSchema: { type: 'object', properties: { command: { type: 'string' }, skill_components: {type: 'array', items: {type: 'string', enum: components}, maxItems: components.length}, timeout_ms: { type: 'integer', minimum: 100, maximum: 300000 }, ...(windows ? { workspace_runtime: { type: 'string', enum: shellEnvironment.options } } : {}) }, required: ['command'] },
       call: async (run, args, signal) => {
         const workspace = await realpath(run.config.workspace);
         const full = run.policy.mode === 'full';
@@ -191,55 +193,64 @@ export function localTools(opts: LocalToolOptions): DesktopTool[] {
         const simple = /^(?:cmd(?:\.exe)? \/c echo [\w -]+|(?:dir|Get-ChildItem)(?: [\w-]+)?)$/i.test(command.trim());
         const scope = windows ? args['workspace_runtime'] ?? (simple ? 'system' : undefined) : undefined;
         const timeoutMs = Number(args['timeout_ms'] ?? (scope === 'bundled' ? 180_000 : 60_000));
-        const requested = shellComponents(command, (args['skill_components'] as string[] | undefined) ?? [], scope === 'python');
-        if (opts.packageRoot) {
-          for (const component of requested) await ensureComponent(component, signal);
-        }
-        const standalone = (scope === 'system' && !requested.length) || (scope === 'python' && !requested.includes('browser'));
-        const home = full ? await realpath(homedir()) : undefined;
-        const roots = home && !scope ? [workspace, home] : [workspace];
-        const runtime = opts.packageRoot ? skillRuntime(opts.packageRoot) : undefined;
-        // Full widens reads/writes to the home directory, but never to paths that would outlive the
-        // session that granted it (Q1: denied outright, no per-task approval path).
-        const dependencies = standalone ? (scope === 'python' && runtime?.pythonRoot ? [runtime.pythonRoot] : [])
-          : [...(opts.runtimeReadRoots ?? []), ...(runtime?.readOnly ?? [])];
-        const protectedPaths = home ? persistenceDenyPaths(home).filter(path => {
-          if (!scope || existsSync(path)) return true;
-          const child = relative(workspace, path);
-          return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep);
-        }) : [];
-        // AppContainer needs an existing object to deny outside the writable
-        // workspace. On first use no optional component has created it yet.
-        if (windows && home) await mkdir(componentStaging, { recursive: true, mode: 0o700 });
-        const argv = confineDesktop(desktopShell(command), {
-          windowsStandaloneShell: standalone,
-          readOnly: [...dependencies, ...(run.config.skillsDir ? [run.config.skillsDir] : []), ...(opts.bundledSkillsRoot ? [opts.bundledSkillsRoot] : [])], readWrite: roots,
-          brokerPort: opts.brokerPort, network: full, localPreview: full, skillBrowser: runtime?.browser === true,
-          deny: [opts.privateRoot, ...(existsSync(componentStaging) || home ? [componentStaging] : []), ...protectedPaths],
-        });
+        const lease = opts.packageRoot ? await useCache(signal) : undefined;
         try {
-          const base = { ...desktopEnvironment(workspace), ...(opts.moduleRoot ? { NODE_PATH: opts.moduleRoot } : {}) };
-          const env: NodeJS.ProcessEnv = standalone ? desktopEnvironment(workspace) : runtime ? runtime.environment(base) : base;
-          if (full) {
-            for (const [i, file] of (run.config.attachments ?? []).entries()) {
-              env['READYAGENT_ATTACHMENT_' + (i + 1)] = file.path;
+          const requested = shellComponents(command, (args['skill_components'] as string[] | undefined) ?? [], scope === 'python');
+          const media: Partial<Record<VideoComponent, string>> = {};
+          if (opts.packageRoot) {
+            for (const component of requested) {
+              const folder = await ensureComponent(component, signal);
+              if (component !== 'python' && component !== 'browser') media[component] = folder;
             }
           }
-          if (scope === 'python' && runtime?.pythonRoot) {
-            env.PATH = runtime.pythonRoot + delimiter + env.PATH;
-            env.PYTHONNOUSERSITE = '1';
-            env.PYTHONDONTWRITEBYTECODE = '1';
+          const standalone = (scope === 'system' && !requested.length) || (scope === 'python' && !requested.includes('browser'));
+          const home = full ? await realpath(homedir()) : undefined;
+          const roots = home && !scope ? [workspace, home] : [workspace];
+          const runtime = opts.packageRoot ? skillRuntime(opts.packageRoot) : undefined;
+          // Full widens reads/writes to the home directory, but never to paths that would outlive the
+          // session that granted it (Q1: denied outright, no per-task approval path).
+          const dependencies = standalone ? (scope === 'python' && runtime?.pythonRoot ? [runtime.pythonRoot] : [])
+            : [...(opts.runtimeReadRoots ?? []), ...(runtime?.readOnly ?? [])];
+          const protectedPaths = home ? persistenceDenyPaths(home).filter(path => {
+            if (!scope || existsSync(path)) return true;
+            const child = relative(workspace, path);
+            return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep);
+          }) : [];
+          // AppContainer needs an existing object to deny outside the writable
+          // workspace. On first use no optional component has created it yet.
+          if (windows && home) await mkdir(componentStaging, { recursive: true, mode: 0o700 });
+          const argv = confineDesktop(desktopShell(command), {
+            windowsStandaloneShell: standalone,
+            readOnly: [...dependencies, ...Object.values(media), ...(run.config.skillsDir ? [run.config.skillsDir] : []), ...(opts.bundledSkillsRoot ? [opts.bundledSkillsRoot] : [])], readWrite: roots,
+            brokerPort: opts.brokerPort, network: full, localPreview: full, skillBrowser: runtime?.browser === true,
+            denyWrite: home && !scope ? [cacheRoot] : [],
+            deny: [opts.privateRoot, ...(existsSync(componentStaging) || home ? [componentStaging] : []), ...protectedPaths],
+          });
+          try {
+            const base = { ...desktopEnvironment(workspace), ...(opts.moduleRoot ? { NODE_PATH: opts.moduleRoot } : {}) };
+            const env: NodeJS.ProcessEnv = standalone ? desktopEnvironment(workspace) : runtime ? runtime.environment(base) : base;
+            videoEnvironment(media, env);
+            if (full) {
+              for (const [i, file] of (run.config.attachments ?? []).entries()) {
+                env['READYAGENT_ATTACHMENT_' + (i + 1)] = file.path;
+              }
+            }
+            if (scope === 'python' && runtime?.pythonRoot) {
+              env.PATH = runtime.pythonRoot + delimiter + env.PATH;
+              env.PYTHONNOUSERSITE = '1';
+              env.PYTHONDONTWRITEBYTECODE = '1';
+            }
+            return await runOwnedCommand(argv, { cwd: workspace, env, timeoutMs, signal });
+          } catch (err) {
+            // Unreaped descendants are recorded on the run so settling can lock this workspace (Q5).
+            if (err instanceof PartialStopError) run.stopResidual = (run.stopResidual ?? 0) + err.residual;
+            if (err instanceof CommandTimeoutError) return {
+              ...err.output, error: err.code, timeout_ms: err.timeoutMs,
+              message: '命令超过执行时限，进程已停止。stdout/stderr 是停止前的输出，不代表任务成功；检查最后完成的步骤和已有文件，不要原样反复重试。',
+            };
+            throw err;
           }
-          return await runOwnedCommand(argv, { cwd: workspace, env, timeoutMs, signal });
-        } catch (err) {
-          // Unreaped descendants are recorded on the run so settling can lock this workspace (Q5).
-          if (err instanceof PartialStopError) run.stopResidual = (run.stopResidual ?? 0) + err.residual;
-          if (err instanceof CommandTimeoutError) return {
-            ...err.output, error: err.code, timeout_ms: err.timeoutMs,
-            message: '命令超过执行时限，进程已停止。stdout/stderr 是停止前的输出，不代表任务成功；检查最后完成的步骤和已有文件，不要原样反复重试。',
-          };
-          throw err;
-        }
+        } finally { lease?.close(); }
       },
     },
     {

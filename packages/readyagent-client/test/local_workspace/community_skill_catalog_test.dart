@@ -70,7 +70,8 @@ void main() {
       dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
         expect(options.method, 'GET');
         expect(options.headers.containsKey('Authorization'), false);
-        if (options.path.endsWith('skills.json')) {
+        if (options.uri.path.endsWith('skills.json')) {
+          expect(options.uri.queryParameters['r'], isNotEmpty);
           handler.resolve(Response(requestOptions: options, data: {
             'format_version': 1,
         'collection_version': 2,
@@ -118,7 +119,7 @@ void main() {
     });
   }
 
-  test('bundle metadata cannot escape Pages packages or use a Release',
+  test('bundle metadata cannot escape the configured package directory or use a Release',
       () async {
     for (final path in [
       'https://github.com/lightarrives/skills/releases/download/test/demo.zip',

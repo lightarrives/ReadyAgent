@@ -19,10 +19,6 @@ void main() {
     var checkTag = false;
     dio.interceptors.add(InterceptorsWrapper(onRequest: (req, handler) {
       hosts.add(req.uri.host);
-      if (req.uri.host == 'file.zbwork.cn') {
-        expect(req.headers['If-None-Match'], isNull);
-        return handler.reject(DioException(requestOptions: req));
-      }
       expect(req.headers['If-None-Match'], checkTag ? '"v1"' : null);
       handler.resolve(Response(
           requestOptions: req,
@@ -37,7 +33,7 @@ void main() {
             cache: true);
     expect(await fetch(), 1);
     expect(await fetch(), 1);
-    expect(hosts, ['file.zbwork.cn', 'lightarrives.github.io']);
+    expect(hosts, ['file.zbwork.cn']);
     final prefs = await SharedPreferences.getInstance();
     final key = 'skill-index-v1.${CommunityResources.skillsBaseUrl}$path';
     final old = jsonDecode(prefs.getString(key)!) as Map;
@@ -47,11 +43,11 @@ void main() {
     checkTag = true;
     expect(await fetch(), 1);
     expect(await fetch(), 1);
-    expect(hosts.length, 4);
+    expect(hosts, ['file.zbwork.cn', 'file.zbwork.cn']);
   });
 
   test(
-      'verified bytes survive new clients and concurrent requests, corrupt primary falls back',
+      'verified bytes survive new clients and concurrent requests, corrupt cache is reloaded',
       () async {
     final dir = await Directory.systemTemp.createTemp('ra-resource-cache-');
     addTearDown(() => dir.delete(recursive: true));
@@ -65,8 +61,7 @@ void main() {
         h.resolve(Response(
             requestOptions: r,
             statusCode: 200,
-            data: ResponseBody.fromBytes(
-                r.uri.host == 'file.zbwork.cn' ? [99] : payload, 200)));
+            data: ResponseBody.fromBytes(payload, 200)));
       }));
       return dio;
     }
@@ -77,9 +72,61 @@ void main() {
     expect(await Future.wait([load(), load(), load()]),
         [payload, payload, payload]);
     expect(await load(), payload);
-    expect(hosts, ['file.zbwork.cn', 'lightarrives.github.io']);
+    expect(hosts, ['file.zbwork.cn']);
     await File('${dir.path}/$hash').writeAsBytes([0]);
     expect(await load(), payload);
-    expect(hosts.length, 4);
+    expect(hosts, ['file.zbwork.cn', 'file.zbwork.cn']);
+  });
+
+  test('bad downloads are rejected without a second origin', () async {
+    final dir = await Directory.systemTemp.createTemp('ra-corrupt-');
+    addTearDown(() => dir.delete(recursive: true));
+    final dio = SkillResources.client();
+    final hosts = <String>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (r, h) {
+      hosts.add(r.uri.host);
+      h.resolve(Response(
+          requestOptions: r,
+          statusCode: 200,
+          data: ResponseBody.fromBytes([99], 200)));
+    }));
+    await expectLater(
+        SkillResources.bytes(
+            dio,
+            '${CommunityResources.skillsBaseUrl}packages/demo.zip',
+            sha256.convert([1, 2]).toString(),
+            group: 'packages',
+            limit: 200,
+            directory: dir),
+        throwsFormatException);
+    expect(hosts, ['file.zbwork.cn']);
+    expect(dir.listSync(), isEmpty);
+  });
+
+  test('offline uses the old local index without contacting Pages', () async {
+    SharedPreferences.setMockInitialValues({
+      'community_skills_collection_v2.${CommunityResources.legacySkillsUrl}':
+          '{"version":7}'
+    });
+    final dio = SkillResources.client();
+    final hosts = <String>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (r, h) {
+      hosts.add(r.uri.host);
+      h.reject(DioException(requestOptions: r));
+    }));
+    expect(
+        await SkillResources.index(
+            dio, 'catalog/v1/skills.json', (d) async => d['version'] as int,
+            cache: true),
+        7);
+    expect(hosts, ['file.zbwork.cn']);
+    expect(
+        CommunityResources.imageUrl(
+            '${CommunityResources.legacySkillsUrl}assets/skills/icon.png'),
+        '${CommunityResources.skillsBaseUrl}assets/skills/icon.png');
+    expect(
+        CommunityResources.imageUrl(
+            '${CommunityResources.agentsBaseUrl}assets/avatar.png'),
+        '${CommunityResources.agentsBaseUrl}assets/avatar.png');
   });
 }

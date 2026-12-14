@@ -74,8 +74,9 @@ void main() {
             expect(employees.single['name'], '小知');
             expect(rows.any((row) => row['code'] == 'tech-site-motion'), isTrue);
             final snapshot = jsonDecode(File('../../packages/readyagent-client/assets/community_skills/skills.json').readAsStringSync()) as Map;
-            for (final row in rows) {
-              final before = (snapshot['data']['items'] as List).cast<Map>().singleWhere((item) => item['code'] == row['code']);
+            // The installed snapshot can be older than the remote catalog.
+            for (final before in (snapshot['data']['items'] as List).cast<Map>()) {
+              final row = rows.singleWhere((item) => item['code'] == before['code']);
               for (final key in ['skill_uuid', 'name', 'description', 'author', 'tags', 'scenarios', 'usage_example', 'upstream_url', 'sort_order']) {
                 expect(row[key], before[key], reason: '${row['code']} $key changed');
               }
@@ -120,7 +121,7 @@ void main() {
             var downloads = 0;
             for (final row in rows) {
               final artifact = (await SkillExampleArtifact.load(row['code'] as String,
-                  dio: dio, cacheDirectory: cache, offlineFallback: false))!;
+                  dio: dio, cacheDirectory: cache, offlineFallback: false, published: row['example_code'] != null))!;
               expect(artifact.prompt, row['usage_example']);
               for (final page in artifact.pages) {
                 for (final key in [page.image, page.thumbnail]) {

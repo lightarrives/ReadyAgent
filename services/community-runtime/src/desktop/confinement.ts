@@ -21,6 +21,7 @@ export interface DesktopGrants {
   /** Bundled Chromium headless shell for skill rendering: its own rendezvous ports and GPU surfaces only. */
   skillBrowser?: boolean;
   deny?: string[];
+  denyWrite?: string[];
   limits?: { maxRssMb: number; maxProcesses: number; cpuSeconds: number };
 }
 
@@ -84,6 +85,7 @@ export function macProfile(grants: DesktopGrants): string {
     '(allow file-read* file-write* (literal "/dev/null") (literal "/dev/tty"))',
     grants.network ? '(allow network-outbound)' : `(allow network-outbound (remote tcp "localhost:${grants.brokerPort}"))`,
     ...(grants.localPreview ? ['(allow network-bind (local ip "localhost:*"))', '(allow network-inbound (local ip "localhost:*"))'] : []),
+    ...(grants.denyWrite ?? []).map((path) => `(deny file-write* (subpath ${literal(path)}))`),
     ...(grants.deny ?? []).map((path) => `(deny file-read-data file-write* (subpath ${literal(path)}))`),
   ].join('\n');
 }
@@ -103,7 +105,7 @@ export function confineWindows(argv: string[], grants: DesktopGrants): string[] 
   if (!argv.length || !Number.isInteger(grants.brokerPort) || grants.brokerPort < 1 || grants.brokerPort > 65535) throw new LocalError('local.invalid_command');
   const args = [helper, '--broker-port', String(grants.brokerPort)];
   const bootstrap = grants.windowsStandaloneShell ? [] : [dirname(process.execPath), dirname(preload), dirname(helper)];
-  for (const [flag, paths] of [['--directory-metadata', grants.directoryMetadata ?? []], ['--read', [...bootstrap, ...grants.readOnly]], ['--write', grants.readWrite], ['--deny', grants.deny ?? []]] as const) {
+  for (const [flag, paths] of [['--directory-metadata', grants.directoryMetadata ?? []], ['--read', [...bootstrap, ...grants.readOnly]], ['--write', grants.readWrite], ['--deny-write', grants.denyWrite ?? []], ['--deny', grants.deny ?? []]] as const) {
     for (const path of new Set(paths)) {
       // Deny entries must keep working for targets that do not exist yet; see canonicalPath.
       args.push(flag, canonicalPath(path));

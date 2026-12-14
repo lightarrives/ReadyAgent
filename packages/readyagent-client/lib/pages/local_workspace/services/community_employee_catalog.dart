@@ -24,10 +24,17 @@ class CommunityEmployeeCatalog {
   final bool _embedded;
   String get _key =>
       'community_employee_catalog_github_v2.${_dio.options.baseUrl}';
+  bool get _official =>
+      _dio.options.baseUrl == CommunityResources.defaultAgentsUrl;
   Future<List<Map<String, dynamic>>> cached() async {
     if (_embedded) return [BuiltinEmployee.catalogItem];
     try {
-      final raw = (await SharedPreferences.getInstance()).getString(_key);
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_key) ??
+          (_official
+              ? prefs.getString(
+                  'community_employee_catalog_github_v2.${CommunityResources.legacyAgentsUrl}')
+              : null);
       return raw == null ? [] : _parse(jsonDecode(raw));
     } catch (_) {
       return [];
@@ -76,8 +83,8 @@ class CommunityEmployeeCatalog {
       }
       final avatar = item['avatar_url'] as String? ?? '';
       if (avatar.isNotEmpty) {
-        item['avatar_url'] =
-            CommunityResources.resolve(_dio.options.baseUrl, avatar);
+        item['avatar_url'] = CommunityResources.imageUrl(
+            CommunityResources.resolve(_dio.options.baseUrl, avatar));
       }
       return item;
     }).toList();
@@ -95,8 +102,14 @@ class CommunityEmployeeCatalog {
   }
 
   Future<List<Map<String, dynamic>>> _fetchRemote() async {
-    final response = await _dio.get(CommunityResources.resolve(
-        _dio.options.baseUrl, 'catalog/v1/employees.json'));
+    final url = CommunityResources.resolve(
+        _dio.options.baseUrl, 'catalog/v1/employees.json');
+    final response = await _dio.get(
+        _official
+            ? CommunityResources.freshIndex(
+                url, DateTime.now().millisecondsSinceEpoch)
+            : url,
+        options: Options(followRedirects: false));
     final envelope = response.data;
     if (envelope is! Map ||
         envelope['format_version'] != 1 ||

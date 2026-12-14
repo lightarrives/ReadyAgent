@@ -232,12 +232,12 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 4. 等下面的 R2 同步完成（或在 Actions 里手动运行），在存有阿里云钥匙串凭据的 Mac 上运行：
 
    ```sh
-   python3 ~/.codex/skills/readyagent-oss-mirror/scripts/desktop.py
+   bash ~/.codex/skills/desktop-release/scripts/desktop.sh readyagent --publish
    ```
 
    脚本核对 GitHub Release 的 SHA-256 和大小，依次上传安装包、官网渠道清单和升级清单到 `readyagent/desktop/`，升级清单只改下载地址、签名不变，每一步都从 CDN 核验。Windows 机器打完包后，请在 Mac 上执行这一步；OSS 密钥只留在 Mac 钥匙串里，不放进仓库、GitHub Secrets 或日志。
 
-官网安装包由 [Sync desktop installers to R2](https://github.com/lightarrives/ReadyAgent/actions/workflows/sync-desktop-releases.yml) 自动同步。发布正式 Release 后，流程按版本号分别选择 Mac Apple Silicon、Mac Intel 和 Windows x64 最新的安装包，核对 GitHub 的 SHA-256 并检查公开下载地址后才更新该架构的官网链接。草稿和预发布版本会跳过。晚些时候补传的安装包由每半小时的补查接入，也可以在 Actions 中点 **Run workflow** 立即同步。
+Cloudflare 备份安装包由 [Sync desktop installers to R2](https://github.com/lightarrives/ReadyAgent/actions/workflows/sync-desktop-releases.yml) 自动同步。发布正式 Release 后，流程按版本号分别选择 Mac Apple Silicon、Mac Intel 和 Windows x64 最新的安装包，核对 GitHub 的 SHA-256 并检查公开下载地址后才更新该架构的 R2 清单。国内官网入口还需完成第 4 步。草稿和预发布版本会跳过。晚些时候补传的安装包由每半小时的补查接入，也可以在 Actions 中点 **Run workflow** 立即同步。
 
 ### EdDSA 签名密钥迁移（新 Mac 首次配置）
 

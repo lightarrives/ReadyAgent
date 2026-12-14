@@ -1,3 +1,5 @@
+import { cacheCommand } from './optional-runtime.js';
+import { useCache } from './component-cache.js';
 /** Community parent-pipe entrypoint: deliberately has no Bus/channel imports. */
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -106,6 +108,7 @@ export async function runCommunity(): Promise<void> {
   let broker: DesktopBroker | undefined;
   let ledger: LocalLedger | undefined;
   let employeeLock: DatabaseSync | undefined;
+  let cacheLease: DatabaseSync | undefined;
   let workspaces: LocalWorkspaces | undefined;
   let communityStateRoot = '';
   let toolGuide = '';
@@ -117,7 +120,7 @@ export async function runCommunity(): Promise<void> {
     if (closing) return;
     closing = true;
     const deadline = setTimeout(() => process.exit(1), 8000);
-    try { await supervisor?.stop(); routes.clear(); await broker?.close(); ledger?.close(); employeeLock?.close(); }
+    try { await supervisor?.stop(); routes.clear(); await broker?.close(); ledger?.close(); employeeLock?.close(); cacheLease?.close(); }
     finally { clearTimeout(deadline); process.exit(0); }
   };
   lines.once('close', () => { void shutdown(); });
@@ -228,7 +231,10 @@ export async function runCommunity(): Promise<void> {
         }
         if (input['type'] !== 'submit') throw new LocalError('local.invalid_request');
         const request = z.object({ type: z.literal('submit'), id: z.string().uuid(), employee: z.string().uuid(), name: z.string().max(200), messageId: z.string().uuid(), engine: z.enum(['codex','claude']), workspace: z.string().max(4096).optional(), mode: z.enum(['ask', 'assist', 'full']).default('assist'), confirmation: z.string().uuid().optional(), skillsDir: z.string().max(4096).optional(), model: z.string().min(1).max(1024), officialCodex: z.boolean().optional(), cliModel: z.string().min(1).max(256).regex(/^[^-\s\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*$/).optional(), claudeRoute: modelRoute.pick({ baseURL: true, apiKey: true }).optional(), attachments: z.array(attachmentInput).max(5).default([]), message: z.string().min(1).max(150000), persona: z.string().max(200000), history: z.string().max(500000), hasToolRoute: z.boolean().optional(), route: modelRoute.optional() }).strict().parse(input);
-        const task: LocalTask = { ...identity, run: request.id, employee: request.employee, conversation: request.employee, messageId: request.messageId, engine: request.engine, model: request.model, message: request.message, fence: 1, source: 'desktop', expiresAt: Date.now() + 60 * 60_000 };
+        // This helper lives for one employee turn. Keep a read lease until
+        // the helper exits, including model calls between two local tools.
+        cacheLease ??= await useCache();
+        const task: LocalTask = { ...identity, run: request.id, employee: request.employee, conversation: request.employee, messageId: request.messageId, engine: request.engine, model: request.model, message: request.message, fence: 1, source: 'desktop', expiresAt: Date.now() + 6 * 60 * 60_000 };
         const { selection } = await workspaces!.defaults(request.employee, request.employee, request.name);
         Object.assign(selection, await workspaces!.select({ ...selection, workspace: request.workspace ?? selection.workspace, mode: request.mode }, request.confirmation));
         let skillsDir: string | undefined;
@@ -254,7 +260,9 @@ export async function runCommunity(): Promise<void> {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const action = process.argv[2] === '--employee-models'
+  const action = process.argv[2] === '--skill-cache'
+    ? Promise.resolve().then(() => cacheCommand(z.enum(['size','clear','sweep']).parse(process.argv[3]))).then(output)
+    : process.argv[2] === '--employee-models'
     ? Promise.resolve().then(() => employeeCliModels(z.enum(['codex', 'claude']).parse(process.argv[3]))).then(output)
     : process.argv[2] === '--employee-check'
       ? Promise.resolve().then(() => employeeCliReadiness(z.enum(['codex', 'claude']).parse(process.argv[3]),

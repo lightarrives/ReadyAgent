@@ -2,6 +2,8 @@
 
 状态：2026-11-13 用户完成源码推送，继续客户端接入；Pages 新版部署及在线验收分别记录。
 
+> 2026-12-14 更新。以下记录保留原始决策。当前客户端从 file.zbwork.cn/readyagent/ 下的 skills/ 和 agents/ 获取官方资源，旧版 Pages 地址仅用于迁移已保存的数据。源码仓库独立保留。
+
 ## 决策与边界
 
 两个独立公开仓库：lightarrives/skills 保存技能、图标与源码；lightarrives/agents 保存角色、人设与头像。GitHub 是唯一内容源，运行和构建均不访问原服务器。员工通过稳定 skill_uuid 引用技能。源码按分类 README / 独立 SKILL.md 组织；员工每个角色一个 AGENT.md，catalog 的 prompt_file 指向唯一人设源，构建输出展开 system_prompt 供现有客户端读取。

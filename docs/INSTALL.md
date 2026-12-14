@@ -8,7 +8,7 @@
 
 自动任务免登录在本机运行，支持新建、编辑、暂停、删除、立即执行及本地历史。客户端关闭期间不执行，重开后到期任务合并补执行一次；沿用员工模型、目录与工具审批。详见[本地定时任务](requirements/local-scheduled-tasks.md)。
 
-技能广场随客户端提供轻量目录和图标。目录与示例清单在访问时每 24 小时检查更新，优先从国内 CDN 获取，失败后尝试 GitHub Pages。首次使用技能或查看、下载示例时需要联网；已校验的资源按内容摘要缓存在应用支持目录的 `community-resources` 下。ReadyAgent、Codex 和 Claude Code 共用技能下载缓存。备份时请一并保留已安装技能目录 `community-skills`。
+技能广场随客户端提供轻量目录和图标。目录与示例清单在访问时每 24 小时检查更新，从国内 CDN 获取。数字员工目录与头像也使用国内 CDN，目录请求失败时优先使用本地缓存，再回退到内置内容。部分技能首次运行还需下载上游依赖。首次使用技能或查看、下载示例时需要联网；已校验的资源按内容摘要缓存在应用支持目录的 `community-resources` 下。ReadyAgent、Codex 和 Claude Code 共用技能下载缓存。备份时请一并保留已安装技能目录 `community-skills`。
 
 在本地聊天里选文件或拖入文件时，ReadyAgent 记录原文件路径和大小，支持 GB 级文件。任务可以按需读取其中一段。需要工作目录相对路径的工具可按需建立工作副本。历史消息中的新附件引用原文件，备份时请一并保留原件；移动或删除原件后，需要重新选择。删除员工会清理聊天和员工私有运行数据，保留原件和用户工作目录。
 
@@ -38,7 +38,15 @@ Windows 安装器复用系统级 WebView2。缺少时由微软 Evergreen 引导�
 
 桌面包携带 Node 工具宿主、MCP、本地文件隔离及现代 Office/PDF 读写依赖。Codex CLI 或 Claude Code CLI 使用本机安装。聊天、普通文件处理、DOCX/XLSX/PPTX 生成无需下载技能组件。
 
-技能调用 Python 时下载 CPython 3.12.12 与锁定的 wheel；Playwright 截图或网页导出时下载匹配的 Chromium headless shell。旧版 DOC/XLS/PPT 使用电脑上已安装的 LibreOffice 转换。没有安装时，可另存为现代格式后读取。脚本依赖无法从命令名识别时，可通过 local_shell 的 skill_components 指明 python 或 browser。首次使用需要联网，校验并安装后按平台与版本复用。缓存位置为 macOS 的 `~/Library/Caches/ReadyAgent/skill-components` 或 Windows 的 `%LOCALAPPDATA%/ReadyAgent/skill-components`。客户端退出后可删除该目录以释放空间。
+技能调用 Python 时下载 CPython 3.12.12 与锁定的 wheel；Playwright 截图或网页导出时下载匹配的 Chromium headless shell。旧版 DOC/XLS/PPT 使用电脑上已安装的 LibreOffice 转换。没有安装时，可另存为现代格式后读取。脚本依赖无法从命令名识别时，可通过 local_shell 的 skill_components 指明 python 或 browser。首次使用需要联网，校验并安装后按平台与版本复用。缓存位置为 macOS 的 `~/Library/Caches/ReadyAgent/skill-components` 或 Windows 的 `%LOCALAPPDATA%/ReadyAgent/skill-components`。
+
+### 技能运行缓存
+
+桌面社区版自动管理技能运行依赖，无需手动清理。应用只回收自己管理的过期依赖和临时下载，下次使用时按需重新下载。工作目录中的原片、工程、成片和旧版工程内的 `.readyagent-hf` 均保留。
+
+同一台电脑的同一系统用户可以跨员工和工程复用依赖。客户端更新时，未变更的依赖继续使用。每天首次启动在后台检查一次，替代版本安装成功后保留旧版至少 7 天，连续 90 天未使用的依赖和残留满 24 小时的临时下载可回收。有任务占用时跳过本次检查，之后启动再试。
+
+视频技能在 local_shell 的 skill_components 中按需选择 ffmpeg、hyperframes、remotion、remotion-three 和 asr。asr 共用 Python 并准备本地转写引擎和 Whisper Small 模型。宿主只安装随应用锁定的版本，不运行技能提供的安装脚本。依赖缓存只读，临时输出与项目专用文件仍写入工作目录。
 
 ## 平台发布验收清单
 
