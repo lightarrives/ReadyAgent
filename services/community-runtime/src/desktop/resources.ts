@@ -1,8 +1,28 @@
 import { execFile } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
+import { totalmem } from 'node:os';
 import { parseCpuTime } from '../pool/process-limits.js';
 
 export interface CommandLimits { maxRssMb: number; maxProcesses: number; cpuSeconds: number; intervalMs: number }
 export const COMMAND_LIMITS: CommandLimits = { maxRssMb: 1024, maxProcesses: 32, cpuSeconds: 60, intervalMs: 1000 };
+
+// A scheduling hint, not a permission grant. Require a single host-selected
+// video skill and its managed renderer, not just a command containing "render".
+export async function shellLimits(skillsDir: string | undefined, components: readonly string[], command: string, ram = totalmem()): Promise<CommandLimits> {
+  if (!skillsDir || !components.includes('ffmpeg') || !components.includes('browser')) return COMMAND_LIMITS;
+  const launcher = /(?:^|[\s"'\\/;&|])(?:python(?:3(?:\.12)?)?|py|node|hyperframes|remotion)(?:\.exe)?["']?\s/i;
+  const render = /(?:^|[\s"'\\/])render(?:\b|_)|\brender(?:Media|Frames)\s*\(/i;
+  if (!launcher.test(command) || !render.test(command)) return COMMAND_LIMITS;
+  const skills = await readdir(skillsDir, { withFileTypes: true });
+  const skill = skills.length === 1 && skills[0]?.isDirectory() ? skills[0].name : '';
+  const renderer = (skill === 'hyperframes' && components.includes('hyperframes')) ||
+    (skill === 'fredtalk' && (components.includes('remotion') || components.includes('remotion-three'))) ||
+    (skill === 'claude-video-editing-skills' && components.includes('python'));
+  if (!renderer) return COMMAND_LIMITS;
+  // Wall timeout, cancellation, process count and tree cleanup still apply.
+  const maxRssMb = Math.min(8192, Math.floor(ram / (2 * 1024 * 1024)));
+  return { ...COMMAND_LIMITS, maxRssMb, cpuSeconds: 0 };
+}
 
 /** Narrow the sampling blind spot right after spawn, when a child is most likely to setsid() away. */
 export const FAST_SAMPLE_MS = 200;
@@ -82,7 +102,7 @@ export function watchOwnedTree(
       const tree = rows.filter((row) => owned.has(row.pid));
       if (tree.length > limits.maxProcesses) stop('local.command_process_limit');
       else if (tree.reduce((sum, row) => sum + row.rss, 0) > limits.maxRssMb * 1024) stop('local.command_memory_limit');
-      else if (tree.reduce((sum, row) => sum + row.cpu, 0) > limits.cpuSeconds) stop('local.command_cpu_limit');
+      else if (limits.cpuSeconds > 0 && tree.reduce((sum, row) => sum + row.cpu, 0) > limits.cpuSeconds) stop('local.command_cpu_limit');
     });
   };
   const schedule = () => {

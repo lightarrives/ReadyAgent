@@ -279,6 +279,11 @@ int wmain(int argc, wchar_t** argv) {
         grants.push_back({(arg == L"--deny" ? fs::weakly_canonical(value) : fs::canonical(value)).wstring(), rights, (arg == L"--deny" || arg == L"--deny-write") ? DENY_ACCESS : GRANT_ACCESS, directoryOnly});
       } else if (arg == L"--processes") { maxProcesses = std::stoul(value); check(maxProcesses > 0 && maxProcesses <= 64); }
       else if (arg == L"--memory-mb") { const auto n = std::stoul(value); check(n > 0 && n <= 2048); memory = static_cast<SIZE_T>(n) * 1024 * 1024; }
+      else if (arg == L"--video-render-mb") {
+        const auto n = std::stoul(value); check(n > 0 && n <= 8192);
+        memory = static_cast<SIZE_T>(n) * 1024 * 1024;
+        cpu = 0; // Wall timeout and kill-on-close still apply to the whole job.
+      }
       else if (arg == L"--cpu-seconds") { const auto n = std::stoul(value); check(n > 0 && n <= 900); cpu = static_cast<LONGLONG>(n) * 10000000; }
       else check(false);
     }
@@ -302,7 +307,8 @@ int wmain(int argc, wchar_t** argv) {
     check(SetEnvironmentVariableW(L"LOCAL_AGENT_DOS_DEVICES", devices.c_str()));
     Handle job(CreateJobObjectW(nullptr, nullptr)); check(job.value != nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_JOB_TIME;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
+    if (cpu > 0) limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_TIME;
     limits.BasicLimitInformation.ActiveProcessLimit = maxProcesses;
     limits.BasicLimitInformation.PerJobUserTimeLimit.QuadPart = cpu; limits.JobMemoryLimit = memory;
     check(SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));

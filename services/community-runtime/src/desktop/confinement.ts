@@ -112,7 +112,8 @@ export function confineWindows(argv: string[], grants: DesktopGrants): string[] 
     }
   }
   const limits = grants.limits ?? { maxRssMb: 1024, maxProcesses: 32, cpuSeconds: 60 };
-  args.push('--memory-mb', String(limits.maxRssMb), '--processes', String(limits.maxProcesses), '--cpu-seconds', String(limits.cpuSeconds));
+  if (limits.cpuSeconds === 0) args.push('--video-render-mb', String(limits.maxRssMb), '--processes', String(limits.maxProcesses));
+  else args.push('--memory-mb', String(limits.maxRssMb), '--processes', String(limits.maxProcesses), '--cpu-seconds', String(limits.cpuSeconds));
   if (grants.network) args.push('--network');
   // Grants are canonicalized by the host. Avoid Node's loader lstat-ing every
   // ancestor (including an unmodifiable volume root) inside AppContainer.

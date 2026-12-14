@@ -10,6 +10,7 @@ import { type ArtifactStore, type ArtifactOwner, validateRelativePath } from './
 import type { DesktopTool } from './broker.js';
 import { confineDesktop } from './confinement.js';
 import { CommandTimeoutError, PartialStopError, runOwnedCommand } from './process.js';
+import { shellLimits } from './resources.js';
 import type { ActiveLocalRun } from './supervisor.js';
 import { LocalError } from './ledger.js';
 import { writeWorkspaceBytes } from './workspace-files.js';
@@ -219,7 +220,9 @@ export function localTools(opts: LocalToolOptions): DesktopTool[] {
           // AppContainer needs an existing object to deny outside the writable
           // workspace. On first use no optional component has created it yet.
           if (windows && home) await mkdir(componentStaging, { recursive: true, mode: 0o700 });
+          const limits = await shellLimits(run.config.skillsDir, opts.packageRoot ? requested : [], command);
           const argv = confineDesktop(desktopShell(command), {
+            limits,
             windowsStandaloneShell: standalone,
             readOnly: [...dependencies, ...Object.values(media), ...(run.config.skillsDir ? [run.config.skillsDir] : []), ...(opts.bundledSkillsRoot ? [opts.bundledSkillsRoot] : [])], readWrite: roots,
             brokerPort: opts.brokerPort, network: full, localPreview: full, skillBrowser: runtime?.browser === true,
@@ -240,7 +243,7 @@ export function localTools(opts: LocalToolOptions): DesktopTool[] {
               env.PYTHONNOUSERSITE = '1';
               env.PYTHONDONTWRITEBYTECODE = '1';
             }
-            return await runOwnedCommand(argv, { cwd: workspace, env, timeoutMs, signal });
+            return await runOwnedCommand(argv, { cwd: workspace, env, timeoutMs, signal, limits });
           } catch (err) {
             // Unreaped descendants are recorded on the run so settling can lock this workspace (Q5).
             if (err instanceof PartialStopError) run.stopResidual = (run.stopResidual ?? 0) + err.residual;
