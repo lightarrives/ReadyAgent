@@ -61,7 +61,7 @@
 #define MyAppExeName "ReadyAgent.exe"
 
 [Setup]
-; 社区版专用稳定 AppId；社区升级保持此值，不与商业版共用。
+; 保留既有 AppId，确保旧版本可以原位升级。
 AppId={{B9176F5C-0428-51DC-8398-2B43190465AE}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}

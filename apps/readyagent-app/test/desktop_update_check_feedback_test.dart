@@ -133,6 +133,14 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  test('unavailable update feedback uses the same product-neutral text', () {
+    const result = DesktopUpdateCheckResult.unavailable;
+    final feedback = DesktopUpdateCheckFeedback();
+    feedback.complete(result, ifUnchanged: feedback.begin());
+    expect(result.message, '暂未启用应用内更新');
+    expect(feedback.label, result.message);
+  });
+
   test('stale snapshot and check completion cannot erase live download', () {
     final feedback = DesktopUpdateCheckFeedback();
     final revision = feedback.begin();

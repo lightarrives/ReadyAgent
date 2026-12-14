@@ -64,7 +64,7 @@ try {
   writeFileSync(output, xml);
   console.log(output);
   console.error('Next: upload the installer, then ' + basename(output) + ', to GitHub Release v' + version +
-      '; then run ~/.codex/skills/readyagent-oss-mirror/scripts/desktop.py on the Mac so the domestic CDN serves it (README: 社区版自动更新).');
+      '; then run ~/.codex/skills/readyagent-oss-mirror/scripts/desktop.py on the Mac so the domestic CDN serves it (README: 桌面端自动更新).');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
