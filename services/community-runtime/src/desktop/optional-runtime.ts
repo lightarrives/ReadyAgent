@@ -33,6 +33,18 @@ export function optionalDirectory(name: Component): string {
   return join(cacheRoot, versions[name], name);
 }
 
+// Basic captions and template rendering share the pinned FFmpeg installation.
+export async function videoEncoder(signal: AbortSignal): Promise<string> {
+  const root = await ensureComponent('ffmpeg', signal);
+  const binary = join(root, videoEntry('ffmpeg'));
+  const manifest = JSON.parse(readFileSync(join(assets, 'video', 'ffmpeg.json'), 'utf8'));
+  signal.throwIfAborted();
+  if (await digest(binary) !== manifest['ffmpeg-' + platform]?.binary) {
+    throw new LocalError('local.component_unavailable');
+  }
+  return binary;
+}
+
 function entry(name: Component) {
   return name === 'python' || name === 'browser' ? specs[platform]?.[name]?.entry : videoEntry(name);
 }

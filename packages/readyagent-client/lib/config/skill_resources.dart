@@ -53,7 +53,10 @@ class SkillResources {
           previous = await parse(saved);
           etag = record['etag'] as String?;
           savedOrigin = record['source'] as String?;
-          checked = record['checked'] as int;
+          // Older clients fetched a permanently cached CDN URL. Revalidate
+          // that snapshot once, even if the old client ran just before upgrade.
+          // Keep it available as an offline fallback if the origin fails.
+          if (record['hourlyUrl'] == true) checked = record['checked'] as int;
         }
       } catch (_) {
         previous = null;
@@ -88,8 +91,13 @@ class SkillResources {
         try {
           await prefs.setString(
               key,
-              jsonEncode(
-                  {'checked': now, 'data': raw, 'etag': etag, 'source': url}));
+              jsonEncode({
+                'checked': now,
+                'hourlyUrl': true,
+                'data': raw,
+                'etag': etag,
+                'source': url
+              }));
         } catch (_) {}
       }
       return parsed;

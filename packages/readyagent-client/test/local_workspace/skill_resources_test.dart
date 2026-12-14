@@ -10,6 +10,35 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('upgrade rechecks a fresh legacy index and preserves it offline', () async {
+    const path = 'catalog/v1/skills.json';
+    const key = 'skill-index-v1.${CommunityResources.skillsBaseUrl}$path';
+    SharedPreferences.setMockInitialValues({
+      key: jsonEncode({
+        'checked': DateTime.now().millisecondsSinceEpoch,
+        'data': {'total': 7},
+      }),
+    });
+    final dio = SkillResources.client();
+    var offline = true;
+    var requests = 0;
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (req, handler) {
+      requests++;
+      expect(req.uri.queryParameters['r'], isNotEmpty);
+      if (offline) return handler.reject(DioException(requestOptions: req));
+      handler.resolve(Response(
+          requestOptions: req, statusCode: 200, data: {'total': 11}));
+    }));
+    Future<int> fetch() => SkillResources.index(
+        dio, path, (json) async => json['total'] as int, cache: true);
+    expect(await fetch(), 7);
+    expect(requests, 1);
+    offline = false;
+    expect(await fetch(), 11);
+    expect(await fetch(), 11);
+    expect(requests, 2);
+  });
+
   test('indexes are reused for a day and revalidated against the same origin',
       () async {
     SharedPreferences.setMockInitialValues({});

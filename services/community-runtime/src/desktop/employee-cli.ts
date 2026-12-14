@@ -299,10 +299,12 @@ export class EmployeeCliEngine {
     const cwd = join(this.root, 'cwd');
     await mkdir(cwd, { recursive: true, mode: 0o700 });
     const url = this.broker + '/worker/mcp';
+    const paper = process.platform === 'win32' && !!turn.skillsDir && turn.persona?.includes('render_hyperframes_h1');
     const modelArgs = turn.cliModel ? ['--model', turn.cliModel] : [];
     const env: NodeJS.ProcessEnv = {
       ...process.env, PATH: cliPath(argv[0]!), ZB_EMPLOYEE_RUN_TOKEN: turn.credential,
     };
+    if (paper && vendor === 'claude') env.MCP_TOOL_TIMEOUT='1800000';
     if (turn.claudeRoute) {
       const url = new URL(turn.claudeRoute.baseURL);
       if (vendor !== 'claude' || url.username || url.password || url.search || url.hash ||
@@ -355,7 +357,7 @@ export class EmployeeCliEngine {
             '-c',
             'mcp_servers.local.required=true',
             '-c',
-            'mcp_servers.local.tool_timeout_sec=420',
+            'mcp_servers.local.tool_timeout_sec=' + (paper ? 1800 : 420),
             '-c',
             'mcp_servers.local.default_tools_approval_mode="approve"',
             ...(session ? ['resume', session] : []),

@@ -23,6 +23,16 @@ function workspaceToolPath(workspace: string, path: string) {
   return relative(workspace, path).split(sep).join('/');
 }
 
+function matchesModifiedTime(actualMs: number, selectedMs: number) {
+  // Dart FileStat on Windows truncates last-write times to seconds. Only
+  // accept that exact truncation at selection. openSelected still verifies
+  // the full mtimeNs and file identity before every read.
+  if (process.platform === 'win32' && selectedMs % 1000 === 0) {
+    return Math.floor(actualMs / 1000) * 1000 === selectedMs;
+  }
+  return Math.abs(actualMs - selectedMs) <= 1;
+}
+
 // Only the trusted desktop pipe supplies paths. Tools receive one-based indices.
 export async function selectAttachments(stateRoot: string, files: Attachment[]): Promise<SelectedAttachment[]> {
   const support = dirname(dirname(stateRoot));
@@ -36,7 +46,7 @@ export async function selectAttachments(stateRoot: string, files: Attachment[]):
           (inside(legacy, file.path) && !inside(employeeSnapshots, file.path))) throw new LocalError('local.invalid_attachment');
       const st = await lstat(file.path, { bigint: true });
       if (!st.isFile() || st.nlink !== 1n || st.size !== BigInt(file.size) ||
-          (file.modifiedMs !== undefined && Math.abs(Number(st.mtimeMs) - file.modifiedMs) > 1)) {
+          (file.modifiedMs !== undefined && !matchesModifiedTime(Number(st.mtimeMs), file.modifiedMs))) {
         throw new LocalError('local.invalid_attachment');
       }
       return { ...file, dev: String(st.dev), ino: String(st.ino), mtimeNs: String(st.mtimeNs) };
@@ -54,7 +64,7 @@ export function attachmentGuide(workspace: string, files: SelectedAttachment[]):
     '若工具只接受工作目录路径或没有访问权限，调用 prepare_attachment 取得相对路径再处理。大文件请分段或用流式工具；保留原件，结果另存。';
 }
 
-async function openSelected(file: SelectedAttachment) {
+export async function openSelected(file: SelectedAttachment) {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const fd = await open(file.path, flags).catch(() => { throw new LocalError('local.invalid_attachment'); });
   try {

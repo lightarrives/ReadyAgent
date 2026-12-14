@@ -139,4 +139,94 @@ void main() {
     expect(find.text('读取模型失败，重新打开可重试'), findsOneWidget);
     expect(calls, 4);
   });
+
+  testWidgets('切换员工共用未完成的查询，保留各自选中的模型', (tester) async {
+    final cache = EmployeeModelMenuCache();
+    final result = Completer<EmployeeModelCatalog>();
+    var calls = 0;
+    Widget chat(String id, EmployeeModelChoice? choice) => MaterialApp(
+      home: EmployeeChatModelPicker(
+        key: ValueKey(id),
+        cache: cache,
+        engine: 'codex',
+        enabled: true,
+        choice: choice,
+        load: (_) {
+          calls++;
+          return result.future;
+        },
+        onChanged: (_) => fail('不应修改有效选择'),
+      ),
+    );
+    const second = (source: 'codex:cli', id: 'b', label: '模型乙');
+    await tester.pumpWidget(chat('F1', null));
+    await tester.pumpWidget(chat('V01', second));
+    expect(calls, 1);
+    result.complete(
+      const EmployeeModelCatalog('codex:cli', {'a': '模型甲', 'b': '模型乙'}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('模型乙'), findsOneWidget);
+    await tester.pumpWidget(chat('F1', null));
+    expect(find.text('模型甲'), findsOneWidget);
+    expect(find.text('正在读取模型…'), findsNothing);
+    await tester.pumpWidget(chat('V01', second));
+    expect(find.text('模型乙'), findsOneWidget);
+    expect(calls, 1);
+  });
+
+  test('引擎分开缓存，失效前的迟到结果不会污染新服务，失败可以重试', () async {
+    final cache = EmployeeModelMenuCache();
+    final pending = Completer<EmployeeModelCatalog>();
+    final first = cache.read('codex', (_) => pending.future);
+    cache.clear();
+    const current = EmployeeModelCatalog('codex:bee', {'b': '乙'});
+    await cache.read('codex', (_) async => current);
+    pending.complete(const EmployeeModelCatalog('codex:cli', {'a': '甲'}));
+    await first;
+    expect(cache.peek('codex'), same(current));
+    expect(cache.peek('claude'), isNull);
+    await expectLater(
+      cache.read('claude', (_) async => throw StateError('offline')),
+      throwsStateError,
+    );
+    const claude = EmployeeModelCatalog('claude:cli', {'c': '丙'});
+    expect(await cache.read('claude', (_) async => claude), same(claude));
+    expect(cache.peek('codex'), same(current));
+  });
+
+  testWidgets('过期列表先显示已有值，再异步更新，点开菜单强制刷新', (tester) async {
+    final cache = EmployeeModelMenuCache(maxAge: Duration.zero);
+    final wait = Completer<EmployeeModelCatalog>();
+    var calls = 0;
+    Widget chat(int id) => MaterialApp(
+      home: Scaffold(
+        body: EmployeeChatModelPicker(
+          key: ValueKey(id),
+          cache: cache,
+          engine: 'codex',
+          enabled: true,
+          choice: null,
+          load: (_) async {
+            calls++;
+            if (calls == 2) return wait.future;
+            return EmployeeModelCatalog('codex:cli', {'a': '模型$calls'});
+          },
+          onChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(chat(1));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(chat(2));
+    expect(find.text('模型1'), findsOneWidget);
+    expect(calls, 2);
+    wait.complete(const EmployeeModelCatalog('codex:cli', {'a': '模型2'}));
+    await tester.pumpAndSettle();
+    expect(find.text('模型2'), findsOneWidget);
+    await tester.tap(find.text('模型2'));
+    await tester.pumpAndSettle();
+    expect(calls, 3);
+    expect(cache.peek('codex')?.models['a'], '模型3');
+  });
 }

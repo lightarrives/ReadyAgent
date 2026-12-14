@@ -100,6 +100,7 @@ class LocalWorkspacePage extends ConsumerStatefulWidget {
 class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
   String? _selected;
   SharedPreferences? _modelPreferences;
+  final _modelMenus = EmployeeModelMenuCache();
 
   @override
   void initState() {
@@ -341,6 +342,10 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
   void didUpdateWidget(covariant LocalWorkspacePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.section != widget.section) {
+      if (oldWidget.section == RoutePaths.localCodingTools ||
+          oldWidget.section == RoutePaths.modelService) {
+        _modelMenus.clear();
+      }
       WindowController.instance.setOverlayWidth(0);
       _search.clear();
       _keyword = '';
@@ -694,6 +699,8 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
                 ? (s) => _useSkillInDesktop(c.skills.firstWhere((row) => row['id'] == s.uuid), target: SkillHandoffTarget.claudeCode)
                 : null,
             desktopOnlyNoteOf: (s) => _desktopOnlyNote(c.skills.firstWhere((row) => row['id'] == s.uuid)),
+            localUseLabelOf: (s) => _basicVideo(c.skills.firstWhere((row) => row['id'] == s.uuid))
+                ? 'ReadyAgent 基础剪辑' : null,
             onSkillDownload: (s) => _downloadSkill(c.skills.firstWhere((row) => row['id'] == s.uuid)),
             onSkillSource: (s) => _openSkillSource(s),
             onSkillExample: (s) => _skillDetail(c.skills.firstWhere((row) => row['id'] == s.uuid)),
@@ -777,6 +784,10 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
 
   String _exampleCode(LocalRow skill) => (skill['example_code'] ?? skill['code'] ?? skill['id']).toString();
 
+  bool _basicVideo(LocalRow skill) => Platform.isWindows &&
+      const {'fredtalk', 'claude-video-editing-skills'}
+          .contains(skill['code'] ?? _exampleCode(skill));
+
   Future<void> _downloadSkillExample(LocalRow skill) async {
     final code = _exampleCode(skill);
     final label = SkillExampleArtifact.downloadLabelFor(code) ?? '下载示例';
@@ -818,6 +829,9 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
     }
     if (!mounted) return;
     final exampleSkill = artifact == null ? s : <String, dynamic>{...s, 'usage_example': artifact.prompt};
+    final externalExample = _desktopOnlyNote(s) ?? (_basicVideo(s)
+        ? '完整模板请在桌面端使用。仅需裁剪或加字幕，可在技能的「使用」菜单选择「ReadyAgent 基础剪辑」。'
+        : null);
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -831,12 +845,12 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             skill: _skill(exampleSkill, {}),
             artifact: artifact,
             hasDraft: _composer(id).textWithoutAttachmentTokens.trim().isNotEmpty,
-            desktopOnlyNote: _desktopOnlyNote(s),
-            onUseInCodex: _desktopOnlyNote(s) == null || !(Platform.isMacOS || Platform.isWindows) ? null
+            desktopOnlyNote: externalExample,
+            onUseInCodex: externalExample == null || !(Platform.isMacOS || Platform.isWindows) ? null
                 : (prompt) async {
                     if (await _handoffSkill(s, SkillHandoffTarget.codex, prompt) && sheetContext.mounted) Navigator.of(sheetContext).pop();
                   },
-            onUseInClaudeCode: _desktopOnlyNote(s) == null || !(Platform.isMacOS || Platform.isWindows) ? null
+            onUseInClaudeCode: externalExample == null || !(Platform.isMacOS || Platform.isWindows) ? null
                 : (prompt) async {
                     if (await _handoffSkill(s, SkillHandoffTarget.claudeCode, prompt) && sheetContext.mounted) Navigator.of(sheetContext).pop();
                   },
@@ -974,6 +988,9 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
             onPressed: () => _openSkills(c, id, example: skill['id'] as String),
             child: const Text('查看示例'),
           ),
+          if (_basicVideo(skill))
+            Text('基础剪辑支持裁剪和添加定稿字幕。请附上原片，成片限 5 分钟。完整模板请点「查看示例」。',
+                style: Theme.of(context).textTheme.bodySmall),
         ],
       ),
     );
@@ -1301,6 +1318,7 @@ class _LocalWorkspacePageState extends ConsumerState<LocalWorkspacePage> {
                                 ),
                                 runtimeControls: LocalChatModelControl(
                                   modelPicker: EmployeeChatModelPicker(
+                                    cache: _modelMenus,
                                     prepareOnOpen: c.ensureTools,
                                     key: ValueKey(_modelKey(e)),
                                     engine: _modelKey(e).$2,

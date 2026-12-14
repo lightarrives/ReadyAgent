@@ -22,6 +22,7 @@ class SkillCard extends StatefulWidget {
       this.onUseInCodex,
       this.onUseInClaudeCode,
       this.desktopOnlyNote,
+      this.localUseLabel,
       this.onShowExample,
       this.exampleDownloadLabel,
       this.onDownloadExample});
@@ -42,6 +43,7 @@ class SkillCard extends StatefulWidget {
 
   /// 只能在桌面端助手里用的技能：不显示「在 ReadyAgent 中使用」，菜单顶部显示这句说明。
   final String? desktopOnlyNote;
+  final String? localUseLabel;
   @override
   State<SkillCard> createState() => _SkillCardState();
 }
@@ -376,7 +378,7 @@ class _SkillCardState extends State<SkillCard> {
                           if (widget.desktopOnlyNote == null)
                             _useMenuItem(
                                 'local',
-                                '在 ReadyAgent 中使用',
+                                widget.localUseLabel ?? '在 ReadyAgent 中使用',
                                 _useMenuLogo('assets/app_logo.png'))
                           else
                             Padding(

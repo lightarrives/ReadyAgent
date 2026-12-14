@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
-import { chmod, copyFile, rm } from 'node:fs/promises';
+import { chmod, copyFile, cp, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,9 @@ export function videoVersion(name: VideoComponent) {
     for (const tool of ['ffmpeg', 'ffprobe']) hash.update(JSON.stringify(spec[tool + '-' + platform] ?? {}));
   } else if (name === 'whisper') hash.update(readFileSync(model));
   else if (name === 'asr') {
+    // Windows pip --target moves ACL-protected temporary directories. Invalidate
+    // those old entries so a warm cache also gets the inherited read permissions.
+    if (win) hash.update('inherited-wheels-v2');
     if (['darwin-x64', 'darwin-arm64', 'win32-x64'].includes(platform)) hash.update(readFileSync(requirements));
   } else {
     for (const file of ['package.json','package-lock.json']) hash.update(readFileSync(join(assets, name, file)));
@@ -70,9 +73,12 @@ export async function installVideo(name: VideoComponent, output: string, python:
       await download(row.url, join(output, row.name), row.sha256);
     }
   } else if (name === 'asr') {
+    const wheels = win ? join(dirname(output), 'wheels') : output;
     await run(python, ['-I','-m','pip','--isolated','--disable-pip-version-check','install','--index-url',
       'https://mirrors.huaweicloud.com/repository/pypi/simple','--only-binary=:all:','--no-cache-dir','--no-deps',
-      '--require-hashes','--no-compile','--target',output,'-r',requirements]);
+      '--require-hashes','--no-compile','--target',wheels,'-r',requirements]);
+    // Create fresh directories under payload; never change a user's existing ACLs.
+    if (win) await cp(wheels, output, {recursive:true, force:false});
   } else {
     const npm = join(dirname(process.execPath), win ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
     for (const file of ['package.json','package-lock.json']) await copyFile(join(assets,name,file),join(output,file));
@@ -93,7 +99,10 @@ export function videoEnvironment(paths: Partial<Record<VideoComponent,string>>, 
     env.HF_HUB_OFFLINE = '1';
     env.HF_HUB_DISABLE_TELEMETRY = '1';
   }
-  if (paths.hyperframes) env.READYAGENT_HYPERFRAMES_MODULES = join(paths.hyperframes,'node_modules');
+  if (paths.hyperframes) {
+    env.READYAGENT_HYPERFRAMES_MODULES = join(paths.hyperframes,'node_modules');
+    env.NODE_PATH = [env.READYAGENT_HYPERFRAMES_MODULES, env.NODE_PATH].filter(Boolean).join(win ? ';' : ':');
+  }
   const remotion = paths.remotion ?? paths['remotion-three'];
   if (remotion) {
     env.READYAGENT_REMOTION_MODULES = join(remotion,'node_modules');
