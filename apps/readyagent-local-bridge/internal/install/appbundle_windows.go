@@ -6,8 +6,8 @@ package install
 // desktop asset is a signed MSIX the OS registers. The tools here answer the
 // two questions the shared pipeline asks about an app on this platform —
 // "does this file carry the publisher's Authenticode signature" and "is the
-// app running" — through PowerShell, the way macOS delegates to codesign,
-// spctl and ps. Every argument is a literal or a path the Bridge computed
+// app running" — through PowerShell and a native process snapshot.
+// Every argument is a literal or a path the Bridge computed
 // itself, and the child never gets a console window.
 
 import (
@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +29,6 @@ var fmtSprintf = fmt.Sprintf
 
 const (
 	bundleVerifyTimeout = 2 * time.Minute
-	bundleInUseTimeout  = 20 * time.Second
 	maxToolOutputBytes  = 64 << 10
 
 	createNoWindow = 0x08000000
@@ -171,6 +169,8 @@ func subjectCommonName(subject string) string {
 	}
 }
 
+var queryProcessImage = syscall.NewLazyDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW")
+
 // processRunsUnder reports whether any process executes from inside root
 // (a registered package's folder). Processes whose image path cannot be read
 // (other users, elevated) are not counted.
@@ -178,28 +178,44 @@ func processRunsUnder(root string) (bool, error) {
 	if !filepath.IsAbs(root) {
 		return false, errUnsafePath
 	}
-	// A fresh MSIX has no package directory. Starting PowerShell to enumerate
-	// every process here can outlast the client's install.plan deadline on a
-	// cold Windows machine. An inaccessible directory still needs the check.
+	// A fresh MSIX has no package directory. An inaccessible directory still
+	// needs the check. Avoid starting PowerShell and reading every process's
+	// module list, which can outlast the client's install.plan deadline.
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return false, nil
 	}
 	prefix := strings.TrimRight(filepath.Clean(root), `\`) + `\`
-	script := "$root = " + psQuote(prefix) + "; $n = 0; " +
-		"foreach ($p in Get-Process) { $path = $null; try { $path = $p.Path } catch { $path = $null }; " +
-		"if ($path -and $path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $n++ } }; Write-Output $n"
-	output, code, err := runPowerShell(context.Background(), bundleInUseTimeout, script)
+	snapshot, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return false, err
 	}
-	if code != 0 {
-		return false, errors.New("install: process enumeration failed")
+	defer syscall.CloseHandle(snapshot)
+	if err := queryProcessImage.Find(); err != nil {
+		return false, err
 	}
-	count, err := strconv.Atoi(strings.TrimSpace(string(output)))
-	if err != nil {
-		return false, errors.New("install: process enumeration output not recognized")
+	var entry syscall.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	var image [32768]uint16
+	const queryLimitedInformation = 0x1000
+	for err = syscall.Process32First(snapshot, &entry); err == nil; err = syscall.Process32Next(snapshot, &entry) {
+		process, openErr := syscall.OpenProcess(queryLimitedInformation, false, entry.ProcessID)
+		if openErr != nil {
+			continue
+		}
+		size := uint32(len(image))
+		ok, _, _ := queryProcessImage.Call(uintptr(process), 0, uintptr(unsafe.Pointer(&image[0])), uintptr(unsafe.Pointer(&size)))
+		syscall.CloseHandle(process)
+		if ok != 0 {
+			path := syscall.UTF16ToString(image[:size])
+			if len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix) {
+				return true, nil
+			}
+		}
 	}
-	return count > 0, nil
+	if errors.Is(err, syscall.ERROR_NO_MORE_FILES) {
+		return false, nil
+	}
+	return false, err
 }
 
 // canElevate reports whether this account can satisfy a UAC prompt on its

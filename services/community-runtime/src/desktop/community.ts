@@ -16,6 +16,8 @@ import { fingerprint, LocalError, LocalLedger, type LocalTask } from './ledger.j
 import { LocalSupervisor } from './supervisor.js';
 import { LocalWorkspaces } from './workspaces.js';
 import { ArtifactStore } from './artifacts.js';
+import { paperGuide, paperTools } from './paper-video.js';
+import { captionVideoTool, videoGuide } from './caption-video.js';
 import { exportCommunityArtifacts } from './community-artifacts.js';
 import { localTools } from './tools.js';
 import { officeTools } from './office.js';
@@ -189,6 +191,10 @@ export async function runCommunity(): Promise<void> {
           }));
           tools.push(visionTool({ privateRoot: stateRoot, brokerPort: port }));
           tools.push(officeRenderTool({ privateRoot: stateRoot, brokerPort: port }));
+          if (process.platform === 'win32' && process.arch === 'x64') {
+            tools.push(...paperTools({privateRoot:stateRoot,artifacts,brokerPort:port}));
+            tools.push(captionVideoTool({ privateRoot: stateRoot, artifacts, brokerPort: port }));
+          }
           const runtimeGuide = skillRuntime(packageRoot).description;
           toolGuide = '技能通过 read_skill_file 读取，命令通过 local_shell 执行。使用真实工具结果。' + runtimeGuide;
           const engine = new EmployeeCliEngine(join(stateRoot, 'cli'), brokerURL);
@@ -246,8 +252,9 @@ export async function runCommunity(): Promise<void> {
           skillsDir = await materializeSkills(candidate, communityStateRoot);
         }
         const presentationSkill = !!skillsDir && (await readdir(skillsDir)).some(code => presentationSkillCodes.has(code));
-        const presentationRequest = presentationSkill || /ppt|powerpoint|幻灯片|演示文稿/i.test(request.message);
-        const persona = [request.persona, toolGuide, ...(presentationRequest && (request.hasToolRoute || request.route?.protocol === 'openai-compatible') ? [communityImageGuide] : [])].join('\n\n');
+        const paper = paperGuide(request.message, !!skillsDir && (await readdir(skillsDir)).includes('hyperframes'));
+        const presentationRequest = !paper && (presentationSkill || /ppt|powerpoint|幻灯片|演示文稿/i.test(request.message));
+        const persona = [request.persona, toolGuide, paper || videoGuide(request.attachments), ...(presentationRequest && (request.hasToolRoute || request.route?.protocol === 'openai-compatible') ? [communityImageGuide] : [])].filter(Boolean).join('\n\n');
         const attachments = await selectAttachments(communityStateRoot, request.attachments);
         if (request.hasToolRoute) deferredRoutes.add(task.run);
         routes.set(task.run, request.route);

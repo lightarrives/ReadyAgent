@@ -24,7 +24,7 @@ export interface LocalToolOptions { privateRoot: string; artifacts: ArtifactStor
 
 // Include snapshot validation and registration in the lock, including Office's publisher.
 const publications = new WeakMap<ActiveLocalRun, Promise<unknown>>();
-async function publishSerially<T>(run: ActiveLocalRun, publish: () => Promise<T>): Promise<T> {
+export async function publishSerially<T>(run: ActiveLocalRun, publish: () => Promise<T>): Promise<T> {
   const pending = (publications.get(run) ?? Promise.resolve()).catch(() => {}).then(publish);
   publications.set(run, pending);
   try { return await pending; } finally { if (publications.get(run) === pending) publications.delete(run); }

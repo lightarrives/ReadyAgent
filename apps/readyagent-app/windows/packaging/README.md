@@ -24,4 +24,4 @@ Windows 使用独立的 Ed25519 密钥。公钥位于本目录的 `ed25519-publi
 
 ## 发布更新
 
-使用最终 EXE 生成签名清单，并将两者上传到同一版本的 GitHub Release。命令和命名规则见[社区版发布流程](../../README.md#社区版-github-release-自动更新)。
+使用最终 EXE 生成签名清单，并将两者上传到同一版本的 GitHub Release。命令和命名规则见[桌面端发布流程](../../README.md#桌面端自动更新阿里云优先github-兜底)。

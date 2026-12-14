@@ -37,6 +37,9 @@
 #if !FileExists(MySourceDir + "\data\flutter_assets\packages\readyagent_client\assets\file_preview\viewer.html") || !FileExists(MySourceDir + "\WebView2Loader.dll")
   #error 缺少文件预览组件，请重新运行 flutter build windows --release
 #endif
+#if !FileExists(MySourceDir + "\data\flutter_assets\packages\readyagent_client\assets\file_preview\video.html")
+  #error 缺少本地视频播放器，请刷新 Flutter 资源清单并重新构建 Windows 客户端
+#endif
 
 #ifndef MyWebView2Installer
   #define MyWebView2Installer "..\..\build\windows-dependencies\MicrosoftEdgeWebview2Setup.exe"
@@ -58,7 +61,7 @@
 #define MyAppExeName "ReadyAgent.exe"
 
 [Setup]
-; 社区版专用稳定 AppId；社区升级保持此值，不与商业版共用。
+; 保留既有 AppId，确保旧版本可以原位升级。
 AppId={{B9176F5C-0428-51DC-8398-2B43190465AE}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}

@@ -3,6 +3,49 @@ import 'package:flutter/material.dart';
 import 'services/employee_model_catalog.dart';
 import 'services/local_model_client.dart';
 
+/// Workspace-scoped menu data only. Sending still verifies the active service
+/// and the selected model independently of this cache.
+class EmployeeModelMenuCache {
+  EmployeeModelMenuCache({this.maxAge = const Duration(minutes: 5)});
+
+  final Duration maxAge;
+  final _entries = <String, ({EmployeeModelCatalog catalog, Stopwatch age})>{};
+  final _pending = <String, Future<EmployeeModelCatalog>>{};
+
+  EmployeeModelCatalog? peek(String engine) => _entries[engine]?.catalog;
+
+  Future<EmployeeModelCatalog> read(
+    String engine,
+    Future<EmployeeModelCatalog> Function(String) load, {
+    bool refresh = false,
+  }) {
+    if (!refresh) {
+      final pending = _pending[engine];
+      if (pending != null) return pending;
+      final entry = _entries[engine];
+      if (entry != null && entry.age.elapsed < maxAge) {
+        return Future.value(entry.catalog);
+      }
+    }
+    // Opening the menu after tool preparation supersedes a cold probe.
+    late final Future<EmployeeModelCatalog> request;
+    request = Future.sync(() => load(engine)).then((catalog) {
+      if (_pending[engine] == request) {
+        _entries[engine] = (catalog: catalog, age: Stopwatch()..start());
+      }
+      return catalog;
+    }).whenComplete(() {
+      if (_pending[engine] == request) _pending.remove(engine);
+    });
+    return _pending[engine] = request;
+  }
+
+  void clear() {
+    _entries.clear();
+    _pending.clear();
+  }
+}
+
 class EmployeeChatModelPicker extends StatefulWidget {
   const EmployeeChatModelPicker({
     super.key,
@@ -10,9 +53,11 @@ class EmployeeChatModelPicker extends StatefulWidget {
     required this.choice,
     required this.enabled,
     required this.onChanged,
+    this.cache,
     this.prepareOnOpen,
     this.load = EmployeeModelCatalog.load,
   });
+  final EmployeeModelMenuCache? cache;
   final String engine;
   final EmployeeModelChoice? choice;
   final bool enabled;
@@ -33,7 +78,17 @@ class _EmployeeChatModelPickerState extends State<EmployeeChatModelPicker> {
   @override
   void initState() {
     super.initState();
+    _catalog = widget.cache?.peek(widget.engine);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(EmployeeChatModelPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine || oldWidget.cache != widget.cache) {
+      _catalog = widget.cache?.peek(widget.engine);
+      _load();
+    }
   }
 
   Future<void> _load({bool opened = false}) async {
@@ -44,7 +99,12 @@ class _EmployeeChatModelPickerState extends State<EmployeeChatModelPicker> {
     try {
       if (opened) await widget.prepareOnOpen?.call(widget.engine);
       if (!mounted || request != _request) return;
-      final catalog = await widget.load(widget.engine);
+      final catalog = await (widget.cache?.read(
+            widget.engine,
+            widget.load,
+            refresh: opened,
+          ) ??
+          widget.load(widget.engine));
       if (mounted && request == _request) {
         setState(() => _catalog = catalog);
         final choice = widget.choice;
@@ -53,7 +113,9 @@ class _EmployeeChatModelPickerState extends State<EmployeeChatModelPicker> {
     } catch (error) {
       if (mounted && request == _request) {
         setState(() {
-          _catalog = null;
+          // A failed background refresh shouldn't blank a previously usable
+          // label. Explicit menu opens still surface errors and allow retry.
+          if (opened) _catalog = null;
           _error =
               error is LocalModelException ? error.message : '读取模型失败，重新打开可重试';
         });

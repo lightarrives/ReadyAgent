@@ -36,10 +36,15 @@ final employeeRepairLoadingProvider =
     Provider<VoidCallback Function(LocalCodingVendor)>(
   (_) => (vendor) => BotToast.showCustomLoading(
         clickClose: false,
-        allowClick: false,
+        // A desktop recovery can download several GB. Keep navigation and
+        // the tool row's progress / cancel controls available throughout.
+        allowClick: true,
+        ignoreContentClick: true,
+        backgroundColor: Colors.transparent,
+        align: Alignment.topCenter,
         toastBuilder: (_) => Card(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               const CupertinoActivityIndicator(),
               const SizedBox(width: 12),

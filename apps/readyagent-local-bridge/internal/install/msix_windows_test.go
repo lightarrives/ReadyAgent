@@ -49,11 +49,11 @@ func TestPinnedWindowsDesktopRequirements(t *testing.T) {
 	m := &Manager{
 		homeDir: t.TempDir(), platform: PlatformWindows, arch: ArchX64,
 		writable:  func(string) bool { return true },
-		freeBytes: func(string) (uint64, error) { return 10 << 30, nil },
+		freeBytes: func(string) (uint64, error) { return 16 << 30, nil },
 	}
 	for _, test := range []struct{ target, minimum, older string }{
 		{TargetCodexDesktop, "10.0.19041", "10.0.19040"},
-		{TargetClaudeDesktop, "10.0.18362", "10.0.18361"},
+		{TargetClaudeDesktop, "10.0.19041", "10.0.19040"},
 	} {
 		found := false
 		for _, asset := range DefaultAssets() {
@@ -64,8 +64,18 @@ func TestPinnedWindowsDesktopRequirements(t *testing.T) {
 			for _, version := range []string{test.older, test.minimum, "10.0.22631"} {
 				m.osVersion = func() (string, error) { return version, nil }
 				r := m.requirements(asset)
-				if r.MinOS != test.minimum || contains(r.Issues, IssueUnsupportedOS) != (version == test.older) {
+				if r.MinOS != test.minimum || contains(r.Issues, IssueInsufficientDisk) || contains(r.Issues, IssueUnsupportedOS) != (version == test.older) {
 					t.Errorf("%s on %s: minimum %s, issues %v", test.target, version, r.MinOS, r.Issues)
+				}
+			}
+			if test.target == TargetClaudeDesktop {
+				lowDisk := &Manager{
+					homeDir: m.homeDir, platform: m.platform, arch: m.arch,
+					writable: m.writable, osVersion: m.osVersion,
+					freeBytes: func(string) (uint64, error) { return (16 << 30) - 1, nil },
+				}
+				if r := lowDisk.requirements(asset); !contains(r.Issues, IssueInsufficientDisk) {
+					t.Errorf("offline Claude needs room for workspace expansion: %+v", r)
 				}
 			}
 		}

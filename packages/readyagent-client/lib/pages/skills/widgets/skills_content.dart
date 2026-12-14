@@ -21,6 +21,7 @@ class SkillsContent extends StatelessWidget {
     this.onSkillUseInCodex,
     this.onSkillUseInClaudeCode,
     this.desktopOnlyNoteOf,
+    this.localUseLabelOf,
     super.key,
   });
 
@@ -44,6 +45,7 @@ class SkillsContent extends StatelessWidget {
 
   /// 返回非空时，该技能只能在桌面端助手里用，卡片菜单显示这句说明。
   final String? Function(Skill)? desktopOnlyNoteOf;
+  final String? Function(Skill)? localUseLabelOf;
 
   @override
   Widget build(BuildContext context) {
@@ -125,6 +127,7 @@ class SkillsContent extends StatelessWidget {
                   ? null
                   : () => onSkillUseInClaudeCode!(state.skills[index]),
               desktopOnlyNote: desktopOnlyNoteOf?.call(state.skills[index]),
+              localUseLabel: localUseLabelOf?.call(state.skills[index]),
               onDownload: onSkillDownload == null
                   ? null
                   : () => onSkillDownload!(state.skills[index]),

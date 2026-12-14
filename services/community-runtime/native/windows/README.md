@@ -1,6 +1,6 @@
 # Windows 本地执行组件
 
-社区版支持 Windows 10/11 x64，终端用户无需另装 Node、Python、Rust 或 Go。完整构建与验收记录见[社区版 Windows 1.0.0](https://github.com/lightarrives/ReadyAgent/blob/94cbbfc42b03ba8e7b3f74a2945d0950187e7f97/docs/releases/community-windows-1.0.0.md)。
+ReadyAgent 支持 Windows 10/11 x64，终端用户无需另装 Node、Python、Rust 或 Go。完整构建与验收记录见[ReadyAgent Windows 1.0.0](https://github.com/lightarrives/ReadyAgent/blob/94cbbfc42b03ba8e7b3f74a2945d0950187e7f97/docs/releases/community-windows-1.0.0.md)。
 
 ## 构建
 

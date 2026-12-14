@@ -172,6 +172,35 @@ void main() {
     await tester.tap(find.text('在 ReadyAgent 中使用'));
     await tester.pumpAndSettle();
   });
+  testWidgets('basic video action is distinguished from full desktop templates',
+      (tester) async {
+    var selected = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 280,
+          height: 280,
+          child: SkillCard(
+            skill: exampleSkill(),
+            onTap: () {},
+            onAdd: () => selected = true,
+            addLabel: '使用',
+            localUseLabel: 'ReadyAgent 基础剪辑',
+            onUseInCodex: () async {},
+            onUseInClaudeCode: () async {},
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('使用'));
+    await tester.pumpAndSettle();
+    expect(find.text('在 ReadyAgent 中使用'), findsNothing);
+    expect(find.text('在 Codex 中使用'), findsOneWidget);
+    expect(find.text('在 Claude Code 中使用'), findsOneWidget);
+    await tester.tap(find.text('ReadyAgent 基础剪辑'));
+    await tester.pumpAndSettle();
+    expect(selected, isTrue);
+  });
   testWidgets('use menu offers the example download right below 下载技能',
       (tester) async {
     final downloads = <String>[];

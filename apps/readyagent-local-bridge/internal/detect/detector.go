@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 
@@ -449,7 +451,19 @@ func (d *Detector) TrustedExecutables(ctx context.Context, targetID string) ([]s
 	result := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		if candidate.Source != SourceUnknown && candidate.RealPath != "" {
-			result = append(result, candidate.RealPath)
+			path := candidate.RealPath
+			if runtime.GOOS == "windows" && targetID == TargetCodexDesktop && candidate.Source == SourceOfficial {
+				// MSIX discovery returns a package directory. Model catalog
+				// validation needs the matching runnable copy, just like
+				// resolve-codex-model-catalog-cli. Keep the directory as an
+				// unresolved entry if no verified runtime exists (fail closed).
+				if cache, err := os.UserCacheDir(); err == nil {
+					if exe, ok := CodexCatalogRuntime(path, cache); ok {
+						path = exe
+					}
+				}
+			}
+			result = append(result, path)
 		}
 	}
 	return result, nil

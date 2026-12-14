@@ -54,13 +54,17 @@ func TestWindowsRealPackageVerification(t *testing.T) {
 
 func TestMissingWindowsPackageDoesNotLaunchProcessScan(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SystemRoot", root) // The test fails if the scan tries to start PowerShell.
+	t.Setenv("SystemRoot", root) // Neither check should need PowerShell.
 	inUse, err := processRunsUnder(filepath.Join(root, "OpenAI.Codex_not_installed"))
 	if err != nil || inUse {
 		t.Fatalf("processRunsUnder(missing) = %v, %v", inUse, err)
 	}
-	if _, err := processRunsUnder(root); err == nil {
-		t.Fatal("existing directory must still be checked")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running, err := processRunsUnder(filepath.Dir(self)); err != nil || !running {
+		t.Fatalf("expected test process under its own directory, got %v, %v", running, err)
 	}
 }
 

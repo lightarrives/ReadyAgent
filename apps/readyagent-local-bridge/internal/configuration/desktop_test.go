@@ -61,7 +61,11 @@ func TestCodexDesktopSharesTheCLIConfigurationAndManifest(t *testing.T) {
 	if status.CurrentService != ServiceReadyAgent || !status.GlobalSwitched || status.GlobalVerificationLevel != VerificationL1 {
 		t.Fatalf("Status(codex_desktop) after switch = %+v", status)
 	}
-	if len(probed) != 1 || probed[0] != filepath.Join(codexBundle, "Contents", "Resources", "codex") {
+	if runtime.GOOS == "windows" {
+		if len(probed) != 1 || probed[0] != "" {
+			t.Fatalf("expected an empty executable for the MSIX probe: %q", probed)
+		}
+	} else if len(probed) != 1 || probed[0] != filepath.Join(codexBundle, "Contents", "Resources", "codex") {
 		t.Fatalf("probed executables = %v", probed)
 	}
 	if _, err := os.Stat(f.manager.globalManifestPath(TargetCodexCLI)); err != nil {
@@ -132,7 +136,12 @@ func TestCodexDesktopSwitchRequiresTheBundledCore(t *testing.T) {
 	if err := os.Remove(filepath.Join(codexBundle, "Contents", "Resources", "codex")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.manager.PlanWithType(context.Background(), TargetCodexDesktop, "codex-desktop-install", PlanTypeSwitchGlobal); !errors.Is(err, ErrInstallationChanged) {
+	_, err := f.manager.PlanWithType(context.Background(), TargetCodexDesktop, "codex-desktop-install", PlanTypeSwitchGlobal)
+	if runtime.GOOS == "windows" {
+		if err != nil {
+			t.Fatalf("Windows shared CLI configuration should not require a macOS bundle core: %v", err)
+		}
+	} else if !errors.Is(err, ErrInstallationChanged) {
 		t.Fatalf("Plan(switch) without bundled core error = %v", err)
 	}
 }
@@ -144,6 +153,10 @@ func newDesktopPickerFixture(t *testing.T) *globalFixture {
 		t.Setenv("LOCALAPPDATA", filepath.Join(f.home, "AppData", "Local"))
 	}
 	f.withDesktop(t)
+	relative, err := filepath.Rel(f.home, f.manager.claudeDesktopLibraryDir())
+	if err != nil || !filepath.IsLocal(relative) {
+		t.Fatal("Claude test library escaped the fixture home")
+	}
 	return f
 }
 
@@ -283,9 +296,7 @@ func TestClaudeRestartOnlyForNewlyAppliedModels(t *testing.T) {
 }
 
 func TestClaudeDesktopSwitchWritesLibraryEntryAndHelper(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	metaPath := f.manager.claudeDesktopMetaPath()
 	entryPath := f.manager.claudeDesktopConfigPath()
 
@@ -330,11 +341,15 @@ func TestClaudeDesktopSwitchWritesLibraryEntryAndHelper(t *testing.T) {
 		t.Fatal("no credential may be written into the entry")
 	}
 	helperInfo, err := os.Stat(helperPath)
-	if err != nil || helperInfo.Mode().Perm() != 0o700 {
+	if err != nil || !helperInfo.Mode().IsRegular() || (runtime.GOOS != "windows" && helperInfo.Mode().Perm() != 0o700) {
 		t.Fatalf("helper wrapper = %v, %v", helperInfo, err)
 	}
 	helper := string(mustReadFile(t, helperPath))
-	if !strings.HasPrefix(helper, "#!/bin/sh\n") || !strings.Contains(helper, "credential get --target claude_desktop") || !strings.Contains(helper, f.helper) {
+	if runtime.GOOS == "windows" {
+		if helper != string(mustReadFile(t, f.helper)) {
+			t.Fatal("Windows credential helper must be a copy of the bridge")
+		}
+	} else if !strings.HasPrefix(helper, "#!/bin/sh\n") || !strings.Contains(helper, "credential get --target claude_desktop") || !strings.Contains(helper, f.helper) {
 		t.Fatalf("helper wrapper = %q", helper)
 	}
 
@@ -387,9 +402,7 @@ func TestClaudeDesktopSwitchWritesLibraryEntryAndHelper(t *testing.T) {
 }
 
 func TestClaudeDesktopRestoreRemovesLibraryReadyAgentCreated(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	f.switchTo(t, TargetClaudeDesktop)
 	f.restore(t, TargetClaudeDesktop)
 	for _, path := range []string{f.manager.claudeDesktopMetaPath(), f.manager.claudeDesktopConfigPath()} {
@@ -400,9 +413,7 @@ func TestClaudeDesktopRestoreRemovesLibraryReadyAgentCreated(t *testing.T) {
 }
 
 func TestClaudeDesktopSwitchKeepsExistingLibraryEntries(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	metaPath := f.manager.claudeDesktopMetaPath()
 	// The app already wrote a Default entry (as on the test Mac).
 	mustWriteFile(t, metaPath, []byte("{\n  \"appliedId\": \"d281ada9-93c2-44f0-8467-fac6fc8949ed\",\n  \"entries\": [\n    {\n      \"id\": \"d281ada9-93c2-44f0-8467-fac6fc8949ed\",\n      \"name\": \"Default\"\n    }\n  ]\n}\n"), 0o600)

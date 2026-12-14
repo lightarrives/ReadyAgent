@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, open, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,6 +11,29 @@ const { selectAttachments, attachmentGuide, attachmentInput, attachmentTools } =
 const { authorizedPath } = await import(pathToFileURL(join(root, 'dist/desktop/artifacts.js')));
 const [range, prepare] = attachmentTools();
 const signal = new AbortController().signal;
+
+test('Dart Windows whole-second timestamps do not mask changes after selection', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'community-time-')));
+  try {
+    const state = join(temp, 'private', 'employee');
+    const path = join(temp, '剪辑字幕.txt');
+    const seconds = 1700000000;
+    await writeFile(path, 'one');
+    await utimes(path, seconds, seconds + 0.75);
+    const file = {name: basename(path), path, size: 3, modifiedMs: seconds * 1000};
+    await assert.rejects(selectAttachments(state, [{...file, modifiedMs: file.modifiedMs + 1000}]));
+    await assert.rejects(selectAttachments(state, [{...file, modifiedMs: file.modifiedMs + 137}]));
+    if (process.platform !== 'win32') {
+      await assert.rejects(selectAttachments(state, [file]));
+      return;
+    }
+    const run = {config: {attachments: await selectAttachments(state, [file])}};
+    assert.equal((await range.call(run, {id: 1}, signal)).content, 'one');
+    await writeFile(path, 'two');
+    await utimes(path, seconds, seconds + 0.875);
+    await assert.rejects(range.call(run, {id: 1}, signal));
+  } finally { await rm(temp, {recursive: true, force: true}); }
+});
 
 test('5 GiB external attachment sends metadata only, supports random access and scopes IDs to the turn', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'community-attach-')));

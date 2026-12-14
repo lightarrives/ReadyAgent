@@ -189,6 +189,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('正在恢复 Codex'), findsOneWidget);
+    expect(find.text('查看进度').hitTestable(), findsWidgets);
     expect(service.installedTargets, [LocalCodingTarget.codexCli]);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();

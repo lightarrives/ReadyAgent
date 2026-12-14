@@ -85,6 +85,44 @@ class AttachmentPreviewLoader {
     return signed;
   }
 
+  /// WebView2 seeks directly in a local video. Never hand it a cloud URL,
+  /// an opaque artifact reference, or a UNC path.
+  Future<({Uri uri, int length})?> localVideo(
+      AttachmentPreviewTarget target) async {
+    if (!Platform.isWindows ||
+        attachmentPreviewFormat(target.name, target.url, target.mime) !=
+            'video') {
+      return null;
+    }
+    final raw = target.url.trim();
+    final drivePath = RegExp(r'^[A-Za-z]:[\\/]');
+    var path = raw;
+    if (!drivePath.hasMatch(raw)) {
+      final uri = Uri.tryParse(raw);
+      if (uri == null ||
+          uri.scheme != 'file' ||
+          uri.authority.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        return null;
+      }
+      path = uri.toFilePath(windows: true);
+    }
+    if (!drivePath.hasMatch(path) ||
+        path.substring(2).contains(':') ||
+        !RegExp(r'\.(mp4|m4v|mov|webm|ogv)$', caseSensitive: false)
+            .hasMatch(path)) {
+      return null;
+    }
+    final file = File(path);
+    final info = await file.stat();
+    if (_cancel.isCancelled) throw StateError('预览已取消');
+    if (info.type != FileSystemEntityType.file || info.size == 0) {
+      throw StateError('视频文件不存在或为空，请检查原文件');
+    }
+    return (uri: file.uri, length: info.size);
+  }
+
   Future<Uint8List> read(AttachmentPreviewTarget target, String format,
       {int? maxBytes}) async {
     final limit = maxBytes ?? attachmentPreviewLimit(format);

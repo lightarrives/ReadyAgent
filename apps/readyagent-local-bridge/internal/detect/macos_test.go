@@ -164,6 +164,9 @@ func mustWriteExecutable(t *testing.T, path, content string) {
 }
 
 func TestMacOSDiscovererPrefersTheLoginShellResolution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS shell launchers require POSIX executable bits")
+	}
 	t.Parallel()
 
 	home := t.TempDir()
@@ -210,6 +213,9 @@ func TestMacOSDiscovererPrefersTheLoginShellResolution(t *testing.T) {
 }
 
 func TestMacOSDiscovererFindsInstallsOutsideTheDefaultLocations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS npm launchers require POSIX executable bits")
+	}
 	t.Parallel()
 
 	tests := []struct {

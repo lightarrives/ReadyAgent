@@ -40,6 +40,8 @@ for (const target of ['windows-x64', 'macos-arm64', 'macos-x64']) {
     writeFileSync(artifact, bytes);
     execFileSync(process.execPath, [join(root, 'scripts/community_update_feed.mjs'), artifact, keyFile]);
     const xml = readFileSync(join(root, 'appcast-' + target + '.xml'), 'utf8');
+    assert(xml.includes('<title>ReadyAgent</title>'));
+    assert(xml.includes('<title>ReadyAgent 1.0.7</title>'));
     assert(xml.includes('/v1.0.7/' + name + '"'));
     assert(xml.includes('<sparkle:version>10702</sparkle:version>'));
     assert(xml.includes('length="' + bytes.length + '"'));

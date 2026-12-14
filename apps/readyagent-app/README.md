@@ -208,7 +208,9 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 | Sparkle 签名工具 | Pods 自带 | 路径 `macos/Pods/Sparkle/bin/sign_update` |
 | EdDSA 私钥 | macOS Keychain | 名为 "Private key for signing Sparkle updates"，见下方迁移说明 |
 
-### 社区版自动更新（阿里云优先，GitHub 兜底）
+### 桌面端自动更新（阿里云优先，GitHub 兜底）
+
+产品统一称为 ReadyAgent。标签用 `vX.Y.Z`，GitHub Release 和更新清单的版本标题用 `ReadyAgent X.Y.Z`，下载标题用 `下载 ReadyAgent X.Y.Z`。更新说明按平台分节，产品名不加版本类别。补发安装包或编辑历史发布时也遵守这一规则。
 
 桌面侧栏先读国内 CDN 上的签名清单 `https://file.zbwork.cn/readyagent/desktop/appcast-<platform>-<arch>.xml`，请求带时间参数绕过 CDN 缓存；读不到时再读 GitHub 最新正式 Release。客户端按 pubspec 的整数构建号判断是否升级，每个新版都应递增构建号。Mac 与 Windows 都按下面四步发布，少一步国内用户就看不到新版。
 
@@ -241,7 +243,7 @@ Cloudflare 备份安装包由 [Sync desktop installers to R2](https://github.com
 
 ### EdDSA 签名密钥迁移（新 Mac 首次配置）
 
-社区版从 1.0.6 起使用钥匙串账户 `ReadyAgentCommunity` 的 Sparkle Ed25519 私钥。发布脚本自动选择该账户。更换打包机时，使用 Sparkle 自带工具安全迁移同一把私钥：
+ReadyAgent 从 1.0.6 起使用钥匙串账户 `ReadyAgentCommunity` 的 Sparkle Ed25519 私钥。发布脚本自动选择该账户。更换打包机时，使用 Sparkle 自带工具安全迁移同一把私钥：
 
 ```bash
 # === 在已有签名机上导出 ===
@@ -341,7 +343,7 @@ node scripts/community_update_feed.mjs windows/packaging/Output/ReadyAgent_1.0.0
 
 - **WinSparkle 未配置时**：Windows 不编入更新 bridge，`com.lightarrives.readyagent/update` 运行期为 MissingPlugin，不影响其余功能
 - **未做 Authenticode 代码签名**：安装/更新首启会有 SmartScreen「未知发布者」提示，用户点「仍要运行」即可
-- **签名密钥**：macOS 与 Windows 使用各自的更新签名密钥，见上方社区版发布流程
+- **签名密钥**：macOS 与 Windows 使用各自的更新签名密钥，见上方桌面端发布流程
 
 ### 独立桌面入口
 
