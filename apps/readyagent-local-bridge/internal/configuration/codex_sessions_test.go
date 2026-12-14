@@ -94,7 +94,7 @@ func TestGlobalCodexRestoreRepointsReadyAgentThreadsAtTheRestoredProvider(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows := strings.TrimSpace(string(output)); rows != "a=beeai\nb=openai" {
+	if rows := strings.ReplaceAll(strings.TrimSpace(string(output)), "\r\n", "\n"); rows != "a=beeai\nb=openai" {
 		t.Fatalf("index after restore = %q", rows)
 	}
 }
@@ -120,7 +120,7 @@ func (f *globalFixture) indexRows(t *testing.T, database string) string {
 	if err != nil {
 		t.Fatalf("read index: %v: %s", err, output)
 	}
-	return strings.TrimSpace(string(output))
+	return strings.ReplaceAll(strings.TrimSpace(string(output)), "\r\n", "\n")
 }
 
 // 2026-09-21 测试机:ReadyAgent → 恢复官方 → 再切回ReadyAgent后,ReadyAgent时期的老会话能打开,但续聊

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1298,6 +1299,16 @@ func sameSnapshot(left, right fileSnapshot) bool {
 }
 
 func snapshotForContent(content []byte, mode os.FileMode) fileSnapshot {
+	// os.Stat on Windows reflects the read-only attribute, not POSIX bits.
+	// Match the mode that will be read back without changing the ACL or
+	// relaxing comparisons between two snapshots of existing files.
+	if runtime.GOOS == "windows" {
+		if mode&0o200 != 0 {
+			mode = 0o666
+		} else {
+			mode = 0o444
+		}
+	}
 	return fileSnapshot{
 		Exists: true,
 		Bytes:  append([]byte(nil), content...),

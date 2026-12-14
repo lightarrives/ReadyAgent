@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,7 +71,10 @@ func TestGlobalUnownedCodexConfigIsAdoptedBySwitchAndRestoresWithoutReadyAgent(t
 	f.loseManifest(t, TargetCodexCLI)
 	// Written by another build: an old helper path and a model the user picked.
 	orphan := strings.Replace(string(mustReadFile(t, f.codexPath)), `model = "gpt-5.6-luna"`, `model = "o3"`, 1)
-	orphan = strings.Replace(orphan, f.helper, "/Applications/Old ReadyAgent.app/Contents/MacOS/readyagent-local-bridge", 1)
+	orphan = strings.Replace(orphan, strconv.Quote(f.helper), strconv.Quote("/Applications/Old ReadyAgent.app/Contents/MacOS/readyagent-local-bridge"), 1)
+	if !strings.Contains(orphan, "Old ReadyAgent.app") {
+		t.Fatal("fixture did not replace the TOML-escaped helper path")
+	}
 	mustWriteFile(t, f.codexPath, []byte(orphan), 0o600)
 
 	adopted := f.switchTo(t, TargetCodexCLI)
@@ -78,7 +82,7 @@ func TestGlobalUnownedCodexConfigIsAdoptedBySwitchAndRestoresWithoutReadyAgent(t
 		t.Fatalf("Status() after adopting = %+v", adopted)
 	}
 	switched := string(mustReadFile(t, f.codexPath))
-	if strings.Contains(switched, "Old ReadyAgent.app") || !strings.Contains(switched, f.helper) ||
+	if strings.Contains(switched, "Old ReadyAgent.app") || !strings.Contains(switched, strconv.Quote(f.helper)) ||
 		strings.Count(switched, "[model_providers.readyagent_ai_managed]") != 1 || !strings.Contains(switched, "[mcp_servers.fs]") {
 		t.Fatalf("adopted config = \n%s", switched)
 	}
@@ -160,9 +164,7 @@ func TestGlobalUnownedClaudeSettingsAreRestoredAndAdopted(t *testing.T) {
 }
 
 func TestGlobalUnownedClaudeDesktopEntry(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	metaPath := f.manager.claudeDesktopMetaPath()
 	userEntry := "d281ada9-93c2-44f0-8467-fac6fc8949ed"
 	mustWriteFile(t, metaPath, []byte(mustJSON(t, map[string]any{

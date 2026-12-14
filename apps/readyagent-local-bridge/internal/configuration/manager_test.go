@@ -2,9 +2,11 @@ package configuration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -84,7 +86,14 @@ func TestManagerCreatesIsolatedProfilesWithoutChangingUserConfig(t *testing.T) {
 		strings.Contains(claudeManaged, "ANTHROPIC_API_KEY") || strings.Contains(claudeManaged, "lctd.") {
 		t.Fatalf("Claude managed settings are unsafe: %s", claudeManaged)
 	}
-	if !strings.Contains(claudeManaged, `'`+helper+`'`) {
+	var settings struct {
+		APIKeyHelper string `json:"apiKeyHelper"`
+	}
+	quoted := "'" + helper + "'"
+	if runtime.GOOS == "windows" {
+		quoted = `"` + helper + `"`
+	}
+	if json.Unmarshal([]byte(claudeManaged), &settings) != nil || settings.APIKeyHelper != quoted+" credential get --target claude_cli" {
 		t.Fatalf("Claude helper path was not shell quoted: %s", claudeManaged)
 	}
 	sort.Strings(probes)
@@ -111,8 +120,8 @@ func TestManagerResolvesOnlyCurrentManagedLaunchConfiguration(t *testing.T) {
 
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
-	codex := writeExecutable(t, filepath.Join(home, "codex"))
-	claude := writeExecutable(t, filepath.Join(home, "claude"))
+	codex := writeProbeCLI(t, home, "codex", "--profile", CodexProfileName, "mcp", "list")
+	claude := writeProbeCLI(t, home, "claude", "--settings", filepath.Join(home, "Library", "Application Support", applicationSupportID, "local-coding-tools", "claude", "settings.json"), "--version")
 	manager := newTestManager(t, home, helper, map[string]Installation{
 		TargetCodexCLI:  {TargetID: TargetCodexCLI, InstallationID: "codex-install", Executable: codex, Version: testCodexVersion},
 		TargetClaudeCLI: {TargetID: TargetClaudeCLI, InstallationID: "claude-install", Executable: claude, Version: testClaudeVersion},
@@ -161,7 +170,7 @@ func TestManagerRefusesUnmanagedAndUserModifiedFiles(t *testing.T) {
 
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
-	codex := writeExecutable(t, filepath.Join(home, "codex"))
+	codex := writeProbeCLI(t, home, "codex", "--profile", CodexProfileName, "mcp", "list")
 	manager := newTestManager(t, home, helper, map[string]Installation{
 		TargetCodexCLI: {TargetID: TargetCodexCLI, InstallationID: "codex-install", Executable: codex, Version: testCodexVersion},
 	}, nil, time.Now)
@@ -207,7 +216,7 @@ func TestManagerIsIdempotentUpdatesOwnedConfigAndRestores(t *testing.T) {
 
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
-	codex := writeExecutable(t, filepath.Join(home, "codex"))
+	codex := writeProbeCLI(t, home, "codex", "--profile", CodexProfileName, "mcp", "list")
 	profiles := testProfiles("https://gateway-one.example/v1")
 	manager := newTestManagerWithProfiles(t, home, helper, map[string]Installation{
 		TargetCodexCLI: {TargetID: TargetCodexCLI, InstallationID: "codex-install", Executable: codex, Version: testCodexVersion},
@@ -518,7 +527,7 @@ func TestManagerRejectsExpiredReplayedAndChangedPlans(t *testing.T) {
 
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
-	codex := writeExecutable(t, filepath.Join(home, "codex"))
+	codex := writeProbeCLI(t, home, "codex", "--profile", CodexProfileName, "mcp", "list")
 	now := time.Date(2026, 9, 7, 10, 0, 0, 0, time.UTC)
 	manager := newTestManager(t, home, helper, map[string]Installation{
 		TargetCodexCLI: {TargetID: TargetCodexCLI, InstallationID: "codex-install", Executable: codex, Version: testCodexVersion},
@@ -569,7 +578,10 @@ func TestManagerRejectsUnsupportedVersionAndUnsafeHelper(t *testing.T) {
 	}
 
 	installation.Version = testCodexVersion
-	if err := os.Chmod(helper, 0o777); err != nil {
+	if runtime.GOOS == "windows" {
+		// Windows does not implement POSIX write bits. Reject a directory in place of the helper.
+		helper = home
+	} else if err := os.Chmod(helper, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	manager = newTestManager(t, home, helper, map[string]Installation{TargetCodexCLI: installation}, nil, time.Now)
@@ -583,10 +595,8 @@ func TestRunProbeUsesOfflineConfigurationLoadingCommands(t *testing.T) {
 
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
-	codex := filepath.Join(home, "codex")
-	mustWriteFile(t, codex, []byte("#!/bin/sh\n[ \"$*\" = \"--profile readyagent-ai-managed mcp list\" ]\n"), 0o700)
-	claude := filepath.Join(home, "claude")
-	mustWriteFile(t, claude, []byte("#!/bin/sh\n[ \"$*\" = \"--settings "+filepath.Join(home, "settings.json")+" --version\" ]\n"), 0o700)
+	codex := writeProbeCLI(t, home, "codex", "--profile", CodexProfileName, "mcp", "list")
+	claude := writeProbeCLI(t, home, "claude", "--settings", filepath.Join(home, "settings.json"), "--version")
 	manager := newTestManager(t, home, helper, nil, nil, time.Now)
 
 	if err := manager.runProbe(context.Background(), Installation{
@@ -692,7 +702,9 @@ func TestExecuteRejectsAuthorizationOrHelperChangesAfterPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(helper, 0o777); err != nil {
+	if runtime.GOOS == "windows" {
+		mustWriteFile(t, helper, []byte("replacement helper"), 0o700)
+	} else if err := os.Chmod(helper, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.Execute(context.Background(), helperPlan.PlanID); !errors.Is(err, ErrPreconditionChanged) {
@@ -762,6 +774,23 @@ func testProfiles(codexURL string) map[Environment]map[string]GatewayProfile {
 			TargetClaudeCLI: {Version: testProfile, BaseURL: "https://api.beeaicloud.com"},
 		},
 	}
+}
+
+// The probe runs the test CLI as a real subprocess on both platforms.
+func writeProbeCLI(t *testing.T, home, name string, args ...string) string {
+	t.Helper()
+	path := filepath.Join(home, name)
+	script := "#!/bin/sh\n[ \"$*\" = \"" + strings.Join(args, " ") + "\" ]\n"
+	if runtime.GOOS == "windows" {
+		path += ".cmd"
+		script = "@echo off\r\n"
+		for _, arg := range args {
+			script += `if not "%~1"=="` + arg + `" exit /b 1` + "\r\nshift\r\n"
+		}
+		script += "if not \"%~1\"==\"\" exit /b 1\r\nexit /b 0\r\n"
+	}
+	mustWriteFile(t, path, []byte(script), 0o700)
+	return path
 }
 
 func writeExecutable(t *testing.T, path string) string {

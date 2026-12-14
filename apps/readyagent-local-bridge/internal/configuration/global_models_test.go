@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -160,9 +161,7 @@ func TestGlobalSchema2VerificationUpgradesTheCodexRegion(t *testing.T) {
 }
 
 func TestClaudeDesktopEntryEnablesModelDiscovery(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	f.switchTo(t, TargetClaudeDesktop)
 	entryPath := f.manager.claudeDesktopConfigPath()
 	var entry map[string]any
@@ -199,9 +198,7 @@ func TestClaudeDesktopEntryEnablesModelDiscovery(t *testing.T) {
 // rewrites the entry in the background), never drift: the key is outside the
 // managed region and nothing the user did.
 func TestClaudeDesktopEntryWithoutDeploymentNameIsUpgradeAvailable(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	f.switchTo(t, TargetClaudeDesktop)
 	entryPath := f.manager.claudeDesktopConfigPath()
 	var entry map[string]any
@@ -230,9 +227,7 @@ func TestClaudeDesktopEntryWithoutDeploymentNameIsUpgradeAvailable(t *testing.T)
 }
 
 func TestClaudeDesktopEntryPinnedToOneModelIsUpgraded(t *testing.T) {
-	t.Parallel()
-	f := newGlobalFixture(t)
-	f.withDesktop(t)
+	f := newDesktopPickerFixture(t)
 	f.switchTo(t, TargetClaudeDesktop)
 	entryPath := f.manager.claudeDesktopConfigPath()
 	var entry map[string]any
@@ -409,7 +404,13 @@ func TestGlobalCodexCatalogFollowsExecutablesAndRelay(t *testing.T) {
 
 	// A Codex desktop application appears: the decision no longer covers it.
 	bundle := filepath.Join(f.home, "Applications", "Codex.app")
-	core := writeExecutable(t, filepath.Join(bundle, "Contents", "Resources", "codex"))
+	corePath := filepath.Join(bundle, "Contents", "Resources", "codex")
+	if runtime.GOOS == "windows" {
+		// TrustedExecutables resolves the MSIX to its verified desktop runtime.
+		corePath = filepath.Join(f.home, "AppData", "Local", "OpenAI", "Codex", "bin", "current", "codex.exe")
+		bundle = corePath
+	}
+	core := writeExecutable(t, corePath)
 	f.binaries[core] = &fakeCodexBinary{version: "0.142.5", bundled: oldBundledCatalog(), requires: []string{"supports_reasoning_summaries", "supports_parallel_tool_calls"}}
 	f.executablePaths = append(f.executablePaths, bundle)
 	f.clock = f.clock.Add(2 * codexExecutablesCacheTTL)
