@@ -8,9 +8,11 @@ import 'package:readyagent_client/config/client_assets.dart';
 /// environment; its lifetime is the application lifetime.
 class PreviewWebViewEnvironment {
   static const viewerAsset = 'assets/file_preview/viewer.html';
-  static String? get viewerFileUrl => Platform.isWindows
+  static String? get viewerFileUrl => _assetUrl(viewerAsset);
+  static String? get videoFileUrl => _assetUrl('assets/file_preview/video.html');
+  static String? _assetUrl(String asset) => Platform.isWindows
       ? File('${File(Platform.resolvedExecutable).parent.path}'
-              '${Platform.pathSeparator}data/flutter_assets/${ClientAssets.path(viewerAsset)}')
+              '${Platform.pathSeparator}data/flutter_assets/${ClientAssets.path(asset)}')
           .uri
           .toString()
       : null;

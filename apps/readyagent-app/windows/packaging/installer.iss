@@ -37,6 +37,9 @@
 #if !FileExists(MySourceDir + "\data\flutter_assets\packages\readyagent_client\assets\file_preview\viewer.html") || !FileExists(MySourceDir + "\WebView2Loader.dll")
   #error 缺少文件预览组件，请重新运行 flutter build windows --release
 #endif
+#if !FileExists(MySourceDir + "\data\flutter_assets\packages\readyagent_client\assets\file_preview\video.html")
+  #error 缺少本地视频播放器，请刷新 Flutter 资源清单并重新构建 Windows 客户端
+#endif
 
 #ifndef MyWebView2Installer
   #define MyWebView2Installer "..\..\build\windows-dependencies\MicrosoftEdgeWebview2Setup.exe"

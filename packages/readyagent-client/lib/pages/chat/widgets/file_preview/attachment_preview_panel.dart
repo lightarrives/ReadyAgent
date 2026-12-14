@@ -34,7 +34,7 @@ class AttachmentPreviewPanel extends StatefulWidget {
 class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
   AttachmentPreviewLoader? _loader;
   WebViewEnvironment? _webViewEnvironment;
-  String? _html, _payload, _error;
+  String? _html, _payload, _error, _viewerUrl;
   int _generation = 0;
   int? _byteLength;
   Brightness? _brightness;
@@ -97,6 +97,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
     setState(() {
       _byteLength = null;
       _html = null;
+      _viewerUrl = null;
       _payload = null;
       _error = null;
       _rendering = true;
@@ -115,6 +116,17 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
     try {
       final environment = await PreviewWebViewEnvironment.load();
       if (!mounted || generation != _generation) return;
+      final video = await loader.localVideo(widget.target);
+      if (!mounted || generation != _generation) return;
+      if (video != null) {
+        setState(() {
+          _webViewEnvironment = environment;
+          _viewerUrl = PreviewWebViewEnvironment.videoFileUrl;
+          _byteLength = video.length;
+          _payload = jsonEncode({'src': video.uri.toString()});
+        });
+        return;
+      }
       final bytes = await loader.read(widget.target, format);
       if (!mounted || generation != _generation) return;
       AttachmentPreviewRefresh.instance.validatedRead(widget.target.url);
@@ -125,6 +137,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
       setState(() {
         _webViewEnvironment = environment;
         _byteLength = bytes.length;
+        _viewerUrl = PreviewWebViewEnvironment.viewerFileUrl;
         _html = shell;
         _payload = jsonEncode({
           'base64': base64Encode(bytes),
@@ -217,7 +230,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
                         ])
                       ])))
               : Stack(children: [
-                  if (_html != null)
+                  if (_payload != null)
                     Positioned.fill(
                         child: InAppWebView(
                       webViewEnvironment: _webViewEnvironment,
@@ -247,13 +260,11 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
                       // WebView2 Navigate requires a URI; the Windows plugin's
                       // loadFile passes an unencoded native path instead.
                       initialUrlRequest:
-                          PreviewWebViewEnvironment.viewerFileUrl != null
+                          _viewerUrl != null
                               ? URLRequest(
-                                  url: WebUri(
-                                      PreviewWebViewEnvironment.viewerFileUrl!))
+                                  url: WebUri(_viewerUrl!))
                               : null,
-                      initialData: PreviewWebViewEnvironment.viewerFileUrl !=
-                              null
+                      initialData: _viewerUrl != null
                           ? null
                           : InAppWebViewInitialData(
                               data: _html!,
@@ -270,8 +281,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
                       shouldOverrideUrlLoading: (_, action) async =>
                           isAllowedPreviewNavigation(
                                   action.request.url?.toString() ?? '',
-                                  viewerFileUrl:
-                                      PreviewWebViewEnvironment.viewerFileUrl,
+                                  viewerFileUrl: _viewerUrl,
                                   isMainFrame: action.isForMainFrame != false)
                               ? NavigationActionPolicy.ALLOW
                               : NavigationActionPolicy.CANCEL,
@@ -305,7 +315,9 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
                           if (mounted && generation == _generation) {
                             _loadDeadline?.cancel();
                             setState(() {
-                              _error = '文件渲染失败，请重试或下载查看';
+                              _error = _html == null
+                                  ? '无法播放此视频，请检查文件或使用外部播放器'
+                                  : '文件渲染失败，请重试或下载查看';
                               _rendering = false;
                             });
                           }

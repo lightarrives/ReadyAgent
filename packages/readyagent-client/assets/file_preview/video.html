@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>视频预览</title>
+<style>
+  body { margin: 0; overflow: hidden }
+  video { display: block; width: 100vw; height: 100vh; object-fit: contain }
+</style>
+<video controls playsinline preload="metadata" controlslist="nodownload" aria-label="视频预览"></video>
+<script>
+  // Only this standalone player can load local media. Document previews
+  // retain their original blob-only media policy.
+  window.previewFile = ({src}) => new Promise((resolve, reject) => {
+    const url = new URL(src);
+    if (url.protocol !== 'file:' || url.host || !/^\/[a-z]:\//i.test(url.pathname)) {
+      reject(new Error('Invalid local video'));
+      return;
+    }
+    const video = document.querySelector('video');
+    video.onloadedmetadata = () => resolve('ready');
+    video.onerror = () => reject(new Error('Cannot play video'));
+    video.src = url.href;
+  });
+</script>
+</html>
