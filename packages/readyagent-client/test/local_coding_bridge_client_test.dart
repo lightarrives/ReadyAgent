@@ -726,6 +726,10 @@ void main() {
           'Windows 未能完成应用安装，请查看诊断详情或联系支持',
       'LCT-CODEX_CLI-INSTALL-UNSUPPORTED_ARCH': '当前电脑架构暂不支持一键安装',
       'LCT-CODEX_CLI-INSTALL-NOT_UPGRADABLE': '当前安装不满足升级条件，请重新检测',
+      'LCT-CLAUDE_CLI-INSTALL-ADOPT_FAILED':
+          '未能确认命令行已切换到新版本，请刷新工具状态并检查是否安装了多个版本',
+      'LCT-CODEX_CLI-INSTALL-PATH_NOT_APPLIED':
+          '终端未识别新安装的命令行，请检查 PATH 中的命令搜索顺序',
       'LCT-CODEX_CLI-INSTALL-UPGRADE_FAILED': '升级未完成，已保留原版本，请查看诊断详情',
     };
     for (final entry in expected.entries) {

@@ -104,6 +104,7 @@ func parseClaudeGatewayError(output []byte) (gatewayError, bool) {
 func classifyGatewayError(targetID string, answer gatewayError) string {
 	message := strings.ToLower(answer.Message)
 	if containsAny(message, "model_not_found", "model not found", "no available channel", "无可用渠道", "does not exist",
+		"issue with the selected model", "not configured for any group available to this request",
 		"unsupported model", "model is not supported", "invalid model") {
 		return code(targetID, "GATEWAY", "MODEL_DENIED")
 	}

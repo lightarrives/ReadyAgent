@@ -1298,6 +1298,10 @@ String _friendlyDomainMessage(String code) {
       return '当前电脑架构暂不支持一键安装';
     case 'NOT_UPGRADABLE':
       return '当前安装不满足升级条件，请重新检测';
+    case 'ADOPT_FAILED':
+      return '未能确认命令行已切换到新版本，请刷新工具状态并检查是否安装了多个版本';
+    case 'PATH_NOT_APPLIED':
+      return '终端未识别新安装的命令行，请检查 PATH 中的命令搜索顺序';
     case 'UPGRADE_FAILED':
       return '升级未完成，已保留原版本，请查看诊断详情';
     case 'NOT_REPAIRABLE':
@@ -1317,7 +1321,7 @@ String _friendlyDomainMessage(String code) {
     case 'NOT_CONFIGURED':
       return '模型服务配置缺失或校验未通过，请重新检测以修复配置';
     case 'PRECONDITION_CHANGED':
-      return '配置文件刚被其他程序改动，请重新检测后重试';
+      return '模型服务或本地配置已变化，请重新检测后重试';
     case 'PLAN_EXPIRED':
       return '本次操作已过期，请重新检测后重试';
     case 'FILE_IN_USE':

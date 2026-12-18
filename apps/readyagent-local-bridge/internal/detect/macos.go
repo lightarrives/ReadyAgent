@@ -82,6 +82,7 @@ func NewMacOSDetector(homeDir string) (*Detector, error) {
 	if err != nil {
 		return nil, err
 	}
+	detector.loginShell = lookup
 	// M3 Task 8: Claude Desktop reports whether its Claude Code host bundle is
 	// provisioned; other targets have no components.
 	detector.SetComponents(ClaudeDesktopComponents(homeDir, HostArch()))

@@ -18,6 +18,7 @@ import 'package:readyagent_client/pages/local_coding_tools/providers/local_codin
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/pending_cli_switch.dart';
 import 'package:readyagent_client/pages/model_service/services/model_service_store.dart';
 import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
@@ -305,6 +306,31 @@ void main() {
     expect(factory.session.opened, isFalse);
     expect(factory.session.applied, isNull);
     expect(service.installedTargets, isEmpty);
+  });
+
+  testWidgets('Claude 下拉菜单显示具有带前缀模型的自定义中转站，打开菜单不切换', (tester) async {
+    final store = _MenuStore();
+    const relay = AiProviderConfig(
+      id: 'relay', name: '自定义中转站', enabled: true, keyVerified: true,
+      baseUrl: 'https://relay.example',
+      models: [
+        AiModelConfig(id: '1', modelId: 'C7-claude-opus5.5', displayName: 'Opus'),
+        AiModelConfig(id: '2', modelId: 'C7-claude-fable5.2', displayName: 'Fable'),
+      ],
+    );
+    store.providers = [...store.providers, relay,
+      AiProviderConfig.fromJson({...relay.toJson(), 'id': 'unverified', 'name': '密钥未验证', 'keyVerified': false})];
+    final service = _FakeOperations(inspect: () async => _snapshot(authorized: false));
+    await _pumpPage(tester, service, modelStore: store);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tool-service-claude')));
+    await tester.pumpAndSettle();
+    expect(find.text('自定义中转站'), findsOneWidget);
+    expect(find.text('密钥未验证'), findsNothing);
+    expect(find.text('302.AI'), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(service.switchCalls, 0);
   });
 
   testWidgets('服务菜单只列出已开启服务，新增弹框保存并启用且失败可以重试', (tester) async {
@@ -1198,6 +1224,100 @@ void main() {
     expect(service.installedTargets, isEmpty);
     expect(service.openAppCalls, 0);
     expect(service.switchCalls, 0);
+  });
+
+  testWidgets('Claude 从 888api 切到蜂桥时同步已接入且无升级的 CLI 和桌面端', (tester) async {
+    rootBundle.clear();
+    final store = _MenuStore()..providers = const [
+      AiProviderConfig(id: 'old', name: '888api', enabled: true, keyVerified: true,
+        baseUrl: 'https://old.example',
+        models: [AiModelConfig(id: 'old', modelId: 'C7-claude-opus5.5', displayName: 'Old')]),
+      AiProviderConfig(id: 'bee', catalogId: 'beebridge', name: '蜂桥', enabled: true,
+        keyVerified: true, baseUrl: 'https://api.beeaicloud.com/v1',
+        models: [AiModelConfig(id: 'new', modelId: 'claude-haiku-4-5', displayName: 'New')]),
+    ];
+    store.keys['bee'] = 'fixture-key';
+    const cli = LocalCodingTarget.claudeCli;
+    const desktop = LocalCodingTarget.claudeDesktop;
+    final factory = _MetadataFactory();
+    factory.session.values[cli] = {
+      'base_url': 'https://old.example', 'model': 'C7-claude-opus5.5',
+      'profile_version': 'old', 'key_configured': true,
+    };
+    LocalCodingToolsSnapshot current() => _snapshot(authorized: true,
+        currentService: LocalCodingCurrentService.readyagent,
+        globalVerificationLevel: 'l3', desktopGlobalVerificationLevel: 'l2',
+        supportedMethods: const {'verify.execute', 'operation.get'});
+    final service = _FakeOperations(inspect: () async => current(),
+        switchToReadyAgent: (_) async => current());
+    service.startVerifyResponse = _operation(target: cli,
+        kind: LocalCodingOperationKind.verify, state: LocalCodingOperationState.running, stage: 'l1');
+    service.pollHandler = () => _operation(target: service.verifiedTargets.last,
+        kind: LocalCodingOperationKind.verify, state: LocalCodingOperationState.succeeded,
+        stage: service.verifiedTargets.last == cli ? 'l3' : 'l2');
+    await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory);
+    await tester.pumpAndSettle();
+    await _chooseService(tester, LocalCodingVendor.claude, '蜂桥');
+    for (var i = 0; i < 100 && service.switchedTargets.isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    await tester.pumpAndSettle();
+    expect(factory.session.values[cli]?['base_url'], 'https://api.beeaicloud.com');
+    expect(service.switchedTargets, [cli, desktop]);
+    expect(service.verifiedTargets, [cli, desktop]);
+    expect(service.installedTargets, isEmpty);
+    expect(find.text('升级并切换'), findsNothing);
+    expect(find.text('切换中…'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Claude 升级并切换在 CLI 检测中断后保留已确认的接入记录', (tester) async {
+    rootBundle.clear();
+    final store = _MenuStore()..providers = const [
+      AiProviderConfig(id: 'relay', catalogId: 'beebridge', name: '研发专线',
+        enabled: true, keyVerified: true, baseUrl: 'https://api.beeaicloud.com/v1',
+        models: [AiModelConfig(id: 'm', modelId: 'claude-demo', displayName: 'Demo')]),
+    ];
+    store.keys['relay'] = 'fixture-key';
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false, updateVendor: LocalCodingVendor.claude, availableVersion: '2.1.346',
+      supportedMethods: {'install.execute', 'verify.execute'},
+    ));
+    service.startInstallResponse = _operation(target: LocalCodingTarget.claudeCli,
+      kind: LocalCodingOperationKind.install, state: LocalCodingOperationState.running,
+      stage: 'installing');
+    service.pollResponse = _operation(target: LocalCodingTarget.claudeCli,
+      kind: LocalCodingOperationKind.install, state: LocalCodingOperationState.failed,
+      stage: 'detecting', errorCode: 'LCT-CLAUDE_CLI-INSTALL-ADOPT_FAILED');
+    await _pumpPage(tester, service, modelStore: store,
+        apiSettingsSessionFactory: _MetadataFactory());
+    await tester.pumpAndSettle();
+    await _chooseService(tester, LocalCodingVendor.claude, '研发专线');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(await PendingCliSwitch.load(LocalCodingVendor.claude), isNull);
+    await tester.tap(find.text('升级并切换'));
+    for (var i = 0; i < 100 && service.installedTargets.isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    expect(find.textContaining('LCT-CLAUDE_CLI-INSTALL-ADOPT_FAILED'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('batch-progress-close')));
+    await tester.pumpAndSettle();
+    expect(service.installedTargets, [LocalCodingTarget.claudeCli]);
+    final pending = await PendingCliSwitch.load(LocalCodingVendor.claude);
+    expect(pending?.profile, 'claude_cli-v1');
+    expect(pending?.version, '2.1.346');
+    expect(pending?.revision, 'original-config');
+    expect(await PendingCliSwitch.load(LocalCodingVendor.codex), isNull);
   });
 
   testWidgets('同版本 Claude 普通版在打开时提示补齐工作区', (tester) async {
@@ -3008,6 +3128,7 @@ LocalCodingToolsSnapshot _snapshot({
           state: LocalCodingConfigurationState.notConfigured,
           verificationLevel: 'l0',
           nextActions: const ['switch_global'],
+          globalRevision: 'original-config',
           policyConflict: target == policyConflictTarget,
           errorCode: target == policyConflictTarget
               ? 'LCT-CLAUDE_CLI-CONFIG-POLICY_CONFLICT'

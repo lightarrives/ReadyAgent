@@ -176,7 +176,7 @@ func main() {
 	}
 	// npm-installed CLIs need the user's Node runtime on PATH when the Bridge
 	// runs them (post-switch probe, L3 verification); contract §2.7.
-	nodeLookup := shellenv.NewLoginShellLookup(homeDir)
+	nodeLookup := detector.LoginShellLookup()
 	// The system proxy intercepting the gateway (contract §2.7 network.*): the
 	// exemption only ever names the compiled gateway hosts.
 	var gatewayURLs []string

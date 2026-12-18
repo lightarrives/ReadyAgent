@@ -119,6 +119,7 @@ const codexImageGenerationHeaderLine = `http_headers = { "x-openai-actor-authori
 
 // GlobalStatus is the "当前服务" view of the user's own configuration.
 type GlobalStatus struct {
+	revision             string
 	TargetID             string `json:"target_id"`
 	CurrentService       string `json:"current_service"`
 	ConfigExists         bool   `json:"config_exists"`
@@ -233,6 +234,15 @@ func (m *Manager) GlobalStatus(_ context.Context, targetID string) (GlobalStatus
 	return m.globalStatusLocked(targetID)
 }
 
+// Bind a confirmed CLI switch to the exact pre-upgrade configuration and
+// ownership record. Never send file contents or credentials to the UI.
+func cliRevision(targetID string, config, manifest fileSnapshot) string {
+	if targetID != TargetClaudeCLI && targetID != TargetCodexCLI {
+		return ""
+	}
+	return digest([]byte(config.SHA256 + ":" + manifest.SHA256))
+}
+
 func (m *Manager) globalStatusLocked(targetID string) (GlobalStatus, error) {
 	status := GlobalStatus{TargetID: targetID, CurrentService: ServiceOfficial, VerificationLevel: VerificationL0}
 	config, err := m.snapshot(m.globalConfigPath(targetID), false)
@@ -252,6 +262,7 @@ func (m *Manager) globalStatusLocked(targetID string) (GlobalStatus, error) {
 	if err != nil {
 		return GlobalStatus{}, err
 	}
+	status.revision = cliRevision(targetID, config, state)
 	item, ok := decodeGlobalManifest(targetID, state.Bytes)
 	if !state.Exists || !ok {
 		m.markUnowned(targetID, config, &status)
@@ -891,7 +902,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 				return Plan{}, err
 			}
 		}
-		desired, original, err := m.renderGlobal(targetID, renderBefore, profile, switched, catalogPath)
+		desired, original, err := m.renderGlobal(targetID, renderBefore, profile, switched, recorded.ProfileVersion, catalogPath)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -940,7 +951,9 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			// around whatever the CLI added since, so leave it alone.
 			action = ActionNone
 		}
-		public := Plan{PlanID: planID, TargetID: targetID, Action: action, ProfileVersion: authorization.ProfileVersion, ExpiresAt: expiresAt.Format(time.RFC3339)}
+		public := Plan{PlanID: planID, TargetID: targetID, Action: action,
+			ProfileVersion: authorization.ProfileVersion, ExpiresAt: expiresAt.Format(time.RFC3339),
+			GlobalRevision: cliRevision(targetID, configBefore, manifestBefore)}
 		m.plans[planID] = pendingPlan{
 			Public: public, ExpiresAt: expiresAt, Installation: installation, Authorization: authorization, HelperInfo: helperInfo,
 			ConfigPath: configPath, ManifestPath: manifestPath, Desired: desired, ConfigBefore: configBefore, ManifestBefore: manifestBefore,
@@ -994,6 +1007,16 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 	}
 }
 
+func (m *Manager) verifiedClaudeDesktopProfile(version string) bool {
+	if !strings.HasPrefix(version, "byok-") {
+		return false
+	}
+	desktop, err := m.globalStatusLocked(TargetClaudeDesktop)
+	return err == nil && desktop.SwitchedByReadyAgent && !desktop.Drifted &&
+		desktop.CurrentService == ServiceReadyAgent && desktop.ProfileVersion == version &&
+		desktop.VerificationLevel == VerificationL2
+}
+
 // executeGlobalLocked applies a switch or restore plan with rollback.
 func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (status Status, resultErr error) {
 	configNow, err := m.snapshot(plan.ConfigPath, false)
@@ -1043,7 +1066,8 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (st
 			return Status{}, ErrInstallationChanged
 		}
 		authorization, err := m.resolveAuthorization(ctx, targetID)
-		if err != nil || authorization != plan.Authorization {
+		if err != nil || authorization != plan.Authorization ||
+			(plan.RequireDesktopL2 && !m.verifiedClaudeDesktopProfile(plan.Public.ProfileVersion)) {
 			return Status{}, ErrPreconditionChanged
 		}
 		helperInfo, err := os.Stat(m.helperExecutable)
@@ -1297,7 +1321,7 @@ func (m *Manager) RecordGlobalVerification(ctx context.Context, targetID, instal
 // A file that already routes to ReadyAgent keeps its model: the tool wrote the
 // user's own choice there. catalogPath names the Codex model catalog to
 // reference ("" writes none).
-func (m *Manager) renderGlobal(targetID string, before fileSnapshot, profile GatewayProfile, switched bool, catalogPath string) ([]byte, json.RawMessage, error) {
+func (m *Manager) renderGlobal(targetID string, before fileSnapshot, profile GatewayProfile, switched bool, previousVersion, catalogPath string) ([]byte, json.RawMessage, error) {
 	keepModel := false
 	if before.Exists {
 		if service, err := m.detectService(targetID, before.Bytes); err == nil && service == ServiceReadyAgent {
@@ -1337,6 +1361,12 @@ func (m *Manager) renderGlobal(targetID string, before fileSnapshot, profile Gat
 			return nil, nil, err
 		}
 		root["apiKeyHelper"] = quotedHelper + " credential get --target claude_cli"
+		// A relay may keep its URL while the selected key or model list
+		// changes. Do not carry a retired model over to the new profile.
+		if switched && previousVersion != profile.Version && strings.HasPrefix(profile.Version, "byok-") && len(profile.DesktopModels) > 0 {
+			current, _ := root["model"].(string)
+			keepModel = keepModel && slices.Contains(profile.DesktopModels, current)
+		}
 		if _, present := root["model"]; profile.Model != "" && !(keepModel && present) {
 			root["model"] = profile.Model
 		}

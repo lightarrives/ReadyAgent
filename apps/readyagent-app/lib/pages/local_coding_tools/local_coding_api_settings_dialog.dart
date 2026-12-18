@@ -21,7 +21,7 @@ import 'package:readyagent_core/chat/chat_models.dart';
 import 'package:go_router/go_router.dart';
 import 'package:readyagent_client/routes/route_paths.dart';
 
-import 'local_coding_service_selection.dart' show localCodingDesktopModels;
+import 'local_coding_service_selection.dart' show prepareLocalCodingService, LocalCodingServiceSelectionException;
 
 Future<bool?> showLocalCodingApiSettings(
   BuildContext context,
@@ -99,6 +99,8 @@ class _ApiSettingsState extends State<_ApiSettings> {
             _modelBaseUrls.containsKey(provider.id))
           for (final model in provider.models)
             if (model.enabled &&
+                (widget.vendor != LocalCodingVendor.claude ||
+                    !catalog.needsClaudeProbe(provider) || isClaudeModelId(model.modelId)) &&
                 classifyModelId(model.modelId) == ModelModality.text)
               (provider: provider, model: model)
     ];
@@ -210,6 +212,8 @@ class _ApiSettingsState extends State<_ApiSettings> {
     });
     try {
       await ModelServiceUsage.change('engine:${widget.vendor.name}', _saveSelection);
+    } on LocalCodingServiceSelectionException catch (error) {
+      if (mounted) setState(() => _error = error.message);
     } on ModelServiceBusy catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
@@ -220,54 +224,21 @@ class _ApiSettingsState extends State<_ApiSettings> {
   }
 
   Future<void> _saveSelection() async {
-    LocalCodingBridgeSession? session;
-    try {
-      final selection = _selectedModel;
-      final expectedUrl = _selectedUrl;
-      final expectedModel = _selectedModelId;
-      await _refreshModels();
-      if (!mounted) return;
-      final option = _models
-          .where((o) => _optionId(o.provider, o.model) == selection)
-          .firstOrNull;
-      if (option == null ||
-          _modelBaseUrls[option.provider.id] != expectedUrl ||
-          option.model.modelId != expectedModel) {
-        setState(() {
-          _selectedModel = null;
-          _error = '模型服务配置已变化，请重新选择模型';
-        });
-        return;
-      }
-      final uri = Uri.tryParse(expectedUrl ?? '');
-      final local = ['localhost', '127.0.0.1', '::1'].contains(uri?.host);
-      if (uri == null ||
-          uri.host.isEmpty ||
-          uri.userInfo.isNotEmpty ||
-          uri.hasQuery ||
-          uri.hasFragment ||
-          (uri.scheme != 'https' && !(uri.scheme == 'http' && local))) {
-        setState(() => _error = '服务商地址无效，请在模型服务中修改');
-        return;
-      }
-      final apiKey =
-          await const ModelServiceStore().getApiKey(option.provider.id) ?? '';
-      if (apiKey.trim().isEmpty) {
-        if (mounted) setState(() => _error = '该服务商未保存 API Key，请先在模型服务中配置');
-        return;
-      }
-      session = await _sessionFactory.open();
-      await session.byokSettings(
-          target: widget.vendor.cliTarget,
-          save: true,
-          baseUrl: expectedUrl,
-          model: expectedModel,
-          desktopModels: localCodingDesktopModels(widget.vendor, option.provider, option.model.modelId),
-          apiKey: apiKey);
-      if (mounted) Navigator.of(context).pop(true);
-    } finally {
-      await session?.close();
+    final option = _models
+        .where((o) => _optionId(o.provider, o.model) == _selectedModel)
+        .firstOrNull;
+    if (option == null || _selectedUrl == null || _selectedModelId == null) {
+      setState(() => _error = '模型服务配置已变化，请重新选择模型');
+      return;
     }
+    await prepareLocalCodingService(
+      vendor: widget.vendor,
+      providerId: option.provider.id,
+      store: const ModelServiceStore(),
+      sessionFactory: _sessionFactory,
+      selection: (url: _selectedUrl!, modelId: _selectedModelId!, id: option.model.id),
+    );
+    if (mounted) Navigator.of(context).pop(true);
   }
 
   @override

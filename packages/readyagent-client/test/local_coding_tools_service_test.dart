@@ -1,11 +1,14 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/pending_cli_switch.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_catalog_api.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   const deviceId = '11111111-1111-4111-8111-111111111111';
   const credentialId = '22222222-2222-4222-8222-222222222222';
   const deviceCredential = 'lctd.$credentialId.'
@@ -23,6 +26,52 @@ void main() {
       );
 
   for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 重启后只补一次已确认且升级到位的 CLI 配置', () async {
+      final session = _CommunitySession();
+      final service = communityService(session);
+      await service.inspect();
+      final target = vendor.cliTarget;
+      final pending = PendingCliSwitch(
+          profiles[target.id]!, '1.2.3', 'before-upgrade');
+      await pending.save(vendor);
+      // Inspections while an upgrade is running must not race the batch.
+      await service.inspect();
+      expect(session.events, isNot(contains('config.execute')));
+      final restarted = communityService(session);
+      final snap = await restarted.inspect();
+      expect(snap.configurationFor(target).switchedToReadyAgent, isTrue);
+      expect(session.events, contains('config.plan.${target.id}.switch_global'));
+      expect(await PendingCliSwitch.load(vendor), isNull);
+      await communityService(session).inspect();
+      expect(session.events.where((e) => e == 'config.execute'), hasLength(1));
+    });
+
+    for (final reason in ['provider', 'manual edit', 'old version', 'no key',
+      'unsafe path', 'changed during plan', 'restored']) {
+      test('${vendor.name} 不恢复失效的 CLI 配置意图 $reason', () async {
+        final target = vendor.cliTarget;
+        final session = _CommunitySession();
+        await PendingCliSwitch(
+          reason == 'provider' ? 'stale' : profiles[target.id]!,
+          reason == 'old version' ? '2.0.0' : '1.2.3',
+          reason == 'manual edit' ? 'old-file' : 'before-upgrade',
+        ).save(vendor);
+        if (reason == 'no key') session.missingKey = vendor;
+        if (reason == 'unsafe path') session.unsafeTargets.add(target);
+        if (reason == 'changed during plan') session.planRevision = 'new-file';
+        if (reason == 'restored') {
+          final desktop = _CommunitySession()
+            ..switchedGlobalTargets.add(vendor.desktopTarget);
+          await communityService(desktop).restoreOfficial(vendor.desktopTarget);
+          expect(await PendingCliSwitch.load(vendor), isNull);
+        }
+        final snap = await communityService(session).inspect();
+        expect(session.events, isNot(contains('config.execute')));
+        if (reason == 'changed during plan') {
+          expect(snap.repairErrors[target], endsWith('PRECONDITION_CHANGED'));
+        }
+      });
+    }
     test('${vendor.name} 官方服务及不支持后台刷新的旧版均不启动应用', () async {
       for (final official in [true, false]) {
         final session = _CommunitySession()..healthyDesktop = true;
@@ -1573,6 +1622,7 @@ class _CommunitySession extends _FakeSession
       return this;
     }
     return _CommunitySession.withEvents(events)
+      ..planRevision = planRevision
       ..missingKey = missingKey
       ..switchedGlobalTargets.addAll(switchedGlobalTargets)
       ..failSwitchExecuteTimes = failSwitchExecuteTimes;
@@ -1593,7 +1643,8 @@ class _CommunitySession extends _FakeSession
     String installationId = '',
     LocalCodingConfigurationType? type,
   }) async {
-    expect(installationId, 'opaque-${identityHashCode(this)}-${target.id}');
+    expect(installationId, type == LocalCodingConfigurationType.restoreGlobal
+        ? '' : 'opaque-${identityHashCode(this)}-${target.id}');
     return super.planConfiguration(target: target, installationId: installationId, type: type);
   }
 
@@ -1826,6 +1877,7 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
     }
     return LocalCodingConfigurationPlan(
       planId: 'plan-token',
+      globalRevision: planRevision,
       target: target,
       action: type == LocalCodingConfigurationType.switchGlobal ||
               type == LocalCodingConfigurationType.reconcileGlobal
@@ -1840,6 +1892,7 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
     );
   }
 
+  String planRevision = 'before-upgrade';
   LocalCodingConfigurationType? lastConfigType;
 
   /// switch_global 计划要回的 action(默认 switch_global;契约 §2.7.2 已切换
@@ -2131,6 +2184,7 @@ class _FakeSession implements LocalCodingBridgeSession, WorkBuddyBridgeSession {
           ? LocalCodingCurrentService.readyagent
           : LocalCodingCurrentService.official,
       globalSwitched: switched,
+      globalRevision: 'before-upgrade',
       globalBackupAvailable: switched,
     );
   }

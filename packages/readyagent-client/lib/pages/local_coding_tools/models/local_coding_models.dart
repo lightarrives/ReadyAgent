@@ -423,6 +423,7 @@ class LocalCodingConfigurationStatus {
     required this.state,
     required this.verificationLevel,
     required this.nextActions,
+    this.globalRevision = '',
     this.profileVersion = '',
     this.errorCode = '',
     this.lastVerifiedAt = '',
@@ -438,6 +439,7 @@ class LocalCodingConfigurationStatus {
 
   final LocalCodingTarget target;
   final LocalCodingConfigurationState state;
+  final String globalRevision;
   final String profileVersion;
   final String verificationLevel;
   final String errorCode;
@@ -497,6 +499,7 @@ class LocalCodingConfigurationStatus {
     return LocalCodingConfigurationStatus(
       target: LocalCodingTarget.parse(json['target_id']),
       state: LocalCodingConfigurationState.parse(json['state']),
+      globalRevision: _optionalString(json['global_revision']),
       profileVersion: _optionalString(json['profile_version']),
       verificationLevel: _requiredString(json['verification_level']),
       errorCode: _optionalString(json['error_code']),
@@ -587,6 +590,7 @@ class LocalCodingConfigurationPlan {
     required this.target,
     required this.action,
     this.planId = '',
+    this.globalRevision = '',
     this.profileVersion = '',
     this.expiresAt = '',
   });
@@ -594,6 +598,7 @@ class LocalCodingConfigurationPlan {
   final String planId;
   final LocalCodingTarget target;
   final LocalCodingConfigurationAction action;
+  final String globalRevision;
   final String profileVersion;
   final String expiresAt;
 
@@ -602,6 +607,7 @@ class LocalCodingConfigurationPlan {
       planId: _optionalString(json['plan_id']),
       target: LocalCodingTarget.parse(json['target_id']),
       action: LocalCodingConfigurationAction.parse(json['action']),
+      globalRevision: _optionalString(json['global_revision']),
       profileVersion: _optionalString(json['profile_version']),
       expiresAt: _optionalString(json['expires_at']),
     );

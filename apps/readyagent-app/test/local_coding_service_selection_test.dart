@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexwork/pages/local_coding_tools/local_coding_service_selection.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
@@ -6,11 +11,14 @@ import 'package:readyagent_client/pages/model_service/models/ai_model_config.dar
 import 'package:readyagent_client/pages/model_service/services/model_service_store.dart';
 import 'local_coding_api_settings_test.dart' show FakeFactory;
 
+class _LoopbackHttp extends HttpOverrides {}
+
 class _Store extends ModelServiceStore {
   AiProviderConfig provider = const AiProviderConfig(
     id: 'test',
     name: '测试服务',
-    enabled: true, keyVerified: true,
+    enabled: true,
+    keyVerified: true,
     baseUrl: 'https://model.example/v1',
     models: [
       AiModelConfig(id: 'first', modelId: 'gpt-first', displayName: 'First'),
@@ -75,5 +83,133 @@ void main() {
           throwsA(isA<LocalCodingServiceSelectionException>()));
       expect(factory.session.saved, isNull);
     });
+  }
+
+  for (final status in [
+    'retired-model',
+    'no-match',
+    200,
+    302,
+    401,
+    404,
+    429,
+    500,
+    'wrong-protocol',
+    'changed-key'
+  ]) {
+    test(
+        'Claude 中转站切换前检测 Messages，保留路由前缀：$status',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+              final server =
+                  await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+              addTearDown(() => server.close(force: true));
+              final base = 'http://127.0.0.1:${server.port}/tenant';
+              final store = _Store();
+              store.provider =
+                  store.provider.copyWith(baseUrl: '$base/v1/', models: [
+                ...store.provider.models,
+                const AiModelConfig(
+                    id: 'a', modelId: 'C7-claude-opus5.5', displayName: 'A'),
+                const AiModelConfig(
+                    id: 'b', modelId: 'C7-claude-fable5.2', displayName: 'B'),
+                if (status == 'retired-model')
+                  const AiModelConfig(
+                      id: 'b2', modelId: 'C7-claude-opus5.6', displayName: 'B2'),
+                const AiModelConfig(
+                    id: 'c', modelId: 'notclaude-opus', displayName: 'C'),
+                const AiModelConfig(
+                    id: 'd',
+                    modelId: 'custom-claude-off',
+                    displayName: 'D',
+                    enabled: false),
+              ]);
+              final catalog = await const ModelCatalogLoader().load();
+              const vendor = LocalCodingVendor.claude;
+              expect(
+                  localCodingServiceAvailable(vendor, catalog, store.provider),
+                  isTrue);
+              expect(
+                  localCodingServiceAvailable(
+                      vendor,
+                      catalog,
+                      store.provider.copyWith(
+                          baseUrl: 'https://invalid.example/v1?redirect=test')),
+                  isFalse);
+              final calls = <String>[];
+              final expectedModel = status == 'retired-model'
+                  ? 'C7-claude-opus5.6' : 'C7-claude-opus5.5';
+              server.listen((request) async {
+                calls.add(request.uri.path);
+                if (request.method == 'GET') {
+                  request.response.headers.contentType = ContentType.json;
+                  if (status == 'retired-model' || status == 'no-match') {
+                    request.response.write(jsonEncode({'data': [
+                      {'id': 'custom-claude-off'},
+                      if (status == 'retired-model') ...[
+                        {'id': 'C7-claude-fable5.2'},
+                        {'id': 'C7-claude-opus5.6'},
+                      ]
+                    ]}));
+                  } else {
+                    request.response.statusCode = 405;
+                  }
+                  await request.response.close();
+                  return;
+                }
+                expect(request.method, 'POST');
+                expect(request.headers.value('authorization'),
+                    'Bearer fixture-key');
+                expect(
+                    request.headers.value('anthropic-version'), '2023-06-01');
+                final payload =
+                    jsonDecode(await utf8.decoder.bind(request).join());
+                expect(payload['model'], expectedModel);
+                expect(payload['max_tokens'], 1);
+                if (status == 'changed-key') store.key = 'new-key';
+                request.response.statusCode = status is int ? status : 200;
+                if (status == 302) {
+                  request.response.headers.set('location', '/other');
+                }
+                request.response.write(status == 'wrong-protocol'
+                    ? '{"choices":[]}'
+                    : '{"type":"message","content":[]}');
+                await request.response.close();
+              });
+              final factory = FakeFactory();
+              final result = prepareLocalCodingService(
+                  vendor: vendor,
+                  providerId: 'test',
+                  store: store,
+                  sessionFactory: factory);
+              if (status == 200 || status == 'retired-model') {
+                expect(await result, store.provider.name);
+                final saved = factory.session.saved!;
+                expect(saved['url'], base);
+                expect(saved['model'], expectedModel);
+                expect(saved['desktop_models'],
+                    [expectedModel, 'C7-claude-fable5.2']);
+                expect(
+                    matchLocalCodingModelProvider(
+                        vendor,
+                        'rev',
+                        {
+                          'base_url': saved['url'],
+                          'model': saved['model'],
+                          'profile_version': 'rev',
+                        },
+                        catalog,
+                        [store.provider]),
+                    store.provider);
+              } else {
+                await expectLater(
+                    result,
+                    throwsA(isA<LocalCodingServiceSelectionException>().having(
+                        (e) => e.message,
+                        'reason',
+                        isNot(contains('fixture-key')))));
+                expect(factory.session.saved, isNull);
+              }
+              expect(calls, ['/tenant/v1/models', if (status != 'no-match') '/tenant/v1/messages']);
+            }, _LoopbackHttp()));
   }
 }
