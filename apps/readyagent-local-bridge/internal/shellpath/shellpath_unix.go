@@ -11,6 +11,11 @@ func (e *Ensurer) resolves(ctx context.Context, name, launcherPath string) bool 
 	if e.Lookup == nil {
 		return false
 	}
+	// The launcher has just been placed. Refresh even before deciding whether
+	// to edit the startup file: an existing PATH entry may now resolve it.
+	if e.Invalidate != nil {
+		e.Invalidate()
+	}
 	resolved, ok := e.Lookup(ctx, name)
 	if !ok {
 		return false

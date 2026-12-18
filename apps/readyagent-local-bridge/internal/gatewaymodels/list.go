@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -51,13 +52,13 @@ func ListClaude(ctx context.Context, client *http.Client, baseURL, token string)
 	return listAvailable(ctx, client, baseURL, token, true)
 }
 
+// Keep routing prefixes such as C7- and vendor namespaces in the wire ID.
+// Match only a delimited family in the final segment, as in isClaudeModelId.
+var claudeID = regexp.MustCompile(`(?:^|[-_.:])claude-[^/\s]+$`)
+
 func ClaudeModelID(id string) bool {
 	leaf := strings.ToLower(id[strings.LastIndex(id, "/")+1:])
-	leaf = strings.TrimPrefix(leaf, "anthropic.")
-	for _, prefix := range []string{"us.anthropic.", "eu.anthropic.", "apac.anthropic.", "global.anthropic."} {
-		leaf = strings.TrimPrefix(leaf, prefix)
-	}
-	return strings.HasPrefix(leaf, "claude-") || claudeTier(leaf)
+	return claudeID.MatchString(leaf) || claudeTier(leaf)
 }
 
 func claudeTier(tier string) bool {

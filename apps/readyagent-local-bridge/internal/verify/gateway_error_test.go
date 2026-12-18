@@ -29,6 +29,12 @@ func TestClassifyProbeKeepsTheRelayAnswer(t *testing.T) {
 		name, target, output, code, detail string
 	}{
 		{
+			name: "claude 404 model unavailable", target: TargetClaudeCLI,
+			output: `{"is_error":true,"api_error_status":404,"result":"There's an issue with the selected model (claude-haiku-4-5). It may not exist or you may not have access to it."}`,
+			code:   "LCT-CLAUDE_CLI-GATEWAY-MODEL_DENIED",
+			detail: "HTTP 404 · There's an issue with the selected model (claude-haiku-4-5). It may not exist or you may not have access to it.",
+		},
+		{
 			name: "codex 503", target: TargetCodexCLI, output: codexRelayOverloaded,
 			code:   "LCT-CODEX_CLI-GATEWAY-UPSTREAM_UNAVAILABLE",
 			detail: "HTTP 503 · auth_unavailable: no auth available (providers=codex, model=gpt-5.6-luna; last upstream error: server_is_overloaded: Our servers are currently overloaded. Please try again later.)",

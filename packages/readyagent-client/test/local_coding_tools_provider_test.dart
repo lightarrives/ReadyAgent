@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/pending_cli_switch.dart';
 
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/providers/local_coding_tools_provider.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final vendor in LocalCodingVendor.profileVendors) {
     test('${vendor.name} 手动打开等待正在进行的检查，失败仍然实时检查并打开', () async {
       final gate = Completer<void>();
@@ -589,6 +592,24 @@ void main() {
     expect(svc.installModes, [LocalCodingInstallMode.repair]);
     expect(svc.switchCalls, 1);
     expect(svc.startVerifyCalls, 1);
+  });
+
+  test('取消升级后不在下一次启动继续接入', () async {
+    const vendor = LocalCodingVendor.codex;
+    await const PendingCliSwitch('profile', '0.154.0', 'before').save(vendor);
+    final svc = _RecordingOperations()
+      ..snapshot = _catalogSnapshot(availableVersion: '0.154.0')
+      ..startInstallResponse =
+          _op(state: LocalCodingOperationState.running, stage: 'preflight')
+      ..pollScript = [
+        _op(state: LocalCodingOperationState.cancelled, stage: 'downloading'),
+      ];
+    final container = _container(svc);
+    await container.read(localCodingToolsProvider.future);
+    final notifier = container.read(localCodingToolsProvider.notifier);
+    await notifier.connectTargets([vendor.cliTarget], forceConfig: true);
+    expect(svc.switchCalls, 0);
+    expect(await PendingCliSwitch.load(vendor), isNull);
   });
 
   test('F31 §3.2.1 · connectTargets 第①步失败:该形态停在程序步,配置未动,不出横幅', () async {

@@ -742,3 +742,127 @@ func TestCodexServiceDetectionPreservesFirstLaunchConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIUpgradeRevisionBindsPlanToOriginalFiles(t *testing.T) {
+	for _, target := range []string{TargetClaudeCLI, TargetCodexCLI} {
+		t.Run(target, func(t *testing.T) {
+			f := newGlobalFixture(t)
+			ctx := context.Background()
+			before, err := f.manager.Status(ctx, target)
+			if err != nil || before.GlobalRevision == "" {
+				t.Fatalf("missing initial revision: %v", err)
+			}
+			plan := func() Plan {
+				p, err := f.manager.PlanWithType(ctx, target, f.installs[target].InstallationID, PlanTypeSwitchGlobal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			if plan().GlobalRevision != before.GlobalRevision {
+				t.Fatal("unchanged CLI cannot resume")
+			}
+			content := "model = \"manual\"\n"
+			if target == TargetClaudeCLI {
+				content = `{"model":"manual"}`
+			}
+			mustWriteFile(t, f.manager.globalConfigPath(target), []byte(content), 0o600)
+			after, err := f.manager.Status(ctx, target)
+			if err != nil || after.GlobalRevision == before.GlobalRevision || after.GlobalRevision != plan().GlobalRevision {
+				t.Fatalf("user edit not reflected in plan and status: %v", err)
+			}
+		})
+	}
+}
+
+func TestReconcileClaudeCLIWithVerifiedDesktopSwitch(t *testing.T) {
+	for _, scenario := range []string{"switched", "credential only", "unverified", "edited CLI", "restored desktop"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newDesktopPickerFixture(t)
+			ctx := context.Background()
+			m := f.manager
+			selectProfile := func(profile GatewayProfile) {
+				m.profiles[EnvironmentDev] = map[string]GatewayProfile{
+					TargetClaudeCLI: profile, TargetClaudeDesktop: profile,
+				}
+				m.resolveAuthorization = func(context.Context, string) (AuthorizationProfile, error) {
+					return AuthorizationProfile{Environment: EnvironmentDev, ProfileVersion: profile.Version}, nil
+				}
+			}
+			path := filepath.Join(f.claudeDir, "settings.json")
+			original := `{"theme":"dark"}`
+			mustWriteFile(t, path, []byte(original), 0o600)
+			selectProfile(GatewayProfile{Version: "byok-old", BaseURL: "https://old.example", Model: "C7-claude-opus5.5"})
+			f.switchTo(t, TargetClaudeCLI)
+			f.switchTo(t, TargetClaudeDesktop)
+			selectProfile(GatewayProfile{Version: "byok-new", BaseURL: "https://new.example", Model: "claude-haiku-4-5"})
+			if scenario != "credential only" {
+				f.switchTo(t, TargetClaudeDesktop)
+			}
+			if scenario != "unverified" {
+				if _, err := m.RecordGlobalVerification(ctx, TargetClaudeDesktop, testClaudeDesktopVersion); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "edited CLI" {
+				changed := strings.ReplaceAll(string(mustReadFile(t, path)), "old.example", "manual.example")
+				mustWriteFile(t, path, []byte(changed), 0o600)
+			}
+			before := string(mustReadFile(t, path))
+			plan, err := m.PlanWithType(ctx, TargetClaudeCLI, f.installs[TargetClaudeCLI].InstallationID, PlanTypeReconcileGlobal)
+			if scenario == "credential only" || scenario == "unverified" || scenario == "edited CLI" {
+				if !errors.Is(err, ErrPreconditionChanged) || string(mustReadFile(t, path)) != before {
+					t.Fatalf("unexpected reconciliation: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "restored desktop" {
+				f.restore(t, TargetClaudeDesktop)
+				if _, err := m.Execute(ctx, plan.PlanID); !errors.Is(err, ErrPreconditionChanged) || string(mustReadFile(t, path)) != before {
+					t.Fatalf("stale desktop accepted: %v", err)
+				}
+				return
+			}
+			status, err := m.Execute(ctx, plan.PlanID)
+			if err != nil || status.GlobalDrifted || status.CurrentService != ServiceReadyAgent {
+				t.Fatalf("CLI still on old profile: %+v %v", status, err)
+			}
+			got := string(mustReadFile(t, path))
+			if !strings.Contains(got, "https://new.example") || !strings.Contains(got, "claude-haiku-4-5") {
+				t.Fatal("gateway and default model must move together")
+			}
+			f.restore(t, TargetClaudeCLI)
+			if string(mustReadFile(t, path)) != original {
+				t.Fatal("lost pre-switch backup")
+			}
+		})
+	}
+}
+
+func TestClaudeSameEndpointNewProfileReplacesRetiredModel(t *testing.T) {
+	f := newGlobalFixture(t)
+	ctx := context.Background()
+	path := filepath.Join(f.claudeDir, "settings.json")
+	switchProfile := func(version, model string, available ...string) {
+		f.manager.profiles[EnvironmentDev] = map[string]GatewayProfile{
+			TargetClaudeCLI: {Version: version, BaseURL: "https://relay.example", Model: model, DesktopModels: available},
+		}
+		f.manager.resolveAuthorization = func(context.Context, string) (AuthorizationProfile, error) {
+			return AuthorizationProfile{Environment: EnvironmentDev, ProfileVersion: version}, nil
+		}
+		f.switchTo(t, TargetClaudeCLI)
+	}
+	switchProfile("byok-old", "claude-haiku-4-5", "claude-haiku-4-5")
+	switchProfile("byok-new", "claude-haiku-5-5", "claude-haiku-5-5")
+	switchProfile("byok-next", "claude-sonnet-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+	got := string(mustReadFile(t, path))
+	if !strings.Contains(got, "claude-haiku-5-5") {
+		t.Fatal("must replace a retired default but preserve a still available model")
+	}
+	if _, err := f.manager.Status(ctx, TargetClaudeCLI); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -15,6 +15,16 @@ enum ModelModality {
   final IconData icon;
 }
 
+// Match the final routing segment without rewriting the wire ID. Keep this
+// in sync with gatewaymodels.ClaudeModelID in the local bridge.
+final _claudeId = RegExp(
+  r'(?:^|[-_.:])claude-[^/\s]+$|^(?:sonnet|haiku|opus|fable)$',
+  caseSensitive: false,
+);
+
+bool isClaudeModelId(String id) =>
+    _claudeId.hasMatch(id.substring(id.lastIndexOf('/') + 1));
+
 /// 从模型标识猜它的模态分类，纯本地关键词启发式——多数厂商的 `/models`
 /// 列表接口本身不返回模态元数据（Google 的 `supportedGenerationMethods`
 /// 是个例外，但为了三种协议口径一致，这里统一走同一套命名关键词规则）。

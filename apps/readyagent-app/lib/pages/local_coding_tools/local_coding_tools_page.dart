@@ -1954,10 +1954,14 @@ class _CardBodyState extends ConsumerState<_CardBody> {
           BotToast.showText(text: _rowHint(blocked.first) ?? '${localCodingTargetName(blocked.first.target)} 暂不支持切换模型服务');
           return;
         }
-        // The desktop selector checks both versions. Include its companion CLI
-        // in the batch only when that installation also needs an update.
+        // Claude shares the saved credential but has two separate config files.
+        // Keep a managed CLI in sync even when no binary upgrade is needed.
+        // Codex shares one config file, and independent CLIs stay untouched.
         final configurable = installed.where((r) =>
             rows.any((visible) => visible.target == r.target) ||
+            (r.target == LocalCodingTarget.claudeCli && r.config.globalSwitched &&
+                r.config.switchedToReadyAgent && !r.config.globalDrifted &&
+                !r.config.policyConflict) ||
             notifier.connectPlanFor(r.target, forceConfig: true).changesProgram).toList();
         if (configurable.isEmpty) {
           BotToast.showText(text: '请先安装支持切换模型服务的桌面端或命令行');
@@ -1989,8 +1993,15 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                     ));
           if (ok != true || !mounted) return;
         }
+        final cliPlan = plans[vendor.cliTarget];
+        final cliVersion = cliPlan == null ? '' :
+            cliPlan.changesProgram ? cliPlan.toVersion : cliPlan.fromVersion;
         final name = await prepareLocalCodingService(
             vendor: vendor, providerId: providerId,
+            cliSwitch: cliVersion.isEmpty ? null : (
+              version: cliVersion,
+              revision: latest.snapshot.configurationFor(vendor.cliTarget).globalRevision,
+            ),
             store: ref.read(modelServiceStoreProvider),
             sessionFactory: widget.apiSettingsSessionFactory ??
                 ProcessLocalCodingBridgeSessionFactory());

@@ -9,6 +9,7 @@ import 'package:readyagent_client/pages/local_coding_tools/services/local_coding
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 import '../../local_workspace/services/community_runtime.dart';
+import '../services/pending_cli_switch.dart';
 
 final employeeEngineProbeProvider =
     Provider<Future<bool> Function(LocalCodingVendor)>(
@@ -1449,6 +1450,11 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         outcome = await runOne(target);
       } catch (error) {
         outcome = _failure(error);
+      }
+      if (kind == LocalCodingBatchKind.connect && target.isCli &&
+          plans[target]?.changesProgram == true &&
+          outcome.status != LocalCodingBatchItemStatus.failed) {
+        await PendingCliSwitch.clear(vendor);
       }
       _recordAppFailure(kind, target, outcome);
       final component = state.value?.batchFor(vendor)?.componentFor(target);

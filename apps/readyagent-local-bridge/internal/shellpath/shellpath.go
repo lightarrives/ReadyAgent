@@ -75,9 +75,6 @@ func (e *Ensurer) Ensure(ctx context.Context, name, launcherPath string) error {
 	if err := e.arrange(launcherPath); err != nil {
 		return err
 	}
-	if e.Invalidate != nil {
-		e.Invalidate()
-	}
 	if !e.resolves(ctx, name, launcherPath) {
 		return ErrNotApplied
 	}

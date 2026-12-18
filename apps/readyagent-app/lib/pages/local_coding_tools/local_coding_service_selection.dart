@@ -1,10 +1,16 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/pending_cli_switch.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_endpoint_type.dart';
 import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
 import 'package:readyagent_client/pages/model_service/services/model_modality_classifier.dart';
 import 'package:readyagent_client/pages/model_service/services/model_service_store.dart';
+import 'package:readyagent_client/pages/model_service/services/provider_model_fetcher.dart';
 
 class LocalCodingServiceSelectionException implements Exception {
   const LocalCodingServiceSelectionException(this.message);
@@ -34,20 +40,17 @@ bool localCodingServiceAvailable(
           classifyModelId(m.modelId) == ModelModality.text);
 }
 
-final _claudeModelId = RegExp(
-    r'(?:^|/)(?:(?:(?:us|eu|apac|global)\.)?anthropic\.)?(?:claude-[^/]+|sonnet|haiku|opus|fable)$',
-    caseSensitive: false);
-
 /// Codex uses these enabled text models for endpoints without model discovery.
-/// Claude Desktop accepts Claude model IDs for the BeeBridge picker.
+/// Claude Desktop accepts Claude model IDs including relay prefixes.
 List<String>? localCodingDesktopModels(
     LocalCodingVendor vendor, AiProviderConfig provider, String selected) {
   final claude = vendor == LocalCodingVendor.claude;
   if (!claude && vendor != LocalCodingVendor.codex) return null;
   final ids = {
     for (final model in provider.models)
-      if (model.enabled && model.modelId.isNotEmpty &&
-          (!claude || _claudeModelId.hasMatch(model.modelId)) &&
+      if (model.enabled &&
+          model.modelId.isNotEmpty &&
+          (!claude || isClaudeModelId(model.modelId)) &&
           classifyModelId(model.modelId) == ModelModality.text)
         model.modelId,
   };
@@ -62,6 +65,8 @@ Future<String> prepareLocalCodingService({
   required String providerId,
   required ModelServiceStore store,
   required LocalCodingBridgeSessionFactory sessionFactory,
+  ({String url, String modelId, String id})? selection,
+  ({String version, String revision})? cliSwitch,
 }) async {
   final providers = await store.loadProviders();
   final provider =
@@ -76,11 +81,14 @@ Future<String> prepareLocalCodingService({
           ? AiEndpointType.openaiCompatible
           : AiEndpointType.anthropicMessages);
   if (provider.customHeaders.isNotEmpty) {
-    throw LocalCodingServiceSelectionException('${vendor.displayName} 暂不支持该服务的自定义请求头');
+    throw LocalCodingServiceSelectionException(
+        '${vendor.displayName} 暂不支持该服务的自定义请求头');
   }
   final models = provider.models
-      .where(
-          (m) => m.enabled && classifyModelId(m.modelId) == ModelModality.text)
+      .where((m) =>
+          m.enabled &&
+          m.modelId.isNotEmpty &&
+          classifyModelId(m.modelId) == ModelModality.text)
       .toList();
   if (models.isEmpty) {
     throw const LocalCodingServiceSelectionException(
@@ -99,23 +107,159 @@ Future<String> prepareLocalCodingService({
     throw LocalCodingServiceSelectionException(
         '请检查 ${provider.name} 的 API 地址及其是否支持 ${vendor.displayName} 所需的接口');
   }
+  final claude = vendor == LocalCodingVendor.claude;
+  final probe = claude && catalog.needsClaudeProbe(provider);
+  final claudeModels = models.where((m) => isClaudeModelId(m.modelId)).toList();
   final session = await sessionFactory.open();
   try {
     final previous = await session.byokSettings(target: vendor.cliTarget);
-    final model = models
+    // Prefer a Claude model even if an unrelated model was configured first.
+    final candidates =
+        claude && claudeModels.isNotEmpty ? claudeModels : models;
+    var model = selection == null
+        ? candidates
+                .where((m) =>
+                    previous['base_url'] == url &&
+                    previous['model'] == m.modelId)
+                .firstOrNull ??
+            candidates.first
+        : models
             .where((m) =>
-                previous['base_url'] == url && previous['model'] == m.modelId)
-            .firstOrNull ??
-        models.first;
-    await session.byokSettings(
+                selection.url == url &&
+                selection.id == m.id &&
+                selection.modelId == m.modelId &&
+                (!probe || isClaudeModelId(m.modelId)))
+            .firstOrNull;
+    if (model == null) {
+      throw const LocalCodingServiceSelectionException('模型服务配置已变化，请重新选择模型');
+    }
+    // A saved provider can still list retired models. On an automatic choice
+    // prefer the same family, restricted to models the user already enabled.
+    var desktopModels = localCodingDesktopModels(vendor, provider, model.modelId);
+    final discover = claude && selection == null && claudeModels.isNotEmpty;
+    if (discover) {
+      final result = await const ProviderModelFetcher().fetch(
+        endpointType: AiEndpointType.anthropicMessages,
+        baseUrl: url,
+        apiKey: apiKey,
+        customHeaders: {'Authorization': 'Bearer $apiKey'},
+      ).timeout(const Duration(seconds: 4),
+          onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
+      if (result.ok) {
+        final visible = result.models.map((m) => m.modelId).toSet();
+        final available = claudeModels.where((m) => visible.contains(m.modelId));
+        if (available.isEmpty) {
+          throw LocalCodingServiceSelectionException(
+              '${provider.name} 当前密钥无法使用已启用的 Claude 模型，请在「模型服务」刷新模型列表后重新选择');
+        }
+        if (!visible.contains(model.modelId)) {
+          final family = RegExp(r'claude-(haiku|sonnet|opus|fable)', caseSensitive: false)
+              .firstMatch(model.modelId)?.group(0)?.toLowerCase();
+          model = available.where((m) => family != null &&
+              m.modelId.toLowerCase().contains(family)).firstOrNull ?? available.first;
+        }
+        desktopModels = {model.modelId, ...available.map((m) => m.modelId)}.toList();
+      }
+    }
+    final selected = model;
+    if (probe) {
+      await _checkMessages(provider.name, url, model.modelId, apiKey);
+    }
+    if (probe || discover) {
+      final current = (await store.loadProviders())
+          .where((p) => p.id == providerId)
+          .firstOrNull;
+      if (current == null ||
+          !localCodingServiceAvailable(vendor, catalog, current) ||
+          current.baseUrl != provider.baseUrl ||
+          current.catalogId != provider.catalogId ||
+          !current.models.any((m) => m.enabled && m.modelId == selected.modelId) ||
+          await store.getApiKey(providerId) != apiKey) {
+        throw const LocalCodingServiceSelectionException('检测期间模型服务配置已变化，请重新选择');
+      }
+    }
+    final saved = await session.byokSettings(
         target: vendor.cliTarget,
         save: true,
         baseUrl: url,
         model: model.modelId,
-        desktopModels: localCodingDesktopModels(vendor, provider, model.modelId),
+        desktopModels: desktopModels,
         apiKey: apiKey);
+    if (cliSwitch != null && saved['profile_version'] is String) {
+      await PendingCliSwitch(saved['profile_version'] as String,
+              cliSwitch.version, cliSwitch.revision)
+          .save(vendor);
+    }
     return provider.name;
   } finally {
     await session.close();
+  }
+}
+
+// A successful /models read alone does not prove Messages compatibility.
+// Only run on an explicit switch, before writing credentials or tool settings.
+Future<void> _checkMessages(
+    String name, String base, String model, String key) async {
+  const timeout = Duration(seconds: 15);
+  final dio = Dio(BaseOptions(
+    connectTimeout: timeout,
+    sendTimeout: timeout,
+    receiveTimeout: timeout,
+    followRedirects: false,
+    validateStatus: (_) => true,
+  ));
+  Never fail(String reason) =>
+      throw LocalCodingServiceSelectionException('$name · $reason，未切换服务');
+  try {
+    final response = await dio.post<String>(
+      '$base/v1/messages',
+      options: Options(responseType: ResponseType.plain, headers: {
+        'Authorization': 'Bearer $key',
+        'anthropic-version': '2023-06-01',
+      }),
+      data: {
+        'model': model,
+        'max_tokens': 1,
+        'messages': [
+          {'role': 'user', 'content': 'Hi'}
+        ],
+      },
+    ).timeout(timeout);
+    final code = response.statusCode;
+    switch (code) {
+      case 200:
+        final body = jsonDecode(response.data ?? '');
+        if (body is Map &&
+            body['type'] == 'message' &&
+            body['content'] is List) {
+          return;
+        }
+        fail('返回格式不符合 Anthropic Messages 协议');
+      case 401:
+      case 403:
+        fail('API Key 无效或无权使用 $model（HTTP $code）');
+      case 402:
+        fail('请检查账户余额或额度（HTTP 402）');
+      case 404:
+      case 405:
+        fail('找不到 /v1/messages 接口或模型 $model（HTTP $code）');
+      case 429:
+        fail('请求受限，请检查额度或稍后重试');
+      default:
+        fail('Claude 接口检测失败（HTTP $code），请检查服务地址和模型 $model');
+    }
+  } on FormatException {
+    fail('未返回有效的 Anthropic Messages 数据，请检查 API 地址');
+  } on TimeoutException {
+    fail('Claude 接口检测超时，请稍后重试');
+  } on DioException catch (e) {
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout) {
+      fail('Claude 接口检测超时，请稍后重试');
+    }
+    fail('无法连接 Claude 接口，请检查网络和 API 地址');
+  } finally {
+    dio.close(force: true);
   }
 }

@@ -11,6 +11,7 @@ import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_m
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_catalog_api.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_project_access.dart';
+import 'pending_cli_switch.dart';
 import 'workbuddy_service.dart';
 import 'package:readyagent_client/services/device_info_service.dart';
 import 'package:readyagent_client/services/session_service.dart';
@@ -512,6 +513,9 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     return _profileVersions.values.every(_isSafeProfileVersion);
   }
 
+  // Never resume from the intermediate inspections of a live install batch.
+  bool _initialInspection = true;
+
   @override
   Future<LocalCodingToolsSnapshot> inspect({
     void Function(LocalCodingInspectProgress progress)? onProgress,
@@ -529,7 +533,9 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       )..emit();
       await _applyCatalog(session);
       tracker.advance();
-      return await _readSnapshot(session, deviceId, tracker: tracker);
+      final resume = _communityConfiguration && _initialInspection;
+      _initialInspection = false;
+      return await _readSnapshot(session, deviceId, tracker: tracker, resume: resume);
     } finally {
       await session.close();
     }
@@ -977,6 +983,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     LocalCodingBridgeSession session,
     String deviceId, {
     _InspectTracker? tracker,
+    bool resume = false,
   }) async {
     final status = await session.credentialStatus();
     final revocationPending = !_communityConfiguration &&
@@ -1032,6 +1039,18 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         configurations[target] = config;
         final tool = tools[target]!;
         final profile = expectedProfiles[target] ?? '';
+        final pending = resume && target.isCli
+            ? await PendingCliSwitch.load(vendor)
+            : null;
+        if (pending != null) {
+          try {
+            configurations[target] =
+                await _resumeCliSwitch(pending, tool, config, profile);
+          } on LocalCodingBridgeException catch (error) {
+            repairErrors[target] = error.code;
+          }
+          continue;
+        }
         final managed = config.globalSwitched || config.switchedToReadyAgent;
         final needsRepair = config.globalDrifted || config.globalUpgradeAvailable ||
             (config.globalSwitched && !config.switchedToReadyAgent);
@@ -1114,8 +1133,34 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         LocalCodingToolUiState.ready,
       }.contains(tool.uiState);
 
+  Future<LocalCodingConfigurationStatus> _resumeCliSwitch(
+    PendingCliSwitch pending,
+    LocalCodingToolState tool,
+    LocalCodingConfigurationStatus config,
+    String profile,
+  ) async {
+    final vendor = tool.target.vendor;
+    final completed = config.switchedToReadyAgent && !config.globalDrifted;
+    if (completed || pending.profile != profile ||
+        pending.revision != config.globalRevision) {
+      // Already applied, superseded by another selection, or edited externally.
+      await PendingCliSwitch.clear(vendor, profile: pending.profile);
+      return config;
+    }
+    if (!_profilesReady || !_canReconcile(tool) ||
+        tool.installedVersion != pending.version || config.pathUnsafe ||
+        config.policyConflict ||
+        config.state == LocalCodingConfigurationState.conflict) {
+      return config;
+    }
+    final updated = await _reconcileManaged(
+        tool, profile, pendingRevision: pending.revision);
+    await PendingCliSwitch.clear(vendor, profile: pending.profile);
+    return updated;
+  }
+
   Future<LocalCodingConfigurationStatus> _reconcileManaged(
-      LocalCodingToolState tool, String profile) async {
+      LocalCodingToolState tool, String profile, {String? pendingRevision}) async {
     // RPC errors close the session. Isolate writes so other tools still load.
     final writer = await _bridgeFactory.open();
     final target = tool.target;
@@ -1131,9 +1176,13 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       final plan = await writer.planConfiguration(
         target: target,
         installationId: fresh.installationId,
-        type: LocalCodingConfigurationType.reconcileGlobal,
+        // Only an explicit interrupted switch can create a first backup.
+        type: pendingRevision == null
+            ? LocalCodingConfigurationType.reconcileGlobal
+            : LocalCodingConfigurationType.switchGlobal,
       );
       if (plan.target != target || plan.planId.isEmpty ||
+          (pendingRevision != null && plan.globalRevision != pendingRevision) ||
           (plan.action != LocalCodingConfigurationAction.switchGlobal &&
            plan.action != LocalCodingConfigurationAction.none) ||
           plan.profileVersion != profile) {
@@ -1754,6 +1803,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   Future<LocalCodingToolsSnapshot> restoreOfficial(
     LocalCodingTarget target,
   ) async {
+    if (_communityConfiguration) await PendingCliSwitch.clear(target.vendor);
     final deviceId = await _requireDeviceId();
     return _retryConfigWrite(() => _restoreOfficialInSession(target, deviceId));
   }

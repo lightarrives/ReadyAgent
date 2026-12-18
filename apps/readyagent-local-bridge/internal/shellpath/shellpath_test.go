@@ -47,8 +47,12 @@ func TestEnsureAddsOneBlockAndBacksUpTheOriginal(t *testing.T) {
 	resolved := npm
 	ensurer := &Ensurer{
 		HomeDir: home, Shell: "/bin/zsh", BackupDir: backups,
-		Lookup:     func(context.Context, string) (string, bool) { return resolved, true },
-		Invalidate: func() { resolved = launcher },
+		Lookup: func(context.Context, string) (string, bool) { return resolved, true },
+		Invalidate: func() {
+			if data, err := os.ReadFile(rc); err == nil && strings.Contains(string(data), BlockStart) {
+				resolved = launcher
+			}
+		},
 	}
 	if err := ensurer.Ensure(context.Background(), "codex", launcher); err != nil {
 		t.Fatalf("ensure: %v", err)

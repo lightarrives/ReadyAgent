@@ -164,6 +164,7 @@ type Status struct {
 	PolicyConflict bool `json:"policy_conflict,omitempty"`
 	// Global switch view ("当前服务", global.go).
 	CurrentService          string `json:"current_service"`
+	GlobalRevision          string `json:"global_revision,omitempty"`
 	GlobalSwitched          bool   `json:"global_switched,omitempty"`
 	GlobalBackupAvailable   bool   `json:"global_backup_available,omitempty"`
 	GlobalDrifted           bool   `json:"global_drifted,omitempty"`
@@ -181,6 +182,7 @@ type Status struct {
 }
 
 type Plan struct {
+	GlobalRevision string `json:"global_revision,omitempty"`
 	catalogStatus  string
 	PlanID         string `json:"plan_id,omitempty"`
 	TargetID       string `json:"target_id"`
@@ -229,6 +231,7 @@ type fileSnapshot struct {
 }
 
 type pendingPlan struct {
+	RequireDesktopL2 bool
 	PreserveOriginal bool
 	Public           Plan
 	ExpiresAt        time.Time
@@ -414,6 +417,7 @@ func (m *Manager) fullStatusLocked(targetID string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	status.GlobalRevision = global.revision
 	status.CurrentService = global.CurrentService
 	status.GlobalSwitched = global.SwitchedByReadyAgent
 	status.GlobalBackupAvailable = global.BackupAvailable
@@ -563,6 +567,14 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 			validIntent := previous.ProfileVersion == plan.ProfileVersion
 			if !record.Exists {
 				validIntent = m.unownedReadyAgentConfig(targetID, pending.ConfigBefore)
+			} else if !validIntent && targetID == TargetClaudeCLI &&
+				strings.HasPrefix(previous.ProfileVersion, "byok-") &&
+				!m.globalDrifted(targetID, previous, pending.ConfigBefore) &&
+				m.verifiedClaudeDesktopProfile(plan.ProfileVersion) {
+				// Older desktop-only switches left the CLI on the previous
+				// gateway. A new credential alone is never enough to migrate it.
+				pending.RequireDesktopL2 = true
+				validIntent = true
 			}
 			if !sameSnapshot(pending.ManifestBefore, record) || !validIntent {
 				delete(m.plans, plan.PlanID)

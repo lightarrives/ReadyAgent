@@ -18,6 +18,7 @@ import (
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/configuration"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/credential"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/shellenv"
 )
@@ -550,7 +551,7 @@ func sameFamily(targetID, id string) bool {
 	if targetID == TargetCodexCLI {
 		return strings.HasPrefix(id, "gpt-") && !strings.HasPrefix(id, "gpt-image")
 	}
-	return strings.HasPrefix(id, "claude-")
+	return gatewaymodels.ClaudeModelID(id)
 }
 
 func familyRank(id string) int {

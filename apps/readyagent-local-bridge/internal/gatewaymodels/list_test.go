@@ -98,12 +98,12 @@ func TestClaudeDiscoveryPreservesAliasesAndUsesCurrentKey(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"id":"vendor/claude-sonnet-5"},{"id":"bedrock/us.anthropic.claude-opus-5"}]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-only"},{"id":"vendor/claude-sonnet-5"},{"id":"team-coder","anthropic_family_tier":"opus"}],"has_more":true,"last_id":"c"}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-only"},{"id":"notclaude-opus"},{"id":"C7-claude-opus5.5"},{"id":"vendor/C7-claude-fable5.2"},{"id":"vendor/claude-sonnet-5"},{"id":"team-coder","anthropic_family_tier":"opus"}],"has_more":true,"last_id":"c"}`))
 	}))
 	defer server.Close()
 	for _, base := range []string{server.URL + "/gateway", server.URL + "/gateway/v1/"} {
 		ids, err := ListClaude(context.Background(), server.Client(), base, "current")
-		if err != nil || !reflect.DeepEqual(ids, []string{"vendor/claude-sonnet-5", "team-coder", "bedrock/us.anthropic.claude-opus-5"}) {
+		if err != nil || !reflect.DeepEqual(ids, []string{"C7-claude-opus5.5", "vendor/C7-claude-fable5.2", "vendor/claude-sonnet-5", "team-coder", "bedrock/us.anthropic.claude-opus-5"}) {
 			t.Fatalf("%v %v", ids, err)
 		}
 		if _, err := ListClaude(context.Background(), server.Client(), base, "revoked"); !errors.Is(err, ErrAccessDenied) {

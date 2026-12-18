@@ -15,6 +15,7 @@ import (
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/catalog"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/claudecode"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/shellenv"
 )
 
 const (
@@ -108,6 +109,7 @@ type DiscoverFunc func(context.Context, string) ([]Candidate, error)
 type ProbeFunc func(context.Context, string, Candidate) (string, error)
 
 type Detector struct {
+	loginShell *shellenv.LoginShellLookup
 	discover   DiscoverFunc
 	probe      ProbeFunc
 	components ComponentsFunc
@@ -115,6 +117,10 @@ type Detector struct {
 	idKey      []byte
 	generation atomic.Uint64
 }
+
+// LoginShellLookup is shared by discovery, adoption and verification so a
+// launcher change invalidates the same PATH snapshot. Nil on Windows.
+func (d *Detector) LoginShellLookup() *shellenv.LoginShellLookup { return d.loginShell }
 
 // SetComponents installs the component reporter used for installed targets.
 func (d *Detector) SetComponents(components ComponentsFunc) {

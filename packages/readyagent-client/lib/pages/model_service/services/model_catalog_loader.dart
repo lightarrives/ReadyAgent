@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import '../models/ai_endpoint_type.dart';
 import '../models/ai_provider_config.dart';
 import '../models/catalog_entry.dart';
+import 'model_modality_classifier.dart';
 
 /// 内置模型目录（厂商 + 模型），只读，来自打包的 assets JSON。
 class ModelCatalog {
@@ -21,6 +22,26 @@ class ModelCatalog {
       modelsByProviderId[providerId] ?? const <CatalogModelEntry>[];
 
   String? localToolBaseUrlFor(AiProviderConfig provider, AiEndpointType protocol) {
+    final declared = _declaredToolUrl(provider, protocol);
+    if (declared != null || protocol != AiEndpointType.anthropicMessages) {
+      return declared;
+    }
+    // A relay can serve both protocols on the same origin. This is only a
+    // candidate until the selection flow validates /v1/messages with the key.
+    if (endpointTypeFor(provider) != AiEndpointType.openaiCompatible ||
+        !provider.models.any((m) => m.enabled && isClaudeModelId(m.modelId) &&
+            classifyModelId(m.modelId) == ModelModality.text)) {
+      return null;
+    }
+    // Claude appends /v1/messages. Preserve the relay's tenant path.
+    return provider.baseUrl.replaceFirst(RegExp(r'/+$'), '')
+        .replaceFirst(RegExp(r'/v1$'), '');
+  }
+
+  bool needsClaudeProbe(AiProviderConfig provider) =>
+      _declaredToolUrl(provider, AiEndpointType.anthropicMessages) == null;
+
+  String? _declaredToolUrl(AiProviderConfig provider, AiEndpointType protocol) {
     if (endpointTypeFor(provider) == protocol) return provider.baseUrl;
     if (protocol != AiEndpointType.anthropicMessages) return null;
     final entry = providers.where((p) => p.id == provider.catalogId).firstOrNull;
