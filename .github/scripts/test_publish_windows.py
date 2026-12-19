@@ -119,6 +119,18 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Tag moved"):
             self.invoke("prepare")
 
+    def test_rotated_key_source_uses_existing_release(self):
+        # Do not accidentally rebuild from the Mac tag or create a second release.
+        with patch.dict(os.environ, RELEASE_TAG="v1.0.22"), \
+                patch.object(publisher, "api", side_effect=[
+                    {"sha": COMMIT}, {"tag_name": "v1.0.22"}
+                ]) as api, patch.object(publisher, "prepare") as prepare:
+            self.invoke("prepare")
+            self.assertEqual([c.args[0] for c in api.call_args_list], [
+                "commits/refs/tags/v1.0.22-windows", "releases/tags/v1.0.22"
+            ])
+            prepare.assert_called_once_with("v1.0.22", COMMIT, "ReadyAgent_1.0.22_windows_x64.exe")
+
 
 if __name__ == "__main__":
     unittest.main()

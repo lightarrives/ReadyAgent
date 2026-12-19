@@ -14,6 +14,8 @@ ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安�
 | Intel Mac | ![Intel Mac 最新稳定版](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdownloads.lightarrives.com%2Fchannels%2Fstable%2Fx64.json&query=%24.version&label=%E7%89%88%E6%9C%AC&color=blue) | [下载 DMG](https://lightarrives.com/api/agent-bus/v1/app/download/latest?platform=macos&arch=x64) |
 | Windows x64 | ![Windows x64 最新稳定版](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdownloads.lightarrives.com%2Fchannels%2Fstable%2Fwindows.json&query=%24.version&label=%E7%89%88%E6%9C%AC&color=blue) | [下载 EXE](https://lightarrives.com/api/agent-bus/v1/app/download/latest?platform=windows) |
 
+> **Windows 1.0.21 及更早版本的用户**，请退出 ReadyAgent，下载上表中的 EXE 并覆盖安装一次。Windows 从 1.0.22 起使用新的更新签名密钥，完成这次安装后即可继续在软件内更新。macOS 用户无需手动操作。
+
 1. **准备本机引擎。** 进入「本地开发工具」，一键安装 Codex 或 Claude Code 的桌面端和命令行。选择官方账号登录，或使用已配置的第三方模型服务。
 2. **和小知对话。** 在「对话」里直接提问。要为小知更换本地引擎，打开「数字员工 → 小知」。处理本地资料时，可以添加附件，或在输入框下方选择工作目录和访问权限。
 3. **制作第一份 PPT。** 进入「技能广场」，点击卡片上的「查看示例」翻阅成品和提示词。打开「使用」菜单，选择「在 ReadyAgent 中使用」，在聊天框写下自己的主题、听众、页数和资料，然后发送。

@@ -6,6 +6,10 @@
 
 [Windows x64 installer](https://github.com/lightarrives/ReadyAgent/actions/workflows/windows-installer.yml) 在 GitHub 的 Windows 机器上编译和试装。Mac 用户也可以从浏览器发起。上传带签名的更新清单后，还需要在国内下载站同步清单。
 
+### 1.0.22 签名密钥迁移
+
+Windows 1.0.22 首次使用新公钥。旧版用户需手动覆盖安装一次。原来的 `v1.0.22` 已用于 macOS，Windows 源码使用 `v1.0.22-windows`。两个平台共用同一个 GitHub Release。手动补发时仍填写 `v1.0.22`，工作流会选择对应的 Windows 源码。后续版本继续使用通用的 `vX.Y.Z` 标签，请保留当前公钥。
+
 ### 首次配置
 
 Windows 客户端只接受与 `ed25519-public-key.txt` 配对的 Ed25519 签名。请从受信任的备份取得原 Windows 更新私钥。不要用 Mac 的 Sparkle 密钥或临时生成的新密钥替代。丢失原私钥时，现有客户端无法直接信任新密钥，需要另行安排用户手动安装带新公钥的版本。
