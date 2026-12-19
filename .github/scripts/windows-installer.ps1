@@ -29,6 +29,19 @@ $report = Get-Content "$install/local-agent/manifest.json" -Raw | ConvertFrom-Js
 if ($report.arch -ne 'x64' -or !$report.checks.node -or !$report.checks.office -or !$report.checks.isolation) {
     throw 'Local runtime verification failed'
 }
+$client = Start-Process "$install/ReadyAgent.exe" -WorkingDirectory $install -PassThru
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        Start-Sleep -Milliseconds 500
+        $client.Refresh()
+        if ($client.HasExited) { throw "Installed client exited with code $($client.ExitCode)" }
+    } until ($client.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -ge $deadline)
+    if ($client.MainWindowHandle -eq 0 -or !$client.Responding) { throw 'No responsive ReadyAgent window' }
+} finally {
+    if (!$client.HasExited) { $client.Kill($true) }
+    $client.Dispose()
+}
 $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $name" | Set-Content (Join-Path $output 'SHA256SUMS') -Encoding ascii
-"Windows x64 install and bridge checks passed. SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+"$hash  $name`n" | Set-Content (Join-Path $output 'SHA256SUMS') -Encoding ascii -NoNewline
+"Windows x64 install, launch and bridge checks passed. SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY

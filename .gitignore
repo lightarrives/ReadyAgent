@@ -1,3 +1,7 @@
+# Windows update signing material belongs outside this repository.
+windows-update.pem
+windows-update*.key
+
 # Generated local coding bridge dependencies; prepare with go mod vendor.
 /apps/readyagent-local-bridge/vendor/
 

@@ -10,15 +10,43 @@ on:
         description: 'Existing ReadyAgent tag, e.g. v1.0.22'
         required: true
         type: string
+      publish:
+        description: 'Sign the update and publish to the existing stable GitHub Release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  installer:
+  # Only main can use the signing environment. Release events run on the tag.
+  request:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'release' && !github.event.release.prerelease)
+      github.repository == 'lightarrives/ReadyAgent' &&
+      github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Request a signed build from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt; then
+            if grep -Fxq "ReadyAgent_${TAG#v}_windows_x64.exe" assets.txt; then exit 0; fi
+          else
+            exit 1
+          fi
+          gh workflow run windows-installer.yml -R "$GITHUB_REPOSITORY" --ref main -f "tag=$TAG" -f publish=true
+
+  installer:
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # The locked webview and audio plugins require VS 2022 experimental/coroutine.
     runs-on: windows-2022
     timeout-minutes: 50
@@ -57,6 +85,7 @@ jobs:
               "v$($Matches[1])" -cne $env:RELEASE_TAG) { throw 'Version/tag mismatch' }
           $commit = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve source' }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
           "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
           "build=$($Matches[2])" >> $env:GITHUB_OUTPUT
           "ReadyAgent $env:RELEASE_TAG+$($Matches[2]) • $commit" >> $env:GITHUB_STEP_SUMMARY
@@ -90,8 +119,9 @@ jobs:
           VERSION: ${{ steps.source.outputs.version }}
           BUILD_NUMBER: ${{ steps.source.outputs.build }}
         run: ./ci/.github/scripts/windows-installer.ps1
-      # Signing keys stay on the Windows release machine. No publishing token.
-      - name: Upload verified test installer and SHA-256
+      # This job has neither the signing key nor a publishing token.
+      - name: Upload verified installer and SHA-256
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ReadyAgent_${{ steps.source.outputs.version }}_windows_x64
@@ -101,3 +131,52 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  publish:
+    needs: installer
+    if: >-
+      github.repository == 'lightarrives/ReadyAgent' &&
+      github.ref == 'refs/heads/main' && inputs.publish
+    environment: windows-release
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      SOURCE_COMMIT: ${{ needs.installer.outputs.commit }}
+      ARTIFACT_ID: ${{ needs.installer.outputs.artifact }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: windows-publish-${{ inputs.tag }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # Never execute the product, the tag's scripts or the artifact with write access.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/scripts
+            apps/readyagent-app/scripts
+            apps/readyagent-app/windows/packaging
+          persist-credentials: false
+      - name: Verify release, tag and installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/publish-windows.py prepare
+      - name: Sign with the existing Windows update key
+        env:
+          WINDOWS_UPDATE_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_PRIVATE_KEY }}
+        run: |
+          set +x
+          if [[ -z "$WINDOWS_UPDATE_PRIVATE_KEY" ]]; then
+            echo "::error::Missing WINDOWS_UPDATE_PRIVATE_KEY in windows-release. No assets published."
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$WINDOWS_UPDATE_PRIVATE_KEY" > "$key"
+          unset WINDOWS_UPDATE_PRIVATE_KEY
+          node apps/readyagent-app/scripts/community_update_feed.mjs "output/ReadyAgent_${RELEASE_TAG#v}_windows_x64.exe" "$key"
+      - name: Publish installer, checksum and signed appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/publish-windows.py publish
