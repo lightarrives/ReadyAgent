@@ -20,6 +20,12 @@ $version = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)
 if ($version -ne $env:VERSION -or $info.FilePrivatePart -ne [int]$env:BUILD_NUMBER) {
     throw "Unexpected installed application version: $version+$($info.FilePrivatePart)"
 }
+$publicKey = (Get-Content "$app/windows/packaging/ed25519-public-key.txt" -Raw).Trim()
+$binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$install/ReadyAgent.exe"))
+if ([Convert]::FromBase64String($publicKey).Length -ne 32 -or !$binary.Contains($publicKey)) {
+    throw 'Windows update public key missing from installed client'
+}
+"Verified installed Windows update public key." >> $env:GITHUB_STEP_SUMMARY
 foreach ($part in 'WinSparkle.dll','WebView2Loader.dll','local-agent/node/node.exe','local-agent/community-runtime/dist/desktop/community.js') {
     if (!(Test-Path -LiteralPath "$install/$part" -PathType Leaf)) { throw "Missing $part" }
 }
