@@ -1,0 +1,94 @@
+name: Windows x64 installer
+run-name: Windows x64 • ${{ inputs.tag || github.event.release.tag_name }}
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing ReadyAgent tag, e.g. v1.0.22'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && !github.event.release.prerelease)
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+            throw 'Expected a stable vX.Y.Z tag'
+          }
+
+      # Keep CI fixes independent of the source tag when rebuilding older versions.
+      - name: Check out packaging scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Check out application at the exact tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Check application version
+        id: source
+        shell: pwsh
+        working-directory: src
+        run: |
+          $manifest = Get-Content apps/readyagent-app/pubspec.yaml -Raw
+          if ($manifest -cnotmatch '(?m)^version: (\d+\.\d+\.\d+)\+([1-9]\d*)\s*$' -or
+              "v$($Matches[1])" -cne $env:RELEASE_TAG) { throw 'Version/tag mismatch' }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve source' }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "build=$($Matches[2])" >> $env:GITHUB_OUTPUT
+          "ReadyAgent $env:RELEASE_TAG+$($Matches[2]) • $commit" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/apps/readyagent-local-bridge/go.mod
+          cache: false
+      - name: Prepare Windows build tools
+        shell: pwsh
+        run: ./ci/.github/scripts/windows-tools.ps1
+      - name: Build Windows release
+        working-directory: src/apps/readyagent-app
+        shell: pwsh
+        run: |
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency resolution failed' }
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+      - name: Package, install and verify
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          BUILD_NUMBER: ${{ steps.source.outputs.build }}
+        run: ./ci/.github/scripts/windows-installer.ps1
+      # Signing keys stay on the Windows release machine. No publishing token.
+      - name: Upload verified test installer and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ReadyAgent_${{ steps.source.outputs.version }}_windows_x64
+          path: |
+            output/ReadyAgent_${{ steps.source.outputs.version }}_windows_x64.exe
+            output/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
