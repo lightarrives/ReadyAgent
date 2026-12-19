@@ -25,6 +25,8 @@ jobs:
           persist-credentials: false
       - name: Check community materials
         run: python3 .github/scripts/check-community.py .
+      - name: Test Windows update publication with disposable keys
+        run: python3 .github/scripts/test_publish_windows.py
 
   community-runtime:
     runs-on: ubuntu-latest
