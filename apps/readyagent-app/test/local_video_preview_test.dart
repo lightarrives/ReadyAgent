@@ -5,7 +5,7 @@ import 'package:readyagent_client/pages/chat/widgets/file_preview/attachment_pre
 import 'package:readyagent_client/pages/chat/widgets/file_preview/preview_webview_environment.dart';
 
 void main() {
-  group('Windows video preview', () {
+  group('Desktop local video preview', () {
     late Directory directory;
     late AttachmentPreviewLoader loader;
     setUp(() async {
@@ -31,10 +31,15 @@ void main() {
         expect(result?.uri, file.uri);
         expect(result?.length, length);
       }
-      expect(PreviewWebViewEnvironment.videoFileUrl,
-          endsWith('/file_preview/video.html'));
-      expect(PreviewWebViewEnvironment.viewerFileUrl,
-          endsWith('/file_preview/viewer.html'));
+      if (Platform.isWindows) {
+        expect(PreviewWebViewEnvironment.videoFileUrl,
+            endsWith('/file_preview/video.html'));
+        expect(PreviewWebViewEnvironment.viewerFileUrl,
+            endsWith('/file_preview/viewer.html'));
+      } else {
+        expect(PreviewWebViewEnvironment.videoFileUrl, isNull);
+        expect(PreviewWebViewEnvironment.viewerFileUrl, isNull);
+      }
       expect(attachmentPreviewLimit('pdf'), 25 * 1024 * 1024);
       await expectLater(loader.read(video(file.path), 'pdf'), throwsStateError);
     });
@@ -46,6 +51,11 @@ void main() {
         'https://example.org/media.mp4',
         'local-artifact://device/opaque',
         'file://server/share/secret.mp4',
+        'file:///tmp/clip.mp4?query',
+        'file:///tmp/clip.mp4#fragment',
+        '//server/share/secret.mp4',
+        '/api/message-files/test.mp4',
+        '/tmp/example.html',
         r'\\server\share\secret.mp4',
         r'C:\example\content.html',
         r'C:\example\content.txt:video.mp4',
@@ -62,5 +72,5 @@ void main() {
       await file.create();
       await expectLater(loader.localVideo(video(file.path)), throwsStateError);
     });
-  }, skip: !Platform.isWindows);
+  }, skip: !Platform.isWindows && !Platform.isMacOS);
 }

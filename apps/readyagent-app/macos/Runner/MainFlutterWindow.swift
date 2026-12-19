@@ -24,6 +24,11 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    let videoRegistrar = flutterViewController.registrar(forPlugin: "LocalVideoPreview")
+    videoRegistrar.register(
+      LocalVideoPreviewFactory(messenger: flutterViewController.engine.binaryMessenger),
+      withId: LocalVideoPreviewFactory.viewType)
+
     // desktop_drop 0.5 adds its full-window file-drop target above Flutter's
     // rendering view, intercepting clicks even over an embedded WKWebView.
     // Keep it on the Flutter surface, below native platform views added later.

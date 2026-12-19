@@ -85,11 +85,11 @@ class AttachmentPreviewLoader {
     return signed;
   }
 
-  /// WebView2 seeks directly in a local video. Never hand it a cloud URL,
-  /// an opaque artifact reference, or a UNC path.
+  /// AVPlayer and WebView2 seek directly in local files. Keep remote URLs,
+  /// opaque artifact references and network paths on the normal loader.
   Future<({Uri uri, int length})?> localVideo(
       AttachmentPreviewTarget target) async {
-    if (!Platform.isWindows ||
+    if ((!Platform.isWindows && !Platform.isMacOS) ||
         attachmentPreviewFormat(target.name, target.url, target.mime) !=
             'video') {
       return null;
@@ -97,7 +97,7 @@ class AttachmentPreviewLoader {
     final raw = target.url.trim();
     final drivePath = RegExp(r'^[A-Za-z]:[\\/]');
     var path = raw;
-    if (!drivePath.hasMatch(raw)) {
+    if (!(Platform.isWindows ? drivePath.hasMatch(raw) : raw.startsWith('/'))) {
       final uri = Uri.tryParse(raw);
       if (uri == null ||
           uri.scheme != 'file' ||
@@ -106,10 +106,19 @@ class AttachmentPreviewLoader {
           uri.hasFragment) {
         return null;
       }
-      path = uri.toFilePath(windows: true);
+      try {
+        path = uri.toFilePath();
+      } on UnsupportedError {
+        return null;
+      }
     }
-    if (!drivePath.hasMatch(path) ||
-        path.substring(2).contains(':') ||
+    final validPath = Platform.isWindows
+        ? drivePath.hasMatch(path) && !path.substring(2).contains(':')
+        : path.startsWith('/') &&
+            !path.startsWith('//') &&
+            !path.startsWith('/api/');
+    if (!validPath ||
+        path.contains('\x00') ||
         !RegExp(r'\.(mp4|m4v|mov|webm|ogv)$', caseSensitive: false)
             .hasMatch(path)) {
       return null;

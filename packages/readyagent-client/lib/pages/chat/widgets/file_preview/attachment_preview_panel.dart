@@ -1,6 +1,7 @@
 import 'package:readyagent_client/config/client_assets.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,8 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
   AttachmentPreviewLoader? _loader;
   WebViewEnvironment? _webViewEnvironment;
   String? _html, _payload, _error, _viewerUrl;
+  String? _macVideoPath;
+  static const _videoViewType = 'com.lightarrives.readyagent/local-video';
   int _generation = 0;
   int? _byteLength;
   Brightness? _brightness;
@@ -79,7 +82,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool useWebViewer = false}) async {
     final generation = ++_generation;
     _loadDeadline?.cancel();
     _loadDeadline = Timer(const Duration(minutes: 2), () {
@@ -98,6 +101,7 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
       _byteLength = null;
       _html = null;
       _viewerUrl = null;
+      _macVideoPath = null;
       _payload = null;
       _error = null;
       _rendering = true;
@@ -116,13 +120,17 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
     try {
       final environment = await PreviewWebViewEnvironment.load();
       if (!mounted || generation != _generation) return;
-      final video = await loader.localVideo(widget.target);
+      final video = useWebViewer ? null : await loader.localVideo(widget.target);
       if (!mounted || generation != _generation) return;
       if (video != null) {
         setState(() {
+          _byteLength = video.length;
+          if (Platform.isMacOS) {
+            _macVideoPath = video.uri.toFilePath();
+            return;
+          }
           _webViewEnvironment = environment;
           _viewerUrl = PreviewWebViewEnvironment.videoFileUrl;
-          _byteLength = video.length;
           _payload = jsonEncode({'src': video.uri.toString()});
         });
         return;
@@ -162,6 +170,30 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
         });
       }
     }
+  }
+
+  Future<void> _openMacVideo(int viewId, int generation, String path) async {
+    if (!mounted || generation != _generation) return;
+    var ready = false;
+    try {
+      ready = await MethodChannel('$_videoViewType/$viewId')
+              .invokeMethod<bool>('open', path) ==
+          true;
+    } on PlatformException {
+      // The normal preview can still handle some codecs on small files.
+    } on MissingPluginException {
+      // A host without the native player can use the same fallback.
+    }
+    if (!mounted || generation != _generation) return;
+    if (!ready && _byteLength! <= attachmentPreviewLimit('video')) {
+      await _load(useWebViewer: true);
+      return;
+    }
+    _loadDeadline?.cancel();
+    setState(() {
+      _rendering = false;
+      if (!ready) _error = '无法播放此视频，请检查文件或使用外部播放器';
+    });
   }
 
   Map<String, String> _palette(ColorScheme colors) {
@@ -230,6 +262,15 @@ class _AttachmentPreviewPanelState extends State<AttachmentPreviewPanel> {
                         ])
                       ])))
               : Stack(children: [
+                  if (_macVideoPath case final path?)
+                    Positioned.fill(
+                      child: AppKitView(
+                        key: ValueKey(generation),
+                        viewType: _videoViewType,
+                        onPlatformViewCreated: (id) =>
+                            _openMacVideo(id, generation, path),
+                      ),
+                    ),
                   if (_payload != null)
                     Positioned.fill(
                         child: InAppWebView(
