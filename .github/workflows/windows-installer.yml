@@ -19,7 +19,8 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'release' && !github.event.release.prerelease)
-    runs-on: windows-2025
+    # The locked webview and audio plugins require VS 2022 experimental/coroutine.
+    runs-on: windows-2022
     timeout-minutes: 50
     env:
       RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -64,6 +65,14 @@ jobs:
         with:
           go-version-file: src/apps/readyagent-local-bridge/go.mod
           cache: false
+      - name: Prepare locked Go dependencies for the local bridge
+        working-directory: src/apps/readyagent-local-bridge
+        shell: pwsh
+        run: |
+          go mod vendor
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot vendor bridge dependencies' }
+          git diff --exit-code --quiet -- go.mod go.sum
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge dependency lock changed' }
       - name: Prepare Windows build tools
         shell: pwsh
         run: ./ci/.github/scripts/windows-tools.ps1
