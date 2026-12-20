@@ -83,6 +83,15 @@ void main() {
         provider, 'rev1', 'https://example.test');
     expect(menu.models.keys, ['claude-opus-5-5', 'claude-haiku-4-5-20251001']);
     expect(menu.defaultModel, 'claude-opus-5-5');
+    for (final vendor in LocalCodingVendor.profileVendors) {
+      final active = EmployeeModelCatalog.fromProvider(vendor, provider,
+          'new', 'https://example.test', available: {'claude-haiku-4-5-20251001', 'claude-old'});
+      expect(active.models.keys, ['claude-haiku-4-5-20251001']);
+      expect(active.resolve((source: active.source, id: 'claude-opus-5-5', label: 'old')),
+          'claude-haiku-4-5-20251001');
+      expect(EmployeeModelCatalog.fromProvider(vendor, provider,
+          'new', 'https://example.test', available: {}).models, isEmpty);
+    }
     expect(menu.claudeService, (providerId: 'bee', baseUrl: 'https://example.test'));
     expect(menu.contains((source: 'claude:cli', id: 'claude-opus-5-5', label: 'Opus')), isFalse);
     final other = EmployeeModelCatalog.fromProvider(LocalCodingVendor.claude,

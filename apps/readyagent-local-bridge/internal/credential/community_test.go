@@ -14,6 +14,14 @@ func TestDesktopModelDiscoveryUsesTheAppliedProfileKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{"key-one", "key-two", ""} {
+		check, err := m.Settings(ctx, BYOKSettings{TargetID: TargetClaudeCLI, APIKey: key})
+		if err != nil || check.ProfileVersion != first.ProfileVersion ||
+			(check.KeyMatches == nil) != (key == "") ||
+			(check.KeyMatches != nil && *check.KeyMatches != (key == settings.APIKey)) {
+			t.Fatal("read-only key comparison or revision failed")
+		}
+	}
 	settings.APIKey = "key-two"
 	second, err := m.Settings(ctx, settings)
 	if err != nil {

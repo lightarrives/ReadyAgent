@@ -1588,7 +1588,7 @@ void main() {
     expect(find.text('修复配置'), findsNothing);
   });
 
-  testWidgets('Claude 命令行连接失败时只恢复桌面端配置', (tester) async {
+  testWidgets('Claude 恢复官方账号时同时恢复受管命令行和桌面端', (tester) async {
     var restored = false;
     final service = _FakeOperations(
       inspect: () async => restored
@@ -1638,11 +1638,11 @@ void main() {
 
     await _chooseService(tester, LocalCodingVendor.claude, 'Claude 官方账号');
     await tester.pumpAndSettle();
-    expect(find.textContaining('将按切换时的备份恢复 Claude 桌面端 原有配置'), findsOneWidget);
+    expect(find.textContaining('将按切换时的备份恢复 Claude Code、Claude 桌面端 原有配置'), findsOneWidget);
     await tester.tap(find.text('恢复'));
     await tester.pumpAndSettle();
 
-    expect(service.restoredTargets, [LocalCodingTarget.claudeDesktop]);
+    expect(service.restoredTargets, [LocalCodingTarget.claudeCli, LocalCodingTarget.claudeDesktop]);
     expect(find.text('Claude 官方账号'), findsOneWidget);
     expect(service.inspectCalls, greaterThan(1));
     expect(find.text('需要处理'), findsNothing);

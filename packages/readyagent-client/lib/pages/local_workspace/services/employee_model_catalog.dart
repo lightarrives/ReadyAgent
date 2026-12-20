@@ -2,6 +2,8 @@ import '../../local_coding_tools/models/local_coding_models.dart';
 import '../../local_coding_tools/services/local_coding_bridge_client.dart';
 import '../../local_coding_tools/services/local_coding_model_provider.dart';
 import '../../model_service/models/ai_provider_config.dart';
+import '../../model_service/models/ai_endpoint_type.dart';
+import '../../model_service/services/provider_model_fetcher.dart';
 import '../../model_service/services/model_catalog_loader.dart';
 import '../../model_service/services/model_modality_classifier.dart';
 import '../../model_service/services/model_service_store.dart';
@@ -29,7 +31,7 @@ class EmployeeModelCatalog {
       choice.source == source && models.containsKey(choice.id);
 
   static Future<EmployeeModelCatalog> load(String engine) async {
-    final managed = await managedCatalog(engine);
+    final managed = await managedCatalog(engine, refresh: true);
     if (managed != null) return managed;
     final menu = await CommunityRuntime.officialModels(engine);
     return EmployeeModelCatalog('$engine:cli', menu.models);
@@ -60,10 +62,11 @@ class EmployeeModelCatalog {
     return (baseUrl: service.baseUrl, apiKey: key);
   }
 
-  static Future<EmployeeModelCatalog?> managedCatalog(String engine) async {
+  static Future<EmployeeModelCatalog?> managedCatalog(String engine,
+      {bool refresh = false}) async {
     final vendor = LocalCodingVendor.values.byName(engine);
     try {
-      return await _readManaged(vendor);
+      return await _readManaged(vendor, refresh);
     } on LocalCodingBridgeException catch (error) {
       throw LocalModelException(error.userMessage);
     }
@@ -71,6 +74,7 @@ class EmployeeModelCatalog {
 
   static Future<EmployeeModelCatalog?> _readManaged(
     LocalCodingVendor vendor,
+    bool refresh,
   ) async {
     final session = await ProcessLocalCodingBridgeSessionFactory().open();
     late final Map<String, dynamic> info;
@@ -99,29 +103,71 @@ class EmployeeModelCatalog {
       if (info['key_configured'] != true) {
         throw const LocalModelException('所选模型服务缺少 API Key，请在本地开发工具中重新应用服务。');
       }
+      final revision = info['profile_version'] as String? ?? '';
+      final provider = matchLocalCodingModelProvider(
+        vendor,
+        revision,
+        info,
+        await const ModelCatalogLoader().load(),
+        await const ModelServiceStore().loadProviders(),
+      );
+      if (provider == null) {
+        throw const LocalModelException('无法匹配当前模型服务，请在本地开发工具中重新选择服务');
+      }
+      final base = info['base_url'] as String;
+      Set<String>? available;
+      if (provider.catalogId == 'beebridge') {
+        final key = await const ModelServiceStore().getApiKey(provider.id);
+        if (key == null || key.trim().isEmpty || !provider.keyVerified) {
+          throw const LocalModelException('请在模型服务中检查蜂桥密钥');
+        }
+        final target = vendor.cliTarget;
+        final check = await session.byokSettings(target: target, apiKey: key);
+        if (check['profile_version'] != revision ||
+            check['key_matches'] == false) {
+          throw const LocalModelException('蜂桥密钥已更改，请打开本地开发工具自动同步');
+        }
+        // Only a complete response may replace this profile's last good list.
+        // Opening the menu refreshes it; ordinary sends reuse the same result.
+        final saved = _visible[vendor];
+        final cached = saved?.revision == revision ? saved : null;
+        available = cached?.ids ??
+            (info['desktop_models'] as List?)?.whereType<String>().toSet();
+        if (refresh ||
+            cached == null ||
+            DateTime.now().difference(cached.at) >=
+                const Duration(minutes: 5)) {
+          final result = await const ProviderModelFetcher().fetch(
+            endpointType: AiEndpointType.anthropicMessages,
+            baseUrl: base,
+            apiKey: key,
+            customHeaders: {'Authorization': 'Bearer $key'},
+          ).timeout(const Duration(seconds: 4),
+              onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
+          if (result.ok) {
+            available = result.models.map((m) => m.modelId).toSet();
+            _visible[vendor] =
+                (revision: revision, ids: available, at: DateTime.now());
+          }
+        }
+      }
+      return fromProvider(vendor, provider, revision, base,
+          available: available);
     } finally {
       await session.close();
     }
-    final revision = info['profile_version'] as String? ?? '';
-    final provider = matchLocalCodingModelProvider(
-      vendor,
-      revision,
-      info,
-      await const ModelCatalogLoader().load(),
-      await const ModelServiceStore().loadProviders(),
-    );
-    if (provider == null) {
-      throw const LocalModelException('无法匹配当前模型服务，请在本地开发工具中重新选择服务');
-    }
-    return fromProvider(vendor, provider, revision, info['base_url'] as String);
   }
+
+  static final _visible =
+      <LocalCodingVendor, ({String revision, Set<String> ids, DateTime at})>{};
 
   static EmployeeModelCatalog fromProvider(
     LocalCodingVendor vendor,
     AiProviderConfig provider,
     String revision,
-    String baseUrl,
-  ) {
+    String baseUrl, {
+    Set<String>? available,
+  }) {
     // BeeBridge's account catalogue spans several model families. Its Claude
     // Desktop picker exposes the Claude family, including dated versions.
     final claude = vendor == LocalCodingVendor.claude;
@@ -131,8 +177,8 @@ class EmployeeModelCatalog {
         if (m.enabled &&
             m.modelId.isNotEmpty &&
             classifyModelId(m.modelId) == ModelModality.text &&
-            (!claudeFamilyOnly ||
-                m.modelId.split('/').last.toLowerCase().startsWith('claude-')))
+            (available == null || available.contains(m.modelId)) &&
+            (!claudeFamilyOnly || isClaudeModelId(m.modelId)))
           m.modelId: m.displayName.trim().isEmpty ? m.modelId : m.displayName,
     };
     return EmployeeModelCatalog(

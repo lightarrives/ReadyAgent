@@ -148,6 +148,39 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
           continue;
         }
         final row = _VendorCard._rowView(latest, target, latest.batchFor(vendor));
+        if (latest.snapshot.supportedMethods.contains('byok.settings') &&
+            row.config.globalSwitched && row.config.switchedToReadyAgent &&
+            !row.config.globalDrifted && !row.config.pathUnsafe &&
+            !row.config.policyConflict && row.installed && !row.tool.versionTooOld) {
+          try {
+            await ModelServiceUsage.change('engine:${vendor.name}', () async {
+              final operations = ref.read(localCodingToolsServiceProvider);
+              final changed = await syncBeeBridgeKey(
+                vendor: vendor,
+                apply: (target) async {
+                  await operations.switchToReadyAgent(target);
+                },
+                revision: latest.snapshot.expectedProfileVersions[target] ?? '',
+                store: ref.read(modelServiceStoreProvider),
+                sessionFactory: widget.apiSettingsSessionFactory ??
+                    ProcessLocalCodingBridgeSessionFactory(),
+              );
+              if (changed && mounted) {
+                ref.invalidate(_toolServiceInfoProvider);
+                await notifier.refreshQuiet();
+                if (mounted) {
+                  await notifier.recheckVendor(vendor,
+                      formFactor: LocalCodingFormFactor.desktop);
+                }
+              }
+            });
+          } on ModelServiceBusy {
+            // An in-flight employee owns its original credentials.
+          } catch (_) {
+            if (mounted) BotToast.showText(text: '蜂桥密钥同步失败，请在本地开发工具重新选择服务');
+          }
+          if (!mounted) return;
+        }
         final code = row._verifyFailure?.code ?? '';
         final retryLocal = row.state == _RowState.needsAttention &&
             row.config.switchedToReadyAgent && !row.config.globalDrifted &&
@@ -1144,7 +1177,13 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   List<_RowView> get _switchedRows =>
       rows.where((r) => r.switchedToReadyAgent).toList();
   List<_RowView> get _restorableRows =>
-      rows.where((r) => r.restorable).toList();
+      [
+        if (widget.cli case final cli? when vendor == LocalCodingVendor.claude &&
+            cli.config.globalSwitched && cli.config.switchedToReadyAgent &&
+            !cli.config.globalDrifted && !cli.config.policyConflict && !cli.config.pathUnsafe &&
+            !rows.any((row) => row.target == cli.target)) cli,
+        ...rows.where((r) => r.restorable),
+      ];
   List<_RowView> get _attentionRows =>
       rows.where((r) => r.needsRepair).toList();
   List<_RowView> get _connectionIssues => [

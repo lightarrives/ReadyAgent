@@ -9,7 +9,36 @@ import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_m
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_model_config.dart';
 import 'package:readyagent_client/pages/model_service/services/model_service_store.dart';
-import 'local_coding_api_settings_test.dart' show FakeFactory;
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
+import 'local_coding_api_settings_test.dart' show FakeFactory, FakeSession;
+
+class _BeeFactory implements LocalCodingBridgeSessionFactory {
+  final session = _BeeSession();
+  @override
+  Future<LocalCodingBridgeSession> open() async => session;
+}
+
+class _BeeSession extends FakeSession {
+  String stored = 'stale';
+  @override
+  Future<LocalCodingConfigurationStatus> configurationStatus(LocalCodingTarget target) async =>
+      LocalCodingConfigurationStatus(target: target, state: LocalCodingConfigurationState.notConfigured,
+          verificationLevel: 'l2', nextActions: const [], globalSwitched: true,
+          currentService: LocalCodingCurrentService.readyagent);
+
+  @override
+  Future<Map<String, dynamic>> byokSettings({required LocalCodingTarget target,
+    String? baseUrl, String? model, List<String>? desktopModels, String? apiKey,
+    bool save = false, bool delete = false}) async {
+    if (save) {
+      expect(baseUrl, 'https://api.beeaicloud.com');
+      stored = apiKey!;
+      saved = {'model': model};
+    }
+    return {'profile_version': 'rev', 'model': 'claude-opus', 'base_url': 'https://api.beeaicloud.com',
+      'key_configured': true, if (apiKey != null) 'key_matches': apiKey == stored};
+  }
+}
 
 class _LoopbackHttp extends HttpOverrides {}
 
@@ -35,6 +64,27 @@ class _Store extends ModelServiceStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('蜂桥只同步已验证且匹配当前版本的密钥，重复检测不重写', () async {
+    final factory = _BeeFactory();
+    final store = _Store()..provider = const AiProviderConfig(
+        id: 'bee', catalogId: 'beebridge', name: '蜂桥', enabled: true,
+        keyVerified: true, baseUrl: 'https://api.beeaicloud.com/v1',
+        models: [AiModelConfig(id: 'm', modelId: 'claude-opus', displayName: 'Opus')]);
+    final applied = <LocalCodingTarget>[];
+    Future<bool> sync(String revision) => syncBeeBridgeKey(vendor: LocalCodingVendor.claude,
+        apply: (target) async => applied.add(target),
+        revision: revision, store: store, sessionFactory: factory);
+    expect(await sync('different'), isFalse);
+    expect(factory.session.saved, isNull);
+    expect(await sync('rev'), isTrue);
+    expect(factory.session.stored, store.key);
+    expect(applied, [LocalCodingTarget.claudeDesktop, LocalCodingTarget.claudeCli]);
+    applied.clear();
+    factory.session.saved = null;
+    expect(await sync('rev'), isFalse);
+    expect(applied, isEmpty);
+    expect(factory.session.saved, isNull);
+  });
   for (final existing in [false, true]) {
     test('自动选择模型：保留已有模型=$existing', () async {
       final factory = FakeFactory();

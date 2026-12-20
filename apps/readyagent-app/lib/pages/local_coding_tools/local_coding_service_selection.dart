@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -58,6 +59,54 @@ List<String>? localCodingDesktopModels(
   return [if (ids.remove(selected)) selected, ...ids];
 }
 
+/// Repair only an unambiguous, verified BeeBridge profile that is still
+/// managed. The caller holds the engine lock. Never infer a switch from a URL.
+Future<bool> syncBeeBridgeKey({
+  required LocalCodingVendor vendor,
+  required String revision,
+  required Future<void> Function(LocalCodingTarget) apply,
+  required ModelServiceStore store,
+  required LocalCodingBridgeSessionFactory sessionFactory,
+}) async {
+  if (revision.isEmpty) return false;
+  final session = await sessionFactory.open();
+  late final String id;
+  var managedCli = false;
+  try {
+    final target = vendor.cliTarget;
+    final info = await session.byokSettings(target: target);
+    final catalog = await const ModelCatalogLoader().load();
+    final provider = matchLocalCodingModelProvider(
+        vendor, revision, info, catalog, await store.loadProviders());
+    if (provider == null || provider.catalogId != 'beebridge' ||
+        !localCodingServiceAvailable(vendor, catalog, provider) ||
+        (vendor == LocalCodingVendor.claude && catalog.needsClaudeProbe(provider))) {
+      return false;
+    }
+    if (vendor == LocalCodingVendor.claude) {
+      final cli = await session.configurationStatus(target);
+      managedCli = cli.globalSwitched && cli.switchedToReadyAgent &&
+          !cli.globalDrifted && !cli.pathUnsafe && !cli.policyConflict;
+    }
+    id = provider.id;
+    final key = await store.getApiKey(id);
+    if (key == null || key.trim().isEmpty) return false;
+    final check = await session.byokSettings(target: target, apiKey: key);
+    if (check['profile_version'] != revision || check['key_matches'] != false) {
+      return false;
+    }
+  } finally {
+    await session.close();
+  }
+  await prepareLocalCodingService(vendor: vendor, providerId: id, store: store,
+      sessionFactory: sessionFactory, repairRevision: revision);
+  // A saved key creates a new profile revision. Quiet reconciliation can
+  // repair drift within a revision but intentionally rejects a new one.
+  await apply(vendor.desktopTarget);
+  if (managedCli) await apply(vendor.cliTarget);
+  return true;
+}
+
 /// Prepare credentials from the selected service without a second picker.
 /// Retain its previously selected model, otherwise use its first enabled text model.
 Future<String> prepareLocalCodingService({
@@ -67,6 +116,7 @@ Future<String> prepareLocalCodingService({
   required LocalCodingBridgeSessionFactory sessionFactory,
   ({String url, String modelId, String id})? selection,
   ({String version, String revision})? cliSwitch,
+  String? repairRevision,
 }) async {
   final providers = await store.loadProviders();
   final provider =
@@ -113,6 +163,10 @@ Future<String> prepareLocalCodingService({
   final session = await sessionFactory.open();
   try {
     final previous = await session.byokSettings(target: vendor.cliTarget);
+    if (repairRevision != null && (previous['profile_version'] != repairRevision ||
+        previous['base_url'] != url || provider.catalogId != 'beebridge' || probe)) {
+      throw const LocalCodingServiceSelectionException('服务配置已变化，请重新检测');
+    }
     // Prefer a Claude model even if an unrelated model was configured first.
     final candidates =
         claude && claudeModels.isNotEmpty ? claudeModels : models;
@@ -136,7 +190,8 @@ Future<String> prepareLocalCodingService({
     // A saved provider can still list retired models. On an automatic choice
     // prefer the same family, restricted to models the user already enabled.
     var desktopModels = localCodingDesktopModels(vendor, provider, model.modelId);
-    final discover = claude && selection == null && claudeModels.isNotEmpty;
+    final discover = selection == null && (claude
+        ? claudeModels.isNotEmpty : provider.catalogId == 'beebridge');
     if (discover) {
       final result = await const ProviderModelFetcher().fetch(
         endpointType: AiEndpointType.anthropicMessages,
@@ -147,10 +202,10 @@ Future<String> prepareLocalCodingService({
           onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
       if (result.ok) {
         final visible = result.models.map((m) => m.modelId).toSet();
-        final available = claudeModels.where((m) => visible.contains(m.modelId));
+        final available = candidates.where((m) => visible.contains(m.modelId));
         if (available.isEmpty) {
           throw LocalCodingServiceSelectionException(
-              '${provider.name} 当前密钥无法使用已启用的 Claude 模型，请在「模型服务」刷新模型列表后重新选择');
+              '${provider.name} 当前密钥无法使用已启用的 ${claude ? 'Claude ' : ''}模型，请在「模型服务」刷新模型列表后重新选择');
         }
         if (!visible.contains(model.modelId)) {
           final family = RegExp(r'claude-(haiku|sonnet|opus|fable)', caseSensitive: false)
@@ -176,6 +231,15 @@ Future<String> prepareLocalCodingService({
           !current.models.any((m) => m.enabled && m.modelId == selected.modelId) ||
           await store.getApiKey(providerId) != apiKey) {
         throw const LocalCodingServiceSelectionException('检测期间模型服务配置已变化，请重新选择');
+      }
+    }
+    if (repairRevision != null) {
+      final status = await session.configurationStatus(vendor.desktopTarget);
+      final latest = await session.byokSettings(target: vendor.cliTarget);
+      if (!status.globalSwitched || !status.switchedToReadyAgent ||
+          status.globalDrifted || status.pathUnsafe || status.policyConflict ||
+          latest['profile_version'] != repairRevision) {
+        throw const LocalCodingServiceSelectionException('服务配置已变化，请重新检测');
       }
     }
     final saved = await session.byokSettings(

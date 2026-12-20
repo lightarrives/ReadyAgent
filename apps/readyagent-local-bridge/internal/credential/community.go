@@ -26,6 +26,7 @@ type BYOKSettings struct {
 	Delete        bool     `json:"delete,omitempty"`
 }
 type BYOKInfo struct {
+	KeyMatches     *bool    `json:"key_matches,omitempty"`
 	DesktopModels  []string `json:"desktop_models,omitempty"`
 	ProfileVersion string   `json:"profile_version"`
 	BaseURL        string   `json:"base_url"`
@@ -157,7 +158,14 @@ func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKIn
 	if err != nil {
 		return BYOKInfo{}, ErrKeychainUnavailable
 	}
-	return BYOKInfo{ProfileVersion: stored.Revision, BaseURL: stored.BaseURL, Model: stored.Model, DesktopModels: stored.DesktopModels, KeyConfigured: stored.APIKey != ""}, nil
+	// A read may compare the verified provider key without disclosing the
+	// stored credential or changing the revision used by active sessions.
+	var matches *bool
+	if !v.Save && v.APIKey != "" {
+		same := stored.APIKey == v.APIKey
+		matches = &same
+	}
+	return BYOKInfo{KeyMatches: matches, ProfileVersion: stored.Revision, BaseURL: stored.BaseURL, Model: stored.Model, DesktopModels: stored.DesktopModels, KeyConfigured: stored.APIKey != ""}, nil
 }
 
 // KeyForProfile reads the key and its destination in one snapshot, so a concurrent
