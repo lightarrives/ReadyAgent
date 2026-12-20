@@ -69,12 +69,11 @@ jobs:
           path: ci
           sparse-checkout: .github/scripts
           persist-credentials: false
-      # The existing Mac v1.0.22 tag predates the Windows update key rotation.
-      - name: Check out Windows source at the exact tag
+      - name: Check out application at the exact tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src
-          ref: refs/tags/${{ inputs.tag == 'v1.0.22' && 'v1.0.22-windows' || inputs.tag }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - name: Check application version
         id: source

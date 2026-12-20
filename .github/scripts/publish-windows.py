@@ -64,10 +64,8 @@ def prepare(tag, commit, filename):
 def main():
     tag, commit = os.environ["RELEASE_TAG"], os.environ["SOURCE_COMMIT"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Invalid tag")
-    # The existing Mac release predates the Windows-only signing key change.
-    source_tag = "v1.0.22-windows" if tag == "v1.0.22" else tag
     require(re.fullmatch(r"[0-9a-f]{40}", commit)
-            and api(f"commits/refs/tags/{source_tag}")["sha"] == commit, "Tag moved")
+            and api(f"commits/refs/tags/{tag}")["sha"] == commit, "Tag moved")
     release = api(f"releases/tags/{tag}")
     require(release["tag_name"] == tag and not any(release.get(k) for k in
             ("draft", "prerelease", "immutable")), "Expected an editable, published stable release")
