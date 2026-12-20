@@ -3,6 +3,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,21 @@ TAG = "v1.2.3"
 COMMIT = "a" * 40
 FILENAME = "ReadyAgent_1.2.3_windows_x64.exe"
 EXE = b"MZ fixture only"
+MAC = """## 下载 ReadyAgent 1.2.3
+
+| 平台 | 架构 | 安装包 | 大小 |
+| --- | --- | --- | ---: |
+| macOS | Apple Silicon（M 系列） | [下载 DMG](arm64.dmg) | 118.87 MiB |
+| macOS | Intel（x64） | [下载 DMG](intel.dmg) | 129.11 MiB |
+
+下载后可用 [SHA-256 校验文件](SHA256SUMS) 核对。
+
+## macOS 更新
+
+- 仅适用于 Mac 的功能。
+
+[查看本次发布的源码](source)
+"""
 
 
 class PublishTests(unittest.TestCase):
@@ -32,6 +48,7 @@ class PublishTests(unittest.TestCase):
                                      ARTIFACT_ID="91", GITHUB_RUN_ID="57"))
         self.enterContext(patch.object(publisher, "api", self.api))
         self.assets = []
+        self.body = MAC
         self.commit = COMMIT
         self.run_id = 57
         self.zip = io.BytesIO()
@@ -59,7 +76,17 @@ class PublishTests(unittest.TestCase):
         if path.startswith("commits/"):
             return {"sha": self.commit}
         if path.startswith("releases/"):
-            return {"tag_name": TAG, "assets": list(self.assets), "id": 33}
+            return {"tag_name": TAG, "assets": list(self.assets), "id": 33, "body": self.body}
+        if path == f"contents/CHANGELOG.md?ref={COMMIT}":
+            return {"content": base64.b64encode("""## ReadyAgent 1.2.30
+### Windows 更新
+- 其他版本。
+## ReadyAgent 1.2.3
+### Windows 更新
+- 自动同步蜂桥密钥。
+### macOS 更新
+- 其他平台。
+""".encode())}
         if path.startswith("contents/"):
             data = publisher.PUBLIC.read_bytes() if str(publisher.PUBLIC) in path else b"version: 1.2.3+12301\n"
             return {"content": base64.b64encode(data)}
@@ -85,7 +112,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(item.findtext("{*}version"), "12301")
         self.assertTrue(item.find("enclosure").get("url").endswith(f"/{TAG}/{FILENAME}"))
 
-        def upload(args, check):
+        edits = []
+
+        def upload(args, check, **kwargs):
+            if args[1] == "api":
+                self.assertEqual(args[2:5], ["--method", "PATCH", "repos/{owner}/{repo}/releases/33"])
+                self.assertEqual([a["name"] for a in self.assets], [publisher.SUMS, FILENAME, publisher.FEED])
+                payload = json.loads(kwargs["input"])
+                self.assertEqual(list(payload), ["body"])
+                edits.append(payload)
+                self.body = payload["body"]
+                return
             path = Path(args[-1])
             self.assertEqual(args[:-1], ["gh", "release", "upload", TAG])
             self.assets.append({"name": path.name, "digest": publisher.digest(path.read_bytes()),
@@ -94,10 +131,58 @@ class PublishTests(unittest.TestCase):
         with patch.object(subprocess, "run", upload):
             self.invoke("publish")
             self.invoke("publish")
+            self.assertEqual(len(edits), 1)
+            self.assertIn(f"| Windows | x64 | [下载 EXE]({publisher.REPO}/releases/download/{TAG}/{FILENAME}) | 0.00 MiB |", self.body)
+            self.assertIn("## Windows 更新\n\n- 自动同步蜂桥密钥。", self.body)
+            self.assertIn("构建号为 12301，支持普通升级", self.body)
+            self.assertIn(f"/commit/{COMMIT}", self.body)
+            self.assertIn(f"/{TAG}/{publisher.FEED}", self.body)
+            self.assertIn(hashlib.sha256(EXE).hexdigest(), self.body)
+            self.assertNotIn("其他", self.body)
+            self.assertEqual(self.body.split("## macOS 更新")[1], MAC.split("## macOS 更新")[1])
+            self.assertLess(self.body.index("| Windows"), self.body.index("| macOS"))
             self.assertEqual([a["name"] for a in self.assets], [publisher.SUMS, FILENAME, publisher.FEED])
             self.assets[-1]["digest"] = "different"
             with self.assertRaisesRegex(SystemExit, "Refusing"):
                 self.invoke("publish")
+
+    def test_existing_windows_notes_and_legacy_table(self):
+        self.invoke("prepare")
+        self.assertEqual(self.sign().returncode, 0)
+        body = ("| 平台 | 架构 | 安装包 |\n| --- | --- | --- |\n"
+                "| Windows | x64 | outdated |\n| macOS | Intel | DMG |\n\n"
+                "## Windows 更新\n\n- 保留手写内容。\n\n## macOS 更新\n\n原文。\n").replace("\n", "\r\n")
+        def merge(text):
+            return publisher.windows_notes(text, TAG, COMMIT, FILENAME, hashlib.sha256(EXE).hexdigest())
+
+        notes = merge(body)
+        self.assertEqual(merge(notes), notes)
+        self.assertIn("下载 EXE（0.00 MB）", notes)
+        self.assertEqual(notes.count("| Windows |"), 1)
+        self.assertNotIn("outdated", notes)
+        self.assertNotIn("蜂桥", notes)
+        self.assertIn("- 保留手写内容。", notes)
+        self.assertTrue(notes.endswith("## macOS 更新\r\n\r\n原文。\r\n"))
+        with patch.object(publisher, "source", return_value=b""):
+            blank = merge("")
+            self.assertEqual(merge(blank), blank)
+            self.assertIn("可在 ReadyAgent 侧栏", blank)
+
+    def test_no_overwrite_on_concurrent_edit_or_missing_asset(self):
+        self.invoke("prepare")
+        self.assertEqual(self.sign().returncode, 0)
+        expected = {name: publisher.digest((publisher.OUT / name).read_bytes())
+                    for name in [publisher.SUMS, FILENAME, publisher.FEED]}
+        with patch.object(subprocess, "run") as write:
+            with self.assertRaisesRegex(SystemExit, "assets changed"):
+                publisher.update_notes(33, TAG, COMMIT, FILENAME, expected)
+            self.assets = [dict(name=k, state="uploaded", digest=v) for k, v in expected.items()]
+            release = self.api("releases/33")
+            with patch.object(publisher, "api", side_effect=[release, dict(release, body="edited")]), \
+                    patch.object(publisher, "windows_changes", return_value="- Windows"), \
+                    self.assertRaisesRegex(SystemExit, "notes changed"):
+                publisher.update_notes(33, TAG, COMMIT, FILENAME, expected)
+            write.assert_not_called()
 
     def test_invalid_key_never_generates_feed(self):
         self.invoke("prepare")

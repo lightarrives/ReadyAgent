@@ -26,6 +26,22 @@ Windows 客户端只接受与 `ed25519-public-key.txt` 配对的 Ed25519 签名�
 - 等 **Sync desktop installers to R2** 完成后，按[桌面端自动更新流程](../../README.md#桌面端自动更新阿里云优先github-兜底)在持有 OSS 钥匙串凭据的 Mac 上同步。以 1.0.22 为例，执行 `bash ~/.codex/skills/desktop-release/scripts/desktop.sh readyagent --version 1.0.22 --target windows --publish`。核对国内 appcast 的版本、下载地址、大小和签名，并在旧版 Windows 上测试在线升级。OSS 密钥不进入 GitHub。
 - Ed25519 签名用于客户端更新验签。安装器本身未做 Authenticode 签名，手动安装时 Windows 可能提示未知发布者。
 
+### 自动补充 Windows 发版说明
+
+发布任务核对三个 Windows 附件后，重新读取同一 Release 的正文。它沿用下载表的列数，在 macOS 行前补入 Windows x64 下载链接和大小，在「Windows 更新」中写入构建号、升级方式、源码提交、签名清单链接和安装包 SHA-256。标题、Mac 说明、Mac 校验文件和其他附件保持原样。请避免在 Windows 发布完成后用旧的 Mac 草稿覆盖整个页面。
+
+功能说明优先保留 Release 中已有的 `## Windows 更新` 要点。也可以在打标签前将本次确认适用于 Windows 的改动写入仓库根目录的 `CHANGELOG.md`。将下面的版本号和示例替换为本次内容。
+
+```markdown
+## ReadyAgent 1.0.22
+
+### Windows 更新
+
+- 在模型服务里更换并验证蜂桥 API Key 后，打开本地开发工具时自动同步到已接入蜂桥的 Codex 或 Claude。
+```
+
+任务只读取本次标签中对应版本的「Windows 更新」列表。两处都没有要点时，只说明如何下载和升级。若发布时正文发生变化，先核对 GitHub 上的最新内容，再重跑失败的发布任务。相同内容不会重复添加。
+
 ## 手动在 Windows 上打包的准备工作
 
 ### 1. WinSparkle SDK（编译时）
