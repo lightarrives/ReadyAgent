@@ -95,10 +95,10 @@ third_party/         随源码保留的第三方组件
 - [行为规范](CODE_OF_CONDUCT.md) · [维护流程](GOVERNANCE.md)
 - [更新记录](CHANGELOG.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-## 许可与商业授权
+## 开源许可
 
-ReadyAgent 采用标准 [GNU Affero General Public License 第 3 版（AGPL-3.0）](LICENSE)，允许遵守适用条款的商业使用。第三方组件保留各自许可与归属。
+ReadyAgent 自有代码仅按 [GNU Affero General Public License 第 3 版（AGPL-3.0）](LICENSE) 提供。个人和企业均可在遵守协议的前提下使用、修改和分发，包括用于商业目的。第三方组件保留各自许可与归属。
 
-如需获得 AGPL 义务豁免，可另行协商商业授权，具体范围以双方协议为准。请访问[ReadyAgent 官网](https://lightarrives.com/)的“联系销售”入口。
+如修改 ReadyAgent 并通过网络向用户提供交互服务，请按协议第 13 条向这些用户显著提供免费获取该修改版本对应源码的途径。部署、定制和技术支持可以收费，购买服务不免除 AGPL 义务。
 
 版权署名：LightArrives。项目名称与标识不代表对第三方服务或衍生产品的背书。
