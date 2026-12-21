@@ -1,5 +1,9 @@
 # ReadyAgent 启动说明
 
+[Code signing policy](CODE_SIGNING.md) · [隐私政策](PRIVACY.md)
+
+Windows 安装程序会按需从 Microsoft 安装或更新 WebView2。卸载时，在 Windows 设置的「应用」列表中找到 ReadyAgent，选择「卸载」。卸载前请备份需要保留的工作区。另行安装的开发工具、用户文件和凭证需单独管理。
+
 ## 桌面本地使用（默认入口）
 
 客户端默认免登录启动，不需要启动 Docker Compose 或填写 Bus 地址。进入「模型服务」选择服务商并保存自己的 API Key，再与内置小知或自建数字员工聊天；服务商顺序保持现有配置。内置模型地址与文本模型沿用目录，必要时可手动修改。

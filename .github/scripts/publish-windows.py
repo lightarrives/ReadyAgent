@@ -126,6 +126,11 @@ def windows_notes(body, tag, commit, filename, sha):
     prefix = text[:start]
     if prefix and not prefix.endswith("\n\n"):
         prefix += "\n" if prefix.endswith("\n") else "\n\n"
+    policies = [("Code signing policy", "CODE_SIGNING.md"), ("隐私政策", "PRIVACY.md")]
+    missing = [f"[{label}]({REPO}/blob/main/docs/{doc})" for label, doc in policies
+               if f"{REPO}/blob/main/docs/{doc}" not in text]
+    if missing:
+        prefix += " · ".join(missing) + "\n\n"
     return (prefix + block + ("\n\n" if text[end:] else "\n") + text[end:]).replace("\n", newline)
 
 

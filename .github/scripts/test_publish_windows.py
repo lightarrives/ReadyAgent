@@ -134,6 +134,8 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(len(edits), 1)
             self.assertIn(f"| Windows | x64 | [下载 EXE]({publisher.REPO}/releases/download/{TAG}/{FILENAME}) | 0.00 MiB |", self.body)
             self.assertIn("## Windows 更新\n\n- 自动同步蜂桥密钥。", self.body)
+            self.assertEqual(self.body.count(f"[Code signing policy]({publisher.REPO}/blob/main/docs/CODE_SIGNING.md)"), 1)
+            self.assertEqual(self.body.count(f"[隐私政策]({publisher.REPO}/blob/main/docs/PRIVACY.md)"), 1)
             self.assertIn("构建号为 12301，支持普通升级", self.body)
             self.assertIn(f"/commit/{COMMIT}", self.body)
             self.assertIn(f"/{TAG}/{publisher.FEED}", self.body)
@@ -157,6 +159,9 @@ class PublishTests(unittest.TestCase):
 
         notes = merge(body)
         self.assertEqual(merge(notes), notes)
+        partial = f"[隐私政策]({publisher.REPO}/blob/main/docs/PRIVACY.md)\r\n\r\n" + body
+        self.assertEqual(merge(partial).count("/docs/PRIVACY.md"), 1)
+        self.assertIn("Code signing policy", merge(partial))
         self.assertIn("下载 EXE（0.00 MB）", notes)
         self.assertEqual(notes.count("| Windows |"), 1)
         self.assertNotIn("outdated", notes)

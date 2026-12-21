@@ -4,7 +4,7 @@
 
 ReadyAgent 是一款桌面 AI 工作区，可以在「本地开发工具」安装和配置 Codex 与 Claude Code。你可以和内置数字员工「小知」聊天，把本地资料交给它整理，也可以在「技能广场」选择技能，制作 PPT 或搭建企业官网。启动后直接进入本地工作区。
 
-[下载最新版本](https://github.com/lightarrives/ReadyAgent/releases/latest) · [安装与源码构建](docs/INSTALL.md) · [反馈问题](https://github.com/lightarrives/ReadyAgent/issues)
+[下载最新版本](https://github.com/lightarrives/ReadyAgent/releases/latest) · [安装与源码构建](docs/INSTALL.md) · [Code signing policy](docs/CODE_SIGNING.md) · [隐私政策](docs/PRIVACY.md) · [反馈问题](https://github.com/lightarrives/ReadyAgent/issues)
 
 ## 从这里开始
 
