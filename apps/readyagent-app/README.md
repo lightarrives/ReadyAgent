@@ -153,9 +153,9 @@ sh start-client.sh --environment dev    # App 连本机 Bus（localhost:8080）
 **本机网络**：蜂桥的模型入口需要直连。开着代理软件的 TUN / 虚拟网卡模式会连不上，关掉即可；系统代理模式下用 App 里的代理例外。
 
 
-### CLI 交互式打包
+### 桌面发版入口
 
-继续使用 `dart run readyagent.dart`（`apps/readyagent-cli/bin` 目录），平台、版本和环境选择不变。Android/macOS 打包已在内部调用私有仓库的共享构建脚本，自动加载所选环境及签名配置，不需要手工换用 shell 打包命令。预检发现缺少私有配置会在修改版本前停止。
+本仓库的签名发布命令见下方「从 Mac 一次发布三个架构」。
 
 ### 常用命令
 
@@ -214,6 +214,51 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 
 桌面侧栏先读国内 CDN 上的签名清单 `https://file.zbwork.cn/readyagent/desktop/appcast-<platform>-<arch>.xml`，请求带时间参数绕过 CDN 缓存；读不到时再读 GitHub 最新正式 Release。客户端按 pubspec 的整数构建号判断是否升级，每个新版都应递增构建号。Mac 与 Windows 都按下面四步发布，少一步国内用户就看不到新版。
 
+#### 从 Mac 一次发布三个架构
+
+发布机从仓库根目录运行。示例版本为 `1.0.23`，请按实际版本替换。先完成下列准备，再运行一次正式发布命令。
+
+1. 将 `apps/readyagent-app/pubspec.yaml` 改为本次版本和递增的整数构建号。在根目录 `CHANGELOG.md` 提交对应条目。每个平台独立列出已确认的用户可见变化，不要从另一个平台推断功能。确实没有 Windows 专属变化时，可写经确认的下载和升级说明。下面的占位内容只说明格式。
+2. 将上述文件和待发代码一并提交并推送到 `main`。本机应在相同的干净提交上，保持标签未创建。脚本在正式发布草稿时由 GitHub 创建标签。已有正式版用续跑或只读检查，禁止删除同名附件来强行覆盖。
+3. 发布机需要 Xcode、Flutter、CocoaPods、Go、Node、GitHub CLI、Python 3.11+（`requests cryptography oss2`），以及支持 `--release-plan` 的本机 `~/.codex/skills/desktop-release/scripts/desktop.sh`。用 `gh auth status` 核对该账号有仓库内容及 Actions 写权限。开发者证书、Bridge profile、Sparkle 和 OSS 凭据应在发布机上可用。Apple 公证默认使用 `ReadyAgentCommunity` 配置。已有其他配置可设置 `NOTARY_PROFILE`，首次从交互终端发版且缺少该配置时，脚本会调用 Apple 工具提示录入。无人值守前可在本机终端先运行 `xcrun notarytool store-credentials ReadyAgentCommunity`。公证配置与同名的 Sparkle 钥匙串条目用途不同。Windows 私钥只由 GitHub 的 `windows-release` 环境提供给签名任务，Mac 只用公钥验签。
+4. 从启动命令到终端打印三条 `Website verified` 和最终 Release 链接，保持 Mac 插电、开盖、联网和唤醒。签名、公证、GitHub 身份验证和 OSS 同步阶段需要登录钥匙串可用。等待 Windows 和 R2 时 Mac 仍在轮询，断线或睡眠不会取消已经发出的云端任务。不要在发布期间切换本机代码。
+
+```markdown
+## ReadyAgent 1.0.23
+
+### Windows 更新
+
+- 本次确认适用于 Windows 的更新要点
+
+### macOS 更新
+
+- 本次确认适用于 macOS 的更新要点
+```
+
+**正式发布**
+
+```sh
+caffeinate -i python3 apps/readyagent-app/scripts/release_desktop.py 1.0.23 --publish
+```
+
+脚本调用 `package_macos.sh` 完成 Apple Silicon、Intel 两次构建，复用现有 Bridge 与 Sparkle 签名、Apple 公证和 `community_update_feed.mjs`。先验签并向同一草稿依次上传两个 DMG、两个签名清单和 `SHA256SUMS`，再公开 Release。Windows 工作流从标签读取功能列表，补下载行和说明。Mac 不再回写正文。三个安装包、两个校验文件和三个签名清单全部通过检查后才允许同步国内渠道。
+
+**失败后原地续跑**
+
+```sh
+caffeinate -i python3 apps/readyagent-app/scripts/release_desktop.py 1.0.23 --resume
+```
+
+- 保留 `apps/readyagent-app/build/macos-release/1.0.23/`，包括 `release-state.json`、公证提交记录和本地制品。构建或上传中断时请保持原提交。不要运行 `flutter clean`。同一台 Mac 同时只允许一个发布进程。正式版已发布但本机状态丢失时，先取得对应标签，使用与标签相同的版本和公钥续跑。校验失败、新版抢先发布或同名附件不同都会停止。
+- 默认每 20 秒轮询，等 180 秒才考虑补触发，Windows 和 R2 各最多等待 5400 秒，可用 `--interval`、`--grace`、`--timeout` 调整。只读网络错误有限重试。请求结果不确定时先检查打印的 Actions 链接，避免重复发布。每个工作流最多自动补触发一次。签名任务失败时修复原因后在原运行选择 **Re-run failed jobs** 再续跑。试打包或跳过发布不能通过验收。
+- 续跑会复核 Release ID、标签、提交、附件 ID 与摘要。三份 R2 渠道必须与 GitHub 一致。OSS 先复用或上传不可变安装包并逐个回读完整内容，全部通过后再写渠道 JSON 和签名清单。各对象独立写入，若中途断线，续跑会跳过已一致的对象。最后复核 CDN 签名、完整文件和官网三条下载跳转。
+- 只读核验已发布版本使用 `python3 apps/readyagent-app/scripts/release_desktop.py 1.0.23 --check`。该模式不会访问 OSS 钥匙串或触发任务。历史版本缺少独立 Windows 校验文件时会报告缺件，不自动修补。
+- 本地测试使用 `python3 -m unittest discover -s apps/readyagent-app/scripts -p test_release_desktop.py`，同步脚本的离线测试使用 `(cd ~/.codex/skills/desktop-release/scripts && python3 -m unittest test_desktop test_release_plan)`。
+
+#### 分步发布和独立镜像检查
+
+保留下列单独操作用于诊断和人工补发，日常三端发布请使用上方命令。
+
 1. 递增 `pubspec.yaml` 的构建号，完成最终签名、公证后得到安装包。
 2. 在对应发布版本的 `apps/readyagent-app` 目录生成清单。请传入完成最终签名和公证的 DMG，Windows 则传入最终生成的 EXE。文件名中的版本需与本次构建的 pubspec 一致。
 
@@ -234,7 +279,10 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 4. 等下面的 R2 同步完成（或在 Actions 里手动运行），在存有阿里云钥匙串凭据的 Mac 上运行：
 
    ```sh
-   bash ~/.codex/skills/desktop-release/scripts/desktop.sh readyagent --publish
+   # 只读检查三个平台
+   bash ~/.codex/skills/desktop-release/scripts/desktop.sh readyagent
+   # 独立补传时指定确切版本和目标
+   bash ~/.codex/skills/desktop-release/scripts/desktop.sh readyagent --publish --version 1.0.23 --target windows
    ```
 
    脚本核对 GitHub Release 的 SHA-256 和大小，依次上传安装包、官网渠道清单和升级清单到 `readyagent/desktop/`，升级清单只改下载地址、签名不变，每一步都从 CDN 核验。Windows 机器打完包后，请在 Mac 上执行这一步；OSS 密钥只留在 Mac 钥匙串里，不放进仓库、GitHub Secrets 或日志。
@@ -264,14 +312,7 @@ macOS 使用 `Info.plist` 中的 `SUPublicEDKey`，Windows 使用 `windows/packa
 
 ### 打包流程
 
-使用 CLI 完成 `pubspec.yaml` 版本更新、Flutter 构建、Xcode archive、Developer ID 签名、DMG 生成、公证和 staple。`package` 只打包，不上传或发布：
-
-```bash
-cd apps/readyagent-cli
-dart run bin/readyagent.dart package
-```
-
-版本号、build 号和环境在交互菜单选择；App 名、Team ID 等由 CLI 维护。输出位于 `apps/readyagent-app/build/macos-release/`，包括 `.xcarchive`、导出 App、DMG 和 Sparkle 签名。源码及同级 `readyagent-ai-config` 必须配套更新；若预检报 Flutter 不识别 `--check`，见[预检参数排查](../../docs/pitfalls/macos-package-preflight-flag.md)。发布证书及私钥缺失时在编译前停止，不将未签名编译产物当作正式安装包。
+本仓库使用上方三端发布命令。下面保留 Xcode 手工制作 DMG 的参考步骤，手工制品仍需完成签名、公证、staple 和升级清单验签。
 
 ```bash
 # 1. 用 Xcode 打包

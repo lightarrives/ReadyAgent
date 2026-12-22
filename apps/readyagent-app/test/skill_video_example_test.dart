@@ -6,7 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:readyagent_client/config/skill_resources.dart';
+import 'package:readyagent_client/config/community_resources.dart';
 import 'package:readyagent_client/pages/skills/services/repository_example_bundle.dart';
 import 'package:readyagent_client/pages/skills/services/skill_example_artifact.dart';
 import 'package:readyagent_client/pages/skills/services/skill_video_file.dart';
@@ -229,9 +229,9 @@ void main() {
     const url =
         'https://file.zbwork.cn/readyagent/skills/catalog/v1/skills.json';
     final hour = const Duration(hours: 1).inMilliseconds;
-    expect(SkillResources.fresh(url, hour * 5 + 10), '$url?r=5');
-    expect(SkillResources.fresh(url, hour * 5 + 20), '$url?r=5');
-    expect(SkillResources.fresh(url, hour * 6), '$url?r=6');
+    expect(CommunityResources.freshIndex(url, hour * 5 + 10), '$url?r=5');
+    expect(CommunityResources.freshIndex(url, hour * 5 + 20), '$url?r=5');
+    expect(CommunityResources.freshIndex(url, hour * 6), '$url?r=6');
   });
 
   test('playable copy is keyed by digest and reused', () async {

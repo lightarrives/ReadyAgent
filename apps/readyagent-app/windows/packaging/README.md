@@ -4,7 +4,7 @@
 
 ## 在 GitHub Actions 打包并签名
 
-[Windows x64 installer](https://github.com/lightarrives/ReadyAgent/actions/workflows/windows-installer.yml) 在 GitHub 的 Windows 机器上编译和试装。Mac 用户也可以从浏览器发起。上传带签名的更新清单后，还需要在国内下载站同步清单。
+[Windows x64 installer](https://github.com/lightarrives/ReadyAgent/actions/workflows/windows-installer.yml) 在 GitHub 的 Windows 机器上编译和试装。Mac 用户也可以从浏览器发起。从 Mac 使用[三端发布入口](../../README.md#从-mac-一次发布三个架构)时，该入口会等待实际构建和发布任务，验证附件与下载说明，并在 R2 就绪后自动完成国内同步。独立补发仍需单独同步。
 
 ### 首次配置
 
