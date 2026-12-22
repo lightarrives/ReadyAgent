@@ -22,7 +22,7 @@ final localCodingToolsServiceProvider = Provider<LocalCodingToolsOperations>(
 
 /// 复合流程:多段串行、每段可独立失败并停在该段。这里只承载 UI 需要的最小语义。
 /// - installAndEnable:下载安装 → 接入ReadyAgent隔离配置 → 启动验证(v1.7 保留)。
-/// - switchToReadyAgent / repairSwitch:备份并改写全局配置 → 真实请求验证(CC Switch 式)。
+/// - switchToReadyAgent / repairSwitch:备份、改写全局配置并完成本机校验。
 enum LocalCodingCompoundPhase { install, enable, switchWrite, verify }
 
 enum LocalCodingCompoundKind { installAndEnable, switchToReadyAgent, repairSwitch }
@@ -72,13 +72,13 @@ enum LocalCodingBatchKind {
   install,
 
   /// F31 §3.2.1(2026-09-17)· 「一键配置工具 / 修复并重试」:每个形态
-  /// ①程序到位 → ②写配置 → ③验证,每步按 [LocalCodingConnectPlan] 决定做不做。
+  /// ①程序到位 → ②写配置并校验,每步按 [LocalCodingConnectPlan] 决定做不做。
   connect,
   switchToReadyAgent,
   repairSwitch,
   verify,
 
-  /// 契约 §2.7.4 · 版本目录:升级到目录 current;已切换态随后再做一次全局验证。
+  /// 契约 §2.7.4 · 版本目录:升级到目录 current，保留配置，不调用模型。
   /// App 不提供回退(2026-09-15 拍板)。版本行末尾的文字链走这里,不进页脚。
   upgrade,
 
@@ -109,7 +109,7 @@ enum LocalCodingProgramAction {
       };
 }
 
-/// 接入链对某个形态的计划:第①步做什么、第②步写不写配置;第③步验证永远做。
+/// 接入链对某个形态的计划:第①步做什么、第②步是否写入并校验本地配置。
 /// 页面用它列"这次会做什么",进度弹框用它决定显示哪些步。
 class LocalCodingConnectPlan {
   const LocalCodingConnectPlan({
@@ -411,6 +411,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     try {
       final snap = await _service.inspect();
       final current = state.value ?? data;
+      if (current.snapshot != data.snapshot || current.batches.values.any((b) => !b.done)) return;
       state = AsyncData(current.copyWith(
         snapshot: snap,
         lastDetectedAt: DateTime.now(),
@@ -424,14 +425,38 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
   }
 
-  Future<LocalCodingToolsPageData> inspectForToolAction() async {
+  Future<LocalCodingToolsPageData> inspectForToolAction(LocalCodingVendor vendor) async {
     final service = _service;
-    if (service is LocalCodingToolsService) service.invalidateToolCatalog();
-    final snapshot = await service.inspect();
-    final data = (state.value ?? LocalCodingToolsPageData(snapshot: snapshot))
-        .copyWith(snapshot: snapshot, lastDetectedAt: DateTime.now());
+    final snapshot = service is LocalCodingToolsService
+        ? await service.inspectVendor(vendor)
+        : await service.inspect();
+    final current = state.value ?? LocalCodingToolsPageData(snapshot: snapshot);
+    final data = current.copyWith(
+        snapshot: current.snapshot.withVendor(vendor, snapshot),
+        lastDetectedAt: DateTime.now());
     state = AsyncData(data);
     return data;
+  }
+
+  // A terminal probe belongs to the old profile, including the CLI view
+  // of the same Codex file. Never carry its error into the new selection.
+  void _applyWrite(LocalCodingTarget target, LocalCodingToolsSnapshot snap) {
+    final current = state.value;
+    if (current == null) return;
+    final affected = target.vendor == LocalCodingVendor.codex
+        ? target.vendor.targets : [target];
+    final operations = Map.of(current.operations);
+    final compounds = Map.of(current.compounds);
+    for (final item in affected) {
+      if (operations[item]?.isTerminal == true) operations.remove(item);
+      if (compounds[item]?.failed == true) compounds.remove(item);
+    }
+    state = AsyncData(current.copyWith(
+      snapshot: current.snapshot.withVendor(target.vendor, snap),
+      operations: operations,
+      compounds: compounds,
+      lastDetectedAt: DateTime.now(),
+    ));
   }
 
   /// 显式重新检测:不影响正在跑的操作。卡片不消失,按检测进度逐行刷新
@@ -655,7 +680,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   }
 
   /// 「切换为自定义模型 API」/「一键修复」(已切换态):备份并改写用户全局配置
-  /// (Bridge 内部先备份、写入失败自动回滚)→ 真实请求验证。失败停在该段。
+  /// (Bridge 内部先备份、写入失败自动回滚)，仅做本地校验。
   Future<Object?> switchToReadyAgent(
     LocalCodingTarget target, {
     bool repair = false,
@@ -673,13 +698,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     );
     try {
       final snap = await _service.switchToReadyAgent(target);
-      final current = state.value;
-      if (current != null) {
-        state = AsyncData(current.copyWith(
-          snapshot: snap,
-          lastDetectedAt: DateTime.now()),
-        );
-      }
+      _applyWrite(target, snap);
     } catch (error) {
       _setCompound(
         target,
@@ -690,27 +709,9 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           errorCode: _errorCode(error),
         ),
       );
-      await _refreshSnapshot();
       return error;
     }
-    _setCompound(
-      target,
-      LocalCodingCompound(kind: kind, phase: LocalCodingCompoundPhase.verify),
-    );
-    final verifyError =
-        await startVerify(target, scope: LocalCodingVerifyScope.global);
-    if (verifyError != null) {
-      _setCompound(
-        target,
-        LocalCodingCompound(
-          kind: kind,
-          phase: LocalCodingCompoundPhase.verify,
-          failed: true,
-          errorCode: _errorCode(verifyError),
-        ),
-      );
-      return verifyError;
-    }
+    _setCompound(target, null);
     return null;
   }
 
@@ -721,9 +722,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     if (data == null) return null;
     try {
       final snap = await _service.restoreOfficial(target);
-      state = AsyncData(data.copyWith(
-        snapshot: snap,
-        lastDetectedAt: DateTime.now(),
+      _applyWrite(target, snap);
+      state = AsyncData((state.value ?? data).copyWith(
         banner: LocalCodingPageBanner(
           kind: LocalCodingPageBannerKind.repairComplete,
           text: '已恢复 ${localCodingTargetName(target)} 官方配置',
@@ -744,7 +744,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// ① 程序到位:未安装 → 安装;安装损坏 → 重装;npm / Homebrew 副本 → 接管;
   ///    切换服务时按目录提示升级，两个形态独立比较，保留更新的本地版本。
   /// ② 写配置:还没切到ReadyAgent、或受管区域被改动时才写。
-  /// ③ 验证永远做。
+  /// ③ 写入时由 Bridge 本地校验，真实模型请求仅用于手动检测。
   LocalCodingConnectPlan connectPlanFor(LocalCodingTarget target,
       {bool forceConfig = false}) {
     final snap = state.value?.snapshot;
@@ -775,7 +775,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   }
 
   /// 「一键配置工具」/「修复并重试」(F31 §3.2.1):一条幂等链,对该厂商的每个
-  /// 形态依次 ①程序到位 → ②写配置 → ③验证,每步按 [connectPlanFor] 决定做不做;
+  /// 形态依次 ①程序到位 → ②写配置并校验,每步按 [connectPlanFor] 决定做不做;
   /// 某一形态失败只让该形态进入"需要处理",不回滚另一形态;①失败时配置未动,
   /// 官方服务照常可用。取代此前的 下载安装(落位即切换)/ 切换为自定义模型 API /
   /// 一键修复 / 页脚升级与接管 四个入口,页脚不再按功能开关堆 if。
@@ -829,30 +829,30 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
             'Codex 命令行版本过旧，桌面端与它共用配置，请先升级命令行',
           ));
         }
-        // ② 写配置 + ③ 验证:还没切换 / 受管区域被改动才写;缺运行组件的桌面端
-        // 由 _switchOne 先补组件。
-        if (forceConfig || _configWriteNeeded(target)) {
+        // config.execute validates the written files and rolls back on failure.
+        // A CLI and desktop sharing an intact Codex file need just one write.
+        final shared = target == LocalCodingTarget.codexDesktop &&
+            !plan.changesProgram &&
+            state.value?.snapshot.configurationFor(target).globalSwitched == true &&
+            state.value?.batchFor(target.vendor)?.itemFor(target.vendor.cliTarget).status ==
+                LocalCodingBatchItemStatus.succeeded &&
+            !_configWriteNeeded(target);
+        if (!shared && (forceConfig || _configWriteNeeded(target))) {
           return _switchOne(target, repair: _switchedToReadyAgent(target));
         }
-        // ③ 只验证:已切换且未漂移,重新确认能连上(缺组件先补)。
         if (_needsHostComponent(target) && _componentNeedsProvisioning(target)) {
-          final component = await _provisionComponent(target);
-          if (component.status != LocalCodingBatchItemStatus.succeeded) {
-            return component;
-          }
+          return _provisionComponent(target);
         }
-        final verifyError =
-            await startVerify(target, scope: LocalCodingVerifyScope.global);
-        if (verifyError != null) return _failure(verifyError);
-        return _awaitOperationOutcome(target);
+        return const LocalCodingBatchItem(status: LocalCodingBatchItemStatus.succeeded);
       },
       plans: plans,
+      refreshOnSuccess: false,
       // 配置文件只在进程启动时读:开着的终端 / 桌面端会话仍走原来的线路,
       // 提示里说清楚,免得用户以为没切成(2026-09-17 真机验收反馈)。
       onAllSucceeded: (vendor) => connectAllowed
           ? LocalCodingPageBanner(
               kind: LocalCodingPageBannerKind.installComplete,
-              title: successTitle ?? '接入完成，${localCodingVendorName(vendor)} 已可以使用自定义模型 API',
+              title: successTitle ?? '接入完成，${localCodingVendorName(vendor)} 已配置',
               text: localCodingRelaunchHint,
             )
           : LocalCodingPageBanner(
@@ -954,7 +954,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   }
 
   /// 契约 §2.7.4 · 卡级「升级」:对每个形态依次 换版本 →(Claude 桌面端补运行
-  /// 组件)→ 已切换态再做一次全局验证。弹框复用安装四步 + 检测服务连接。
+  /// 组件)，只检查程序状态。
   Future<Object?> upgradeTargets(List<LocalCodingTarget> targets) =>
       _changeVersion(
         targets,
@@ -1022,12 +1022,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           return _failure(const LocalCodingToolsException('cli_not_runnable',
               '命令行安装后仍无法启动，请重新检测或修复命令行。'));
         }
-        // 已切换为自定义模型 API 的形态:换了版本要重新确认能连上。
-        if (!_switchedToReadyAgent(target)) return outcome;
-        final verifyError =
-            await startVerify(target, scope: LocalCodingVerifyScope.global);
-        if (verifyError != null) return _failure(verifyError);
-        return _awaitOperationOutcome(target);
+        // Upgrading software alone should never send a billable prompt.
+        return outcome;
       },
       needsCliAfterDesktop: installPair
           ? () async => snap?.tools[targets.first.vendor.cliTarget]?.uiState == LocalCodingToolUiState.repairable ||
@@ -1121,7 +1117,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       error is LocalCodingToolsException &&
       error.code.endsWith('-INSTALL-ALREADY_INSTALLED');
 
-  /// 单个形态的切换 + 验证(接入链第②③步)。
+  /// 单个形态写入并校验本地配置。
   Future<LocalCodingBatchItem> _switchOne(
     LocalCodingTarget target, {
     required bool repair,
@@ -1136,7 +1132,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
     final error = await switchToReadyAgent(target, repair: repair);
     if (error != null) return _failure(error);
-    return _awaitOperationOutcome(target);
+    return const LocalCodingBatchItem(status: LocalCodingBatchItemStatus.succeeded);
   }
 
   Future<LocalCodingBatchItem> _recheckTarget(LocalCodingTarget target) async {
@@ -1259,6 +1255,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           }
         },
         onAllSucceeded: (vendor) {
+          if (!targets.any((target) => target.isCli)) {
+            return LocalCodingPageBanner(
+              kind: LocalCodingPageBannerKind.repairComplete,
+              title: localCodingInspectDoneTitle,
+              text: '${localCodingVendorName(vendor)} 桌面端配置已校验，未调用模型',
+            );
+          }
           // 靠备用模型通过的要说一声,否则用户打开工具第一句就撞上 502。
           LocalCodingModelWarning? warning;
           for (final target in vendorTargets) {
@@ -1342,22 +1345,23 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// 进度弹框按形态显示"恢复原有配置 / 检测软件状态";全部成功后横幅提示。
   Future<Object?> restoreTargets(List<LocalCodingTarget> targets) async {
     if (state.isLoading || targets.isEmpty) return null;
-    final restored = <LocalCodingTarget>[];
-    final error = await _runBatch(
+    return _runBatch(
       LocalCodingBatchKind.restore,
       targets,
       (target) async {
-        final snap = await _service.restoreOfficial(target);
-        restored.add(target);
-        // 与切换一致:Bridge 返回的恢复后快照立刻上屏。此前丢掉它、收尾再全量
-        // 检测一遍,弹框关闭后卡片先闪回ReadyAgent状态卡几秒才变成官方(12008 真机)。
-        final current = state.value;
-        if (current != null) {
-          state = AsyncData(current.copyWith(
-            snapshot: snap,
-            lastDetectedAt: DateTime.now()),
-          );
+        // Both Codex targets refer to the same backup. The first restore
+        // already reads back the desktop status in the same bridge session.
+        if (target == LocalCodingTarget.codexDesktop &&
+            state.value?.batchFor(target.vendor)?.itemFor(target.vendor.cliTarget).status ==
+                LocalCodingBatchItemStatus.succeeded) {
+          final desktop = state.value?.snapshot.configurations[target];
+          if (desktop != null && !desktop.globalSwitched &&
+              desktop.currentService == LocalCodingCurrentService.official) {
+            return const LocalCodingBatchItem(status: LocalCodingBatchItemStatus.succeeded);
+          }
         }
+        final snap = await _service.restoreOfficial(target);
+        _applyWrite(target, snap);
         return const LocalCodingBatchItem(
             status: LocalCodingBatchItemStatus.succeeded);
       },
@@ -1371,8 +1375,6 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       ),
       refreshOnSuccess: false,
     );
-    if (error != null && restored.isNotEmpty) await _refreshSnapshot();
-    return error;
   }
 
   /// 清除已结束的批处理(用户关闭进度弹框时调用)。

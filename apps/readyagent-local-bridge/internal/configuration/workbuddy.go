@@ -17,12 +17,13 @@ var errWorkBuddyDocument = errors.New("invalid WorkBuddy models document")
 const maxWorkBuddyBytes = 8 << 20
 
 type WorkBuddyRequest struct {
-	Action     string           `json:"action"`
-	ProviderID string           `json:"provider_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
-	BaseURL    string           `json:"base_url,omitempty"`
-	APIKey     string           `json:"api_key,omitempty"`
-	Models     []WorkBuddyModel `json:"models,omitempty"`
+	CheckConnection bool             `json:"check_connection,omitempty"`
+	Action          string           `json:"action"`
+	ProviderID      string           `json:"provider_id,omitempty"`
+	Name            string           `json:"name,omitempty"`
+	BaseURL         string           `json:"base_url,omitempty"`
+	APIKey          string           `json:"api_key,omitempty"`
+	Models          []WorkBuddyModel `json:"models,omitempty"`
 }
 
 type WorkBuddyModel struct {

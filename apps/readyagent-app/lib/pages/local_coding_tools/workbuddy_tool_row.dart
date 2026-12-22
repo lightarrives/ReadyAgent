@@ -44,7 +44,7 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
   }
 
   Future<void> _inspect() => _run(() async {
-        _status = await _service.inspect();
+        _status = await _service.inspect(checkConnection: true);
       }, clearOnError: true);
 
   Future<void> _run(Future<void> Function() action,
@@ -163,7 +163,9 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
         style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant));
     final connectionFact = switch (status?.connection) {
       'ok' => const _Fact('正常', _DotColor.success),
-      null => const _Fact('待检测', _DotColor.muted),
+      null => status?.providerId == null
+          ? const _Fact('待检测', _DotColor.muted)
+          : const _Fact('已配置', _DotColor.muted),
       _ => const _Fact('异常', _DotColor.error),
     };
     final connection = _ConnectionValue(
@@ -198,7 +200,6 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
                   : installed
                       ? () => _run(() async {
                           if (!await _upgradeBeforeAction(context, ref, LocalCodingVendor.workBuddy) || !mounted) return;
-                          _status = ref.read(localCodingToolsProvider).value?.snapshot.workBuddy ?? _status;
                           await _service.open();
                         })
                       : () => _installToolTargets(context, ref,

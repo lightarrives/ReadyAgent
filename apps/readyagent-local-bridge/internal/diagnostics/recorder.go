@@ -347,6 +347,8 @@ func Suggestions(errorCode string) []string {
 		"LAUNCH-NO_CLAUDE_MODELS", "LAUNCH-MODELS_NOT_CONFIGURED", "LAUNCH-CATALOG_NO_MODELS",
 		"LAUNCH-CATALOG_ACCESS_DENIED", "CONFIG-CATALOG_NO_MODELS", "CONFIG-CATALOG_ACCESS_DENIED":
 		return []string{"下载本次诊断日志", "联系管理员核对模型权限和可用模型"}
+	case "GATEWAY-INSUFFICIENT_BALANCE":
+		return []string{"检查模型服务商账户余额，充值后重新检测或切换服务商"}
 	case "GATEWAY-QUOTA_EXHAUSTED":
 		return []string{"检查权益余量", "稍后重试"}
 	case "GATEWAY-PROTOCOL_MISMATCH":

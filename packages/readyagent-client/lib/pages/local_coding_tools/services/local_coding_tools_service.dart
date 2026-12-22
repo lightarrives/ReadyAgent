@@ -547,24 +547,40 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   _CatalogFetch? _catalogFetch;
   void invalidateToolCatalog() => _catalogFetch = null;
 
+  // Never abandon a write or a trust check on timeout. Only the read-only
+  // update request gets a short deadline; the Bridge retains its signed cache.
+  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor) async {
+    final deviceId = await _requireDeviceId();
+    final session = await _bridgeFactory.open();
+    try {
+      await _applyCatalog(session, interactive: true);
+      return await _readSnapshot(session, deviceId, only: vendor);
+    } finally {
+      await session.close();
+    }
+  }
+
   /// 进页面 / 每次检测前把 Bus 的签名目录交给 Bridge。目录接口失败不影响页面:
   /// 暂时取不到 → Bridge 沿用自己落盘的目录;Bus 明确没有目录 → 让 Bridge 清除;
   /// Bridge 验签拒绝 → 忽略,detect 里就没有升级项。
-  Future<void> _applyCatalog(LocalCodingBridgeSession session) async {
+  Future<void> _applyCatalog(LocalCodingBridgeSession session, {bool interactive = false}) async {
     if (!session.supportedMethods.contains('catalog.apply')) return;
     final runtime = _catalogRuntime;
     if (runtime == null) return;
     final cached = _catalogFetch;
     _CatalogFetch fetch;
-    if (cached != null &&
+    if (!interactive && cached != null &&
         DateTime.now().difference(cached.at) < _catalogCacheTtl) {
       fetch = cached;
     } else {
       try {
-        final catalog = await _catalogApi.fetchCatalog(
+        final request = _catalogApi.fetchCatalog(
           platform: runtime.platform,
           arch: runtime.arch,
         );
+        final catalog = await (interactive
+            ? request.timeout(const Duration(milliseconds: 700))
+            : request);
         fetch = _CatalogFetch(catalog: catalog, present: catalog != null);
       } catch (_) {
         // LocalCodingCatalogUnavailable 或其它异常:暂时取不到,保留 Bridge 落盘的目录。
@@ -984,13 +1000,18 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     String deviceId, {
     _InspectTracker? tracker,
     bool resume = false,
+    LocalCodingVendor? only,
+    LocalCodingToolState? installation,
+    LocalCodingConfigurationStatus? written,
   }) async {
     final status = await session.credentialStatus();
     final revocationPending = !_communityConfiguration &&
         await _hasMatchingPendingRevocation(deviceId);
     final repairErrors = <LocalCodingTarget, String>{};
+    final vendors = only == null ? LocalCodingVendor.profileVendors : [only];
     final expectedProfiles = <LocalCodingTarget, String>{};
-    for (final vendor in LocalCodingVendor.profileVendors) {
+    for (final vendor in vendors) {
+      if (vendor == LocalCodingVendor.workBuddy) continue;
       final version = await _expectedProfile(session, vendor.cliTarget);
       for (final target in vendor.targets) {
         expectedProfiles[target] = version;
@@ -1013,10 +1034,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
               LocalCodingConfigurationStatus>.unmodifiable(configurations),
           repairErrors: Map.unmodifiable(repairErrors),
           // 桌面端沿用同厂商 CLI 的 Profile 版本(Bridge ScopeTarget)。
-          expectedProfileVersions: Map<LocalCodingTarget, String>.unmodifiable({
-            for (final target in LocalCodingTarget.profileTargets)
-              target: expectedProfiles[target] ?? '',
-          }),
+          expectedProfileVersions: Map.unmodifiable(expectedProfiles),
           registrationAvailable: _profilesReady,
           remoteRevocationPending: revocationPending,
           supportedMethods: Set<String>.unmodifiable(session.supportedMethods),
@@ -1024,18 +1042,25 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           workBuddy: workBuddy,
         );
     // 2026-09-15 · 按厂商检测:一张卡的安装与配置读完再读下一张,页面逐行填充。
-    for (final vendor in LocalCodingVendor.profileVendors) {
+    for (final vendor in vendors) {
       for (final target in vendor.targets) {
         try {
-          tools[target] = await session.detect(target);
+          // Reuse only this session's trusted installation. The sibling view
+          // still needs its own installation state and verification level.
+          tools[target] = installation != null && installation.target == target
+              ? installation
+              : await session.detect(target);
         } on LocalCodingBridgeUnreadableResultException {
           // 契约 §2.7 · 单张卡的检测结果读不懂只把这张卡标"检测异常",不拖垮整页。
           tools[target] = LocalCodingToolState.unreadable(target);
         }
         tracker?.advance();
       }
+      if (vendor == LocalCodingVendor.workBuddy) continue;
       for (final target in vendor.targets) {
-        final config = await session.configurationStatus(target);
+        final config = written != null && written.target == target
+            ? written
+            : await session.configurationStatus(target);
         configurations[target] = config;
         final tool = tools[target]!;
         final profile = expectedProfiles[target] ?? '';
@@ -1070,7 +1095,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       tracker?.advance(snapshot());
     }
     // 放在最后:探测失败会让会话 fail closed,前面的读取已经完成。
-    if (session.supportedMethods.contains('network.proxy_status')) {
+    if (only == null && session.supportedMethods.contains('network.proxy_status')) {
       try {
         proxyStatus = await session.networkProxyStatus();
       } catch (_) {
@@ -1784,7 +1809,8 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           '切换未通过本地校验，已恢复原有配置',
         );
       }
-      return await _readSnapshot(session, deviceId);
+      return await _readSnapshot(session, deviceId,
+          only: target.vendor, installation: installation, written: result);
     } on LocalCodingToolsException {
       rethrow;
     } on LocalCodingBridgeException catch (error) {
@@ -1830,7 +1856,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           final fresh = await _bridgeFactory.open();
           final LocalCodingToolsSnapshot snapshot;
           try {
-            snapshot = await _readSnapshot(fresh, deviceId);
+            snapshot = await _readSnapshot(fresh, deviceId, only: target.vendor);
           } finally {
             await fresh.close();
           }
@@ -1860,7 +1886,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           '恢复官方配置未通过本地校验',
         );
       }
-      return await _readSnapshot(session, deviceId);
+      return await _readSnapshot(session, deviceId, only: target.vendor, written: result);
     } on LocalCodingToolsException {
       rethrow;
     } on LocalCodingBridgeException catch (error) {

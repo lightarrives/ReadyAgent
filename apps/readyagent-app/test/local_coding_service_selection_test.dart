@@ -139,18 +139,13 @@ void main() {
     'retired-model',
     'no-match',
     'list-forbidden',
-    200,
-    302,
-    401,
-    403,
-    404,
-    429,
-    500,
-    'wrong-protocol',
+    'offline',
+    'slow',
+    'unauthorized',
     'changed-key'
   ]) {
     test(
-        'Claude 中转站切换前检测 Messages，保留路由前缀：$status',
+        'Claude 仅 GET 模型列表，保留路由前缀，不调用 Messages：$status',
         () => HttpOverrides.runWithHttpOverrides(() async {
               final server =
                   await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -192,39 +187,23 @@ void main() {
                   ? 'C7-claude-opus5.6' : 'C7-claude-opus5.5';
               server.listen((request) async {
                 calls.add(request.uri.path);
-                if (request.method == 'GET') {
-                  request.response.headers.contentType = ContentType.json;
-                  if (status == 'retired-model' || status == 'no-match') {
-                    request.response.write(jsonEncode({'data': [
-                      {'id': 'custom-claude-off'},
-                      if (status == 'retired-model') ...[
-                        {'id': 'C7-claude-fable5.2'},
-                        {'id': 'C7-claude-opus5.6'},
-                      ]
-                    ]}));
-                  } else {
-                    request.response.statusCode = status == 'list-forbidden' ? 403 : 405;
-                  }
-                  await request.response.close();
-                  return;
-                }
-                expect(request.method, 'POST');
-                expect(request.headers.value('authorization'),
-                    'Bearer fixture-key');
-                expect(
-                    request.headers.value('anthropic-version'), '2023-06-01');
-                final payload =
-                    jsonDecode(await utf8.decoder.bind(request).join());
-                expect(payload['model'], expectedModel);
-                expect(payload['max_tokens'], 1);
+                expect(request.method, 'GET');
                 if (status == 'changed-key') store.key = 'new-key';
-                request.response.statusCode = status is int ? status : 200;
-                if (status == 302) {
-                  request.response.headers.set('location', '/other');
+                if (status == 'slow') {
+                  await Future<void>.delayed(const Duration(seconds: 3));
                 }
-                request.response.write(status == 'wrong-protocol'
-                    ? '{"choices":[]}'
-                    : '{"type":"message","content":[]}');
+                request.response.headers.contentType = ContentType.json;
+                if (status == 'retired-model' || status == 'no-match') {
+                  request.response.write(jsonEncode({'data': [
+                    {'id': 'custom-claude-off'},
+                    if (status == 'retired-model') ...[
+                      {'id': 'C7-claude-fable5.2'},
+                      {'id': 'C7-claude-opus5.6'},
+                    ]
+                  ]}));
+                } else {
+                  request.response.statusCode = status == 'list-forbidden' ? 403 : status == 'unauthorized' ? 401 : 503;
+                }
                 await request.response.close();
               });
               final factory = FakeFactory();
@@ -233,8 +212,8 @@ void main() {
                   providerId: 'test',
                   store: store,
                   sessionFactory: factory);
-              if (status == 200 || status == 500 || status == 'retired-model') {
-                expect(await result, store.provider.name);
+              if (status == 'offline' || status == 'slow' || status == 'retired-model') {
+                expect(await result.timeout(const Duration(seconds: 2)), store.provider.name);
                 final saved = factory.session.saved!;
                 expect(saved['url'], base);
                 expect(saved['model'], expectedModel);
@@ -261,17 +240,13 @@ void main() {
                         isNot(contains('fixture-key'))).having(
                         (e) => e.diagnosticCode, 'diagnostic code',
                         switch (status) {
-                          'wrong-protocol' => 'LCT-CLAUDE_DESKTOP-GATEWAY-PROTOCOL_MISMATCH',
                           'no-match' => 'LCT-CLAUDE_DESKTOP-CONFIG-NO_CLAUDE_MODELS',
                           'list-forbidden' => 'LCT-CLAUDE_DESKTOP-CONFIG-MODEL_ACCESS_DENIED',
-                          403 => 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_ACCESS_DENIED',
-                          404 => 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_NOT_FOUND',
                           _ => null,
                         })));
                 expect(factory.session.saved, isNull);
               }
-              expect(calls, ['/tenant/v1/models',
-                if (status != 'no-match' && status != 'list-forbidden') '/tenant/v1/messages']);
+              expect(calls, ['/tenant/v1/models']);
             }, _LoopbackHttp()));
   }
 }

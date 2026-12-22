@@ -1,3 +1,5 @@
+import 'dart:async';
+
 /// A task keeps its engine and provider until its final cleanup. Multiple
 /// employees may use the same service, but route changes need exclusive access.
 class ModelServiceBusy implements Exception {
@@ -8,6 +10,11 @@ class ModelServiceBusy implements Exception {
 }
 
 class ModelServiceUsage {
+  // A switch may finish after navigation back to an employee conversation.
+  static final _engineChanges = StreamController<String>.broadcast();
+  static Stream<String> get engineChanges => _engineChanges.stream;
+  static void notifyEngineChanged(String engine) => _engineChanges.add(engine);
+
   static final _users = <String, int>{};
   static final _changes = <String>{};
 

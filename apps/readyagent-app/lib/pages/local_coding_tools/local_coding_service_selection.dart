@@ -1,9 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
-import 'dart:convert';
-
-import 'package:dio/dio.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
@@ -204,7 +201,7 @@ Future<String> prepareLocalCodingService({
         baseUrl: url,
         apiKey: apiKey,
         customHeaders: {'Authorization': 'Bearer $apiKey'},
-      ).timeout(const Duration(seconds: 4),
+      ).timeout(const Duration(milliseconds: 900),
           onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
       LocalCodingTrace.current?.step(result.ok ? 'models.ok' : 'models.${result.statusCode ?? "unavailable"}');
       if (result.statusCode == 401 || result.statusCode == 403) {
@@ -231,10 +228,7 @@ Future<String> prepareLocalCodingService({
       }
     }
     final selected = model;
-    if (probe) {
-      LocalCodingTrace.current?.step('provider.messages');
-      await _checkMessages(provider.name, url, model.modelId, apiKey);
-    }
+    // Do not POST /messages on selection. The explicit CLI check owns L3.
     {
       final current = (await store.loadProviders())
           .where((p) => p.id == providerId)
@@ -279,83 +273,5 @@ Future<String> prepareLocalCodingService({
     return provider.name;
   } finally {
     await session.close();
-  }
-}
-
-// A successful /models read alone does not prove Messages compatibility.
-// Only run on an explicit switch, before writing credentials or tool settings.
-Future<void> _checkMessages(
-    String name, String base, String model, String key) async {
-  const timeout = Duration(seconds: 15);
-  final dio = Dio(BaseOptions(
-    connectTimeout: timeout,
-    sendTimeout: timeout,
-    receiveTimeout: timeout,
-    followRedirects: false,
-    validateStatus: (_) => true,
-  ));
-  Never fail(String reason, {String? diagnosticCode}) =>
-      throw LocalCodingServiceSelectionException('$name · $reason，未切换服务',
-          diagnosticCode: diagnosticCode);
-  const mismatch = 'LCT-CLAUDE_DESKTOP-GATEWAY-PROTOCOL_MISMATCH';
-  try {
-    final response = await dio.post<String>(
-      '$base/v1/messages',
-      options: Options(responseType: ResponseType.plain, headers: {
-        'Authorization': 'Bearer $key',
-        'anthropic-version': '2023-06-01',
-      }),
-      data: {
-        'model': model,
-        'max_tokens': 1,
-        'messages': [
-          {'role': 'user', 'content': 'Hi'}
-        ],
-      },
-    ).timeout(timeout);
-    final code = response.statusCode;
-    LocalCodingTrace.current?.step('messages.$code');
-    switch (code) {
-      case 200:
-        final body = jsonDecode(response.data ?? '');
-        if (body is Map &&
-            body['type'] == 'message' &&
-            body['content'] is List) {
-          return;
-        }
-        fail('返回格式不符合 Anthropic Messages 协议', diagnosticCode: mismatch);
-      case 401:
-        fail('API Key 身份验证失败（HTTP 401）');
-      case 403:
-        fail('无权使用 $model（HTTP 403）',
-            diagnosticCode: 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_ACCESS_DENIED');
-      case 402:
-        fail('请检查账户余额或额度（HTTP 402）');
-      case 404:
-        fail('找不到 /v1/messages 接口或模型 $model（HTTP 404）',
-            diagnosticCode: 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_NOT_FOUND');
-      case 405:
-        fail('找不到 /v1/messages 接口或模型 $model（HTTP $code）');
-      case 429:
-        fail('请求受限，请检查额度或稍后重试');
-      default:
-        if (code != null && code >= 500 && code < 600) return;
-        fail('Claude 接口检测失败（HTTP $code），请检查服务地址和模型 $model');
-    }
-  } on FormatException {
-    fail('未返回有效的 Anthropic Messages 数据，请检查 API 地址', diagnosticCode: mismatch);
-  } on TimeoutException {
-    // A temporary outage is reported by post-write verification. Never
-    // interpret a timeout as a successful connectivity check.
-    return;
-  } on DioException catch (e) {
-    if (e.type == DioExceptionType.connectionTimeout ||
-        e.type == DioExceptionType.receiveTimeout ||
-        e.type == DioExceptionType.sendTimeout) {
-      return;
-    }
-    fail('无法连接 Claude 接口，请检查网络和 API 地址');
-  } finally {
-    dio.close(force: true);
   }
 }

@@ -34,7 +34,8 @@ class WorkBuddyService {
     }
   }
 
-  Future<WorkBuddyStatus> inspect() => _run({'action': 'status'});
+  Future<WorkBuddyStatus> inspect({bool checkConnection = false}) =>
+      _run({'action': 'status', if (checkConnection) 'check_connection': true});
   Future<WorkBuddyStatus> remove() => _run({'action': 'remove'});
   Future<void> open() async {
     await _run({'action': 'open'});

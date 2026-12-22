@@ -242,9 +242,10 @@ void main() {
     final selector = find.byKey(const ValueKey('tool-service-workbuddy'));
     expect(find.text('v5.11.3'), findsOneWidget);
     expect(find.text('打开桌面端'), findsNWidgets(3));
-    expect(find.text('正常'), findsNWidgets(3));
+    expect(find.text('正常'), findsNWidgets(2));
+    expect(find.text('待检测'), findsOneWidget);
     factory.session.connection = 'unreachable';
-    await tester.tap(find.byTooltip('重新检测').last);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).last);
     await tester.pumpAndSettle();
     expect(find.text('异常'), findsOneWidget);
     expect(find.textContaining('无法连接模型服务'), findsOneWidget);
@@ -254,7 +255,8 @@ void main() {
     await tester.tap(find.text('测试服务'));
     await tester.pumpAndSettle();
     expect(factory.session.applied!.single['id'], 'text-demo');
-    expect(find.text('正常'), findsNWidgets(3));
+    expect(find.text('正常'), findsNWidgets(2));
+    expect(find.text('已配置'), findsOneWidget);
     expect(find.text('异常'), findsNothing);
     expect(find.descendant(of: selector, matching: find.text('测试服务')), findsOneWidget);
     await tester.tap(find.text('打开桌面端').last);
@@ -395,7 +397,7 @@ void main() {
       final actionable = outcome == 'keyDenied' || outcome == 'quota';
       final fails = outcome == 'writeFailure' || actionable || outcome == 'permission' || outcome == 'noMatch';
       final verifyFails = outcome == 'verifyFailure' || outcome == 'verifyPermission';
-      testWidgets('${vendor.name} 切换后自动检测、名称回显及重新进入，结果=$outcome', (tester) async {
+      testWidgets('${vendor.name} 切换只写配置，手动检测、名称回显及重新进入，结果=$outcome', (tester) async {
         rootBundle.clear();
         final store = _MenuStore();
         final claude = vendor == LocalCodingVendor.claude;
@@ -410,8 +412,8 @@ void main() {
         var cliVerified = false;
         LocalCodingToolsSnapshot current() => _snapshot(authorized: false,
           currentService: applied ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
-          desktopGlobalVerificationLevel: 'l2',
-          globalVerificationLevel: cliVerified ? 'l3' : 'l2',
+          desktopGlobalVerificationLevel: 'l1',
+          globalVerificationLevel: cliVerified ? 'l3' : 'l1',
           supportedMethods: const {'verify.execute', 'workbuddy.models'},
           workBuddy: WorkBuddyStatus.fromJson({'installation': 'installed_unmanaged',
             'version': '5.11.3', 'connection': 'ok'}));
@@ -476,18 +478,22 @@ void main() {
         expect(find.text('切换中…'), findsNothing);
         expect(tester.widget<UiSelect<String>>(selector).enabled, isTrue);
         expect(tester.widget<UiSelect<String>>(selector).value, fails ? 'official' : 'provider:bee');
-        expect(service.verifiedTargets, fails ? isEmpty : [
-          vendor.desktopTarget,
-          if (!claude && !verifyFails) LocalCodingTarget.codexCli,
-        ]);
-        if ((fails && !actionable) || verifyFails) {
-          expect(find.text(verifyFails ? '${vendor.displayName} 服务连接检测失败' :
-              '${vendor.displayName} 模型服务切换失败'), findsOneWidget);
+        expect(service.verifiedTargets, isEmpty);
+        if (verifyFails) {
+          await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).at(claude ? 1 : 0));
+          for (var i = 0; i < 5; i++) {
+            await tester.pump(const Duration(milliseconds: 600));
+          }
+          await tester.pumpAndSettle();
+          expect(service.verifiedTargets, contains(vendor.desktopTarget));
+          expect(tester.widget<UiSelect<String>>(selector).value, 'provider:bee');
+        }
+        if (fails && !actionable) {
+          expect(find.text('${vendor.displayName} 模型服务切换失败'), findsOneWidget);
           expect(find.text('下载诊断日志'), findsOneWidget);
           expect(find.text(switch (outcome) {
-            'permission' || 'verifyPermission' => '校验模型权限',
+            'permission' => '校验模型权限',
             'noMatch' => '匹配可用模型',
-            'verifyFailure' => '检测服务连接',
             _ => '写入本地配置',
           }), findsOneWidget);
           await tester.tap(find.text('关闭'));
@@ -653,8 +659,7 @@ void main() {
         stage: 'l2');
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [LocalCodingTarget.codexCli]);
-    service.verifiedTargets.clear();
+    expect(service.verifiedTargets, isEmpty);
     await _configureFromMenu(tester);
     await tester.pumpAndSettle();
     expect(find.text('开始接入'), findsNothing);
@@ -663,12 +668,12 @@ void main() {
     expect(service.switchedTargets, [LocalCodingTarget.codexDesktop]);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [LocalCodingTarget.codexDesktop, LocalCodingTarget.codexCli]);
+    expect(service.verifiedTargets, isEmpty);
     expect(service.installedTargets, isEmpty);
   });
 
   for (final vendor in LocalCodingVendor.profileVendors) {
-    testWidgets('${vendor.name}: 从卡片配置自有模型并只执行桌面配置和验证', (tester) async {
+    testWidgets('${vendor.name}: 从卡片配置自有模型并只执行桌面配置和本地校验', (tester) async {
       SharedPreferences.setMockInitialValues({});
       rootBundle.clear();
       ModelServiceStore.clearApiKeyMemoryCache();
@@ -761,15 +766,14 @@ void main() {
       });
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)));
-      for (var i = 0; i < 12 && service.startVerifyCalls < 1; i++) {
+      for (var i = 0; i < 12 && service.switchedTargets.isEmpty; i++) {
         await tester.pump(const Duration(milliseconds: 600));
       }
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();
       expect(service.switchedTargets,
           vendor.targets.where((t) => t.isDesktop).toList());
-      expect(service.verifiedTargets,
-          vendor.targets.where((t) => t.isDesktop).toList());
+      expect(service.verifiedTargets, isEmpty);
       expect(service.registerCalls, 0);
       expect(service.enableCalls, 0);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -859,7 +863,7 @@ void main() {
     expect(find.text('正常'), findsNWidgets(3));
     expect(find.text('v5.11.3'), findsOneWidget);
     expect(selectors.map(tester.getCenter).toList(), initialPositions);
-    expect(find.byTooltip('重新检测'), findsNWidgets(3));
+    expect(find.byTooltip(RegExp('^(重新检测|深度检测)')), findsNWidgets(3));
   });
 
   testWidgets('检测过程可视化 · 重新检测时卡片保留,已读完的卡填新结果,正在查的卡行尾显示检测中', (tester) async {
@@ -938,7 +942,7 @@ void main() {
     expect(find.text('检测中'), findsNothing);
     expect(find.text('重新配置'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
-    expect(find.byTooltip('重新检测'), findsNWidgets(2));
+    expect(find.byTooltip(RegExp('^(重新检测|深度检测)')), findsNWidgets(2));
 
     // 全部完成 3 秒后淡出。
     await tester.pump(const Duration(seconds: 3));
@@ -1014,7 +1018,7 @@ void main() {
       expect(find.text('修复配置'), findsNothing);
       expect(service.switchCalls, 0);
       expect(service.enableCalls, 0);
-      await tester.tap(find.byTooltip('重新检测').first);
+      await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
       await tester.pumpAndSettle();
       expect(service.inspectCalls, greaterThan(1));
       expect(service.switchCalls, 0);
@@ -1360,7 +1364,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(factory.session.values[cli]?['base_url'], 'https://api.beeaicloud.com');
     expect(service.switchedTargets, [cli, desktop]);
-    expect(service.verifiedTargets, [cli, desktop]);
+    expect(service.verifiedTargets, isEmpty);
     expect(service.installedTargets, isEmpty);
     expect(find.text('升级并切换'), findsNothing);
     expect(find.text('切换中…'), findsNothing);
@@ -1482,7 +1486,7 @@ void main() {
     expect(service.switchedTargets, [LocalCodingTarget.codexDesktop]);
     expect(find.text('正在接入 Codex'), findsNothing);
     expect(service.installedTargets, isEmpty);
-    expect(service.lastVerifyScope, LocalCodingVerifyScope.global);
+    expect(service.lastVerifyScope, isNull);
 
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
@@ -1506,10 +1510,10 @@ void main() {
     expect(find.widgetWithText(TextButton, '恢复官方配置'), findsNothing);
     expect(find.text('重新配置'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
-    expect(service.startVerifyCalls, 1);
+    expect(service.startVerifyCalls, 0);
   });
 
-  testWidgets('恢复官方服务期间保留工具列表，完成后自动检测', (tester) async {
+  testWidgets('恢复官方服务只刷新目标卡，保留其他服务状态', (tester) async {
     var restored = false;
     final gate = Completer<void>();
     final service = _FakeOperations(
@@ -1548,6 +1552,8 @@ void main() {
     expect(find.text('查看进度'), findsNothing);
     expect(find.textContaining('正在处理，可点击'), findsNothing);
 
+    final claudeBefore = tester.widget<UiSelect<String>>(
+        find.byKey(const ValueKey('tool-service-claude'))).value;
     final inspectionsBeforeRestore = service.inspectCalls;
     gate.complete();
     await tester.pumpAndSettle();
@@ -1556,10 +1562,11 @@ void main() {
     expect(service.restoreCalls, 1);
     expect(service.restoredTargets, [LocalCodingTarget.codexDesktop]);
     expect(find.text('Codex 官方账号'), findsOneWidget);
-    expect(service.inspectCalls, inspectionsBeforeRestore + 1); // 仅执行一次恢复后的检测。
+    expect(service.inspectCalls, inspectionsBeforeRestore);
     expect(find.text('正在检测'), findsNothing);
     expect(find.text('Codex 官方账号'), findsOneWidget);
-    expect(find.text('Claude 官方账号'), findsOneWidget);
+    expect(tester.widget<UiSelect<String>>(
+        find.byKey(const ValueKey('tool-service-claude'))).value, claudeBefore);
   });
 
   testWidgets('命令行遗留验证失败不影响桌面端恢复后的卡片状态', (tester) async {
@@ -1599,7 +1606,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -1610,15 +1617,19 @@ void main() {
     expect(find.textContaining('请检查 API 地址、网络和代理设置'), findsWidgets);
 
     await _chooseService(tester, LocalCodingVendor.codex, 'Codex 官方账号');
+    final claudeBefore = tester.widget<UiSelect<String>>(
+        find.byKey(const ValueKey('tool-service-claude'))).value;
+    final inspectionsBeforeRestore = service.inspectCalls;
     await tester.pumpAndSettle();
     await tester.tap(find.text('恢复'));
     await tester.pumpAndSettle();
 
     expect(service.restoredTargets, [LocalCodingTarget.codexDesktop]);
     expect(find.text('Codex 官方账号'), findsOneWidget);
-    expect(service.inspectCalls, greaterThan(1)); // 恢复完成后立即检测。
+    expect(service.inspectCalls, inspectionsBeforeRestore);
     expect(find.text('Codex 官方账号'), findsOneWidget);
-    expect(find.text('Claude 官方账号'), findsOneWidget);
+    expect(tester.widget<UiSelect<String>>(
+        find.byKey(const ValueKey('tool-service-claude'))).value, claudeBefore);
     expect(find.text('需要处理'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
     expect(service.switchCalls, 0);
@@ -1659,7 +1670,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -1667,7 +1678,7 @@ void main() {
     expect(find.text('需要处理'), findsNothing);
 
     official = true;
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -1718,7 +1729,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 第二张卡是 Claude。
-    await tester.tap(find.byTooltip('重新检测').last);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).last);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -1949,7 +1960,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.installedTargets, isEmpty);
     removed = true;
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     await tester.pump();
     await tester.pump();
     expect(service.installedTargets, [LocalCodingTarget.codexCli]);
@@ -1971,7 +1982,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
     expect(find.text('检测命令行'), findsNothing);
-    await tester.tap(find.byTooltip('重新检测').at(1));
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).at(1));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
@@ -2095,7 +2106,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(service.restoredTargets, [LocalCodingTarget.codexDesktop]);
     expect(find.text('Codex 官方账号'), findsOneWidget);
-    expect(service.inspectCalls, greaterThan(1)); // 恢复完成后立即检测。
+    expect(service.inspectCalls, 1); // 无额外全量检查。
   });
 
   testWidgets('社区 BYOK 不依赖 ReadyAgent 设备授权，已验证配置继续可用', (tester) async {
@@ -2226,69 +2237,53 @@ void main() {
     expect(find.text('版本管理'), findsNothing);
   });
 
-  testWidgets('Codex 桌面端已通过 L2 时自动补验 CLI，L3 成功后不重复验证', (tester) async {
-    const target = LocalCodingTarget.codexCli;
-    var verified = false;
-    final service = _FakeOperations(inspect: () async => _snapshot(
-      authorized: true,
-      currentService: LocalCodingCurrentService.readyagent,
-      desktopGlobalVerificationLevel: 'l2',
-      globalVerificationLevel: verified ? 'l3' : 'l2',
-      supportedMethods: const {'verify.execute'},
-    ));
-    service.startVerifyResponse = _operation(target: target,
-        kind: LocalCodingOperationKind.verify,
-        state: LocalCodingOperationState.running, stage: 'l1');
-    service.pollHandler = () {
-      verified = true;
-      return _operation(target: target, kind: LocalCodingOperationKind.verify,
-          state: LocalCodingOperationState.succeeded, stage: 'l3');
-    };
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    testWidgets('${vendor.name} 进页和前台恢复只展示配置，不自动补验或伪造 L3', (tester) async {
+      final service = _FakeOperations(inspect: () async => _snapshot(
+        authorized: true,
+        currentService: LocalCodingCurrentService.readyagent,
+        desktopGlobalVerificationLevel: vendor == LocalCodingVendor.codex ? 'l2' : 'l1',
+        globalVerificationLevel: 'l1',
+        supportedMethods: const {'verify.execute'},
+      ));
+      await _pumpPage(tester, service);
+      await tester.pumpAndSettle();
+      expect(find.text('CLI 已配置'), findsWidgets);
+      expect(find.text('已配置'), findsWidgets);
+      expect(find.text('CLI 服务正常'), findsNothing);
+      expect(find.byTooltip(RegExp('^深度检测.*消耗额度')), findsWidgets);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(service.verifiedTargets, isEmpty);
+    });
+  }
+
+  testWidgets('手动只校验桌面端时，不能提示模型调用已验证', (tester) async {
+    final service = _FakeOperations(
+      inspect: () async => _snapshot(
+        authorized: true,
+        currentService: LocalCodingCurrentService.readyagent,
+        desktopGlobalVerificationLevel: 'l1',
+        supportedMethods: const {'verify.execute'},
+      ),
+    );
+    service.startVerifyResponse = _operation(
+        kind: LocalCodingOperationKind.verify, state: LocalCodingOperationState.running, stage: 'l1');
+    service.pollResponse = _operation(
+        kind: LocalCodingOperationKind.verify, state: LocalCodingOperationState.succeeded, stage: 'l2');
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 1));
+    final container = ProviderScope.containerOf(tester.element(find.byType(LocalCodingToolsPage)));
+    final run = container.read(localCodingToolsProvider.notifier)
+        .recheckVendor(LocalCodingVendor.codex, formFactor: LocalCodingFormFactor.desktop);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await run;
     await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [target]);
-    expect(service.lastVerifyScope, LocalCodingVerifyScope.global);
-    expect(verified, isTrue);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [target]);
-  });
-
-  testWidgets('进入页面自动补验待检测的 Claude 桌面端，恢复前台时沿用已验证结果', (tester) async {
-    const target = LocalCodingTarget.claudeDesktop;
-    var verified = false;
-    final service = _FakeOperations(inspect: () async => _snapshot(
-      authorized: true,
-      targetStates: const {LocalCodingTarget.codexDesktop: LocalCodingToolUiState.unsupported},
-      desktopCurrentService: LocalCodingCurrentService.readyagent,
-      desktopGlobalVerificationLevel: verified ? 'l2' : 'l1',
-      supportedMethods: const {'verify.execute'},
-    ));
-    service.startVerifyResponse = _operation(target: target,
-        kind: LocalCodingOperationKind.verify,
-        state: LocalCodingOperationState.running, stage: 'l1');
-    service.pollHandler = () {
-      verified = true;
-      return _operation(target: target, kind: LocalCodingOperationKind.verify,
-          state: LocalCodingOperationState.succeeded, stage: 'l2');
-    };
-    await _pumpPage(tester, service);
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [target]);
-    expect(service.lastVerifyScope, LocalCodingVerifyScope.global);
-    expect(verified, isTrue);
-    expect(find.text('已切换为自定义模型 API，尚未检测服务连接'), findsNothing);
-    expect(find.widgetWithText(FilledButton, '重新检测'), findsNothing);
-
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [target]);
+    expect(service.verifiedTargets, [LocalCodingTarget.codexDesktop]);
+    expect(find.text('Codex 桌面端配置已校验，未调用模型'), findsOneWidget);
+    expect(find.text('Codex 服务连接正常'), findsNothing);
   });
 
   testWidgets('2026-09-15 · 已切换卡片重新检测:不弹进度弹框,验证服务连接显示在卡片里,结果用浮动通知',
@@ -2315,7 +2310,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     await tester.pump();
     await tester.pump();
     await tester.pump();
@@ -2358,7 +2353,7 @@ void main() {
         expect(find.text('正常'), findsNWidgets(2));
       } else {
         expect(find.text('运行正常'), findsNothing);
-        expect(find.text('待检测'), findsWidgets);
+        expect(find.text('已配置'), findsWidgets);
       }
       expect(service.proxyFixCalls, 0);
     });
@@ -2424,7 +2419,7 @@ void main() {
     };
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('重新检测').last);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).last);
     for (var i = 0; i < 16; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -2454,7 +2449,7 @@ void main() {
             errorDetail: 'HTTP 401 · private text');
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -2498,7 +2493,7 @@ void main() {
               stage: 'l2');
       await _pumpPage(tester, service);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('重新检测').first);
+      await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 600));
       }
@@ -2512,7 +2507,7 @@ void main() {
       }
       expect(service.proxyFixCalls, 0);
       fail = false;
-      await tester.tap(find.byTooltip('重新检测').first);
+      await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 600));
       }
@@ -2554,7 +2549,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -2599,7 +2594,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -2654,7 +2649,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -2706,7 +2701,7 @@ void main() {
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
@@ -3643,7 +3638,8 @@ class _WorkBuddySession extends FakeSession implements WorkBuddyBridgeSession {
       case 'open':
         opened = true;
     }
-    return {'installation': 'installed_unmanaged', 'version': '5.11.3', 'connection': connection,
+    return {'installation': 'installed_unmanaged', 'version': '5.11.3',
+      if (request['check_connection'] == true) 'connection': connection,
       'models': {'other': 1, if (applied != null) 'provider_id': 'test'}};
   }
 }

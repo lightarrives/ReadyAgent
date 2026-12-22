@@ -57,7 +57,7 @@ enum _RowState {
   processing, // 处理中(有 running 操作 / compound 未结束 / 批处理项进行中)
 }
 
-// Keep the loading state across page navigation until switching and verification finish.
+// Keep the loading state across page navigation until the local configuration transaction finishes.
 final _serviceSwitchesProvider = StateProvider<Set<LocalCodingVendor>>((ref) => {});
 
 class LocalCodingToolsPage extends ConsumerStatefulWidget {
@@ -68,31 +68,6 @@ class LocalCodingToolsPage extends ConsumerStatefulWidget {
   @override
   ConsumerState<LocalCodingToolsPage> createState() =>
       _LocalCodingToolsPageState();
-}
-
-// Codex shares config.toml, but the desktop check stops at L2. Run
-// the independent CLI's global L3 probe without reinstalling or rewriting it.
-Future<void> _verifyPendingCodexCli(WidgetRef ref) async {
-  const vendor = LocalCodingVendor.codex;
-  const target = LocalCodingTarget.codexCli;
-  final data = ref.read(localCodingToolsProvider).value;
-  if (data == null || data.hasRunningBatch(vendor)) return;
-  final snap = data.snapshot;
-  if (!snap.canVerify || !snap.hasTarget(target) ||
-      !snap.hasTarget(vendor.desktopTarget)) {
-    return;
-  }
-  final desktop = snap.configurationFor(vendor.desktopTarget);
-  final cli = _VendorCard._rowView(data, target, data.batchFor(vendor));
-  if (!desktop.switchedToReadyAgent || !desktop.globalVerifiedL2 ||
-      desktop.globalDrifted || !cli.config.globalSwitched ||
-      !cli.tool.supportsEnable || cli.tool.versionTooOld ||
-      cli.tool.resultUnreadable || cli.tool.installedVersion.isEmpty ||
-      cli.state != _RowState.switchedUnverified) {
-    return;
-  }
-  await ref.read(localCodingToolsProvider.notifier)
-      .recheckVendor(vendor, formFactor: LocalCodingFormFactor.cli);
 }
 
 Future<bool> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
@@ -192,13 +167,10 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
                 sessionFactory: widget.apiSettingsSessionFactory ??
                     ProcessLocalCodingBridgeSessionFactory(),
               );
+              if (changed) ModelServiceUsage.notifyEngineChanged(vendor.name);
               if (changed && mounted) {
                 ref.invalidate(_toolServiceInfoProvider);
                 await notifier.refreshQuiet();
-                if (mounted) {
-                  await notifier.recheckVendor(vendor,
-                      formFactor: LocalCodingFormFactor.desktop);
-                }
               }
             });
           } on ModelServiceBusy {
@@ -207,21 +179,6 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
             if (mounted) BotToast.showText(text: '蜂桥密钥同步失败，请在本地开发工具重新选择服务');
           }
           if (!mounted) return;
-        }
-        final code = row._verifyFailure?.code ?? '';
-        final retryLocal = row.state == _RowState.needsAttention &&
-            row.config.switchedToReadyAgent && !row.config.globalDrifted &&
-            !row.config.pathUnsafe && !row.authorizationLost &&
-            row.repairError == null &&
-            (code.endsWith('-VERIFY-NOT_CONFIGURED') ||
-             code.endsWith('-VERIFY-COMPONENT_MISSING') ||
-             code.endsWith('-VERIFY-INSTALLATION_CHANGED'));
-        if (row.state == _RowState.switchedUnverified || retryLocal) {
-          await notifier.recheckVendor(vendor, formFactor: LocalCodingFormFactor.desktop);
-        }
-        if (mounted && vendor == LocalCodingVendor.codex &&
-            !ref.read(_serviceSwitchesProvider).contains(vendor)) {
-          await _verifyPendingCodexCli(ref);
         }
       }
     } finally {
@@ -1073,7 +1030,7 @@ class _CardFacts {
           case LocalCodingRelayFailure.forbidden:
             return const _Fact('服务商拒绝访问', _DotColor.error);
           case LocalCodingRelayFailure.paymentRequired:
-            return const _Fact('服务商要求付费', _DotColor.error);
+            return const _Fact('余额不足或需付费', _DotColor.error);
           case LocalCodingRelayFailure.endpointMissing:
             return const _Fact('找不到模型接口', _DotColor.error);
           case LocalCodingRelayFailure.upstreamUnavailable:
@@ -1105,9 +1062,8 @@ class _CardFacts {
             ? const _Fact('未检测', _DotColor.muted)
             : const _Fact('不适用', _DotColor.muted);
       case _RowState.switchedUnverified:
-        return const _Fact('待检测', _DotColor.muted);
       case _RowState.configured:
-        return const _Fact('正常', _DotColor.success);
+        return const _Fact('已配置', _DotColor.muted);
       case _RowState.switched:
       case _RowState.installedOfficial:
       case _RowState.enableUnsupported:
@@ -1300,7 +1256,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                   switching: _switchingService,
                   sessionFactory: widget.apiSettingsSessionFactory,
                   enabled: !_openingDesktop && !_processing && !_inspecting,
-                  guideApplied: rows.any((r) => r.config.switchedToReadyAgent && r.config.globalVerifiedL2 && !r.config.globalDrifted && !r.needsRepair),
+                  guideApplied: rows.any((r) => r.config.switchedToReadyAgent && r.config.globalSwitched && !r.config.globalDrifted && !r.needsRepair),
                   onSelected: _selectService,
                 ),
                 connection: _connectionStatus(context, facts),
@@ -1366,7 +1322,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               sessionFactory: widget.apiSettingsSessionFactory,
               enabled: !_openingDesktop && !_processing && !_inspecting,
               guideApplied: rows.any((r) => r.config.switchedToReadyAgent &&
-                  r.config.globalVerifiedL2 && !r.config.globalDrifted &&
+                  r.config.globalSwitched && !r.config.globalDrifted &&
                   !r.needsRepair),
               onSelected: _selectService,
             ),
@@ -1436,7 +1392,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         }
         return null;
       case _RowState.switchedUnverified:
-        return '已切换为自定义模型 API，尚未检测服务连接';
+        return null;
       case _RowState.enableUnsupported:
         return _rowHint(rows
                 .firstWhere((r) => r.state == _RowState.enableUnsupported)) ??
@@ -1497,8 +1453,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   }
 
   /// 底部按钮(F31 §3.2.1,2026-09-17):主按钮按卡状态取值,不再按功能开关堆 if。
-  /// 切换服务统一走下拉菜单；异常时提供「修复配置」。中转站拒绝、已切换待检测只给
-  /// 「重新检测」;运行正常没有主操作,「打开」实心。
+  /// 切换服务统一走下拉菜单；异常时提供「修复配置」。已配置的工具可用连接栏按钮手动检测。
   List<Widget> _footerButtons(BuildContext context, {bool listStyle = false}) {
     if (_switchingService) return const [];
     final notifier = ref.read(localCodingToolsProvider.notifier);
@@ -1579,9 +1534,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       case _RowState.processing:
       case _RowState.unsupported:
         return null;
-      // 「已切换，尚未检测服务连接」:说明文字要的下一步就是检测。
       case _RowState.switchedUnverified:
-        return recheck;
+        return null; // Optional deep check remains on the connection icon.
       // 中转站拒绝或配置路径不安全时,需用户处理后重新检测。
       case _RowState.needsAttention:
       case _RowState.componentMissing:
@@ -1687,7 +1641,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       _RowState.unsupported => cli.tool.resultUnreadable ? '检测异常' : '暂不支持',
       _RowState.needsAttention => cli.tool.uiState == LocalCodingToolUiState.repairable
           ? '安装损坏' : _CardFacts(rows: [cli], cardState: cli.state).connection().value,
-      _RowState.switchedUnverified => '服务待检测',
+      _RowState.switchedUnverified => '已配置',
       _RowState.switched => '服务正常',
       _ => cli.tool.installedVersion.isEmpty ? '已安装' : 'v${cli.tool.installedVersion}',
     };
@@ -1704,6 +1658,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final fact = _installedRows.isNotEmpty && incomplete
         ? const _Fact('命令行未就绪', _DotColor.warning)
         : cliFact != null && (desktop.tone == _DotColor.success ||
+            (desktop.tone == _DotColor.muted && cli?.state == _RowState.switched) ||
             (desktop.tone == _DotColor.muted && cliFact.tone == _DotColor.error)) ? cliFact : desktop;
     final busy = _inspecting || _processing;
     final abnormal = fact.tone == _DotColor.error || fact.tone == _DotColor.warning;
@@ -1719,6 +1674,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       onDetails: !busy && abnormal && _connectionIssues.isNotEmpty && snapshot.canDiagnose
           ? () => _showDiagnostics(context, _connectionIssues.first.target) : null,
       checking: busy,
+      deepCheck: cli?.config.switchedToReadyAgent == true,
       onRecheck: busy ? null : _recheckPressed(context),
     );
   }
@@ -1751,25 +1707,25 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   }
 
   void _reportToolFailure(Object? error, String provider, StackTrace stack,
-      {bool opening = false, bool verifiedWrite = false, bool restoring = false}) {
+      {bool opening = false, bool restoring = false}) {
     final trace = LocalCodingTrace.current;
     final code = switch (error) {
       LocalCodingToolsException e => e.code,
       LocalCodingBridgeException e => e.code,
-      _ => opening ? 'open_failed' : verifiedWrite ? 'verify_failed' : 'switch_failed',
+      _ => opening ? 'open_failed' : 'switch_failed',
     };
     trace?.fail(code, stack);
     final reason = code.split('-').last;
     final message = error == null ? '切换未完成，请稍后重试' : _userMessage(error);
     final actionable = const {
-      'TOKEN_EXPIRED', 'QUOTA_EXHAUSTED', 'TARGET_IN_USE',
+      'TOKEN_EXPIRED', 'INSUFFICIENT_BALANCE', 'QUOTA_EXHAUSTED', 'TARGET_IN_USE',
       'CATALOG_FETCH_TIMEOUT',
       'FILE_IN_USE', 'COMPONENT_IN_USE', 'BUSY', 'AUTHORIZATION_TIMEOUT',
       'SYSTEM_CANCELLED', 'AUTHORIZATION_CANCELLED', 'CANCELLED',
       'QUIT_FAILED', 'VERSION_TOO_OLD', 'shared_config_too_old',
     }.contains(reason);
     if (trace == null || actionable || !LocalCodingVendor.profileVendors.contains(vendor)) {
-      BotToast.showText(text: verifiedWrite ? '已切换至$provider，连接检测未通过。$message' : message);
+      BotToast.showText(text: message);
       return;
     }
     final stage = switch (reason) {
@@ -1788,7 +1744,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       'PROTOCOL_MISMATCH' => '校验模型服务响应',
       _ when reason.startsWith('CATALOG_') || reason == 'MODEL_LIST_UNAVAILABLE' => '获取模型列表',
       _ when code.contains('-INSTALL-') => '安装组件',
-      _ when verifiedWrite => '检测服务连接',
       _ when restoring => '恢复官方配置',
       _ when opening => '打开桌面端',
       _ => '写入本地配置',
@@ -1816,8 +1771,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     // original trace, not another vendor's most recent diagnostic.
     unawaited(showDialog<void>(context: context, builder: (_) => LocalCodingFailureDialog(
       title: opening ? '$app 桌面端打开失败' : restoring ? '$app 官方配置恢复失败' :
-          verifiedWrite ? '$app 服务连接检测失败' : '$app 模型服务切换失败',
-      message: verifiedWrite ? '已切换至$provider。$description' : description,
+          '$app 模型服务切换失败',
+      message: description,
       provider: provider, stage: stage, code: code, trace: trace,
     )));
   }
@@ -1992,7 +1947,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       if (restored) {
         notifier.dismissBatch(vendor);
         ref.invalidate(_toolServiceInfoProvider);
-        await notifier.recheckVendor(vendor, formFactor: LocalCodingFormFactor.desktop);
       }
     });
   }
@@ -2004,7 +1958,14 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     loading.state = {...loading.state, switchingVendor};
     try {
       await LocalCodingTrace.run('switch', switchingVendor.name,
-          () => ModelServiceUsage.change('engine:${switchingVendor.name}', action));
+          () => ModelServiceUsage.change('engine:${switchingVendor.name}', () async {
+            try {
+              await action();
+            } finally {
+              // A partial switch may already have changed the CLI profile.
+              ModelServiceUsage.notifyEngineChanged(switchingVendor.name);
+            }
+          }));
     } on ModelServiceBusy catch (error) {
       BotToast.showText(text: error.message);
     } finally {
@@ -2101,7 +2062,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       if (providerName == null) return;
       await _duringServiceSwitch(() async {
       try {
-        var latest = await notifier.inspectForToolAction();
+        var latest = await notifier.inspectForToolAction(vendor);
         if (!mounted || !await _restoreDetectedTools(ref, latest, only: vendor,
             restoreHost: false, restoreCli: false) || !mounted) {
           return;
@@ -2196,26 +2157,12 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         if (!mounted) return;
         ref.invalidate(_toolServiceInfoProvider);
         final batch = ref.read(localCodingToolsProvider).value?.batchFor(vendor);
-        final verificationFailed = configurable.any((row) {
-          final compound = ref.read(localCodingToolsProvider).value?.compoundFor(row.target);
-          return compound?.failed == true && compound?.phase == LocalCodingCompoundPhase.verify;
-        });
-        final onlyVerificationFailed = verificationFailed && configurable.every((row) {
-          final item = batch?.itemFor(row.target);
-          final compound = ref.read(localCodingToolsProvider).value?.compoundFor(row.target);
-          return item?.status == LocalCodingBatchItemStatus.succeeded ||
-              (compound?.failed == true && compound?.phase == LocalCodingCompoundPhase.verify);
-        });
         if (error != null || batch?.allSucceeded != true) {
           if (batch?.items.values.any((item) => item.status == LocalCodingBatchItemStatus.cancelled) != true) {
-            _reportToolFailure(error, name, StackTrace.current, verifiedWrite: onlyVerificationFailed);
+            _reportToolFailure(error, name, StackTrace.current);
           }
         }
-        if (!verificationFailed) notifier.dismissBatch(vendor);
-        if (vendor == LocalCodingVendor.codex && error == null &&
-            batch?.allSucceeded == true && !verificationFailed) {
-          await _verifyPendingCodexCli(ref);
-        }
+        notifier.dismissBatch(vendor);
       } on LocalCodingServiceSelectionException catch (error, stack) {
         if (error.diagnosticCode case final code?) {
           if (mounted) _reportToolFailure(LocalCodingToolsException(code, error.message), providerName, stack);
@@ -2249,7 +2196,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
 Future<bool> _upgradeBeforeAction(
     BuildContext context, WidgetRef ref, LocalCodingVendor vendor, {String? providerName}) async {
   final notifier = ref.read(localCodingToolsProvider.notifier);
-  final data = await notifier.inspectForToolAction();
+  final data = await notifier.inspectForToolAction(vendor);
   if (!context.mounted) return false;
   final snapshot = data.snapshot;
   final updates = [
@@ -2554,11 +2501,11 @@ class _ConnectConfirmDialog extends StatelessWidget {
               const _NumberedStep(
                 index: 3,
                 icon: CupertinoIcons.checkmark_shield,
-                label: '检测服务连接是否正常',
+                label: '校验本地配置与凭证',
                 connector: false,
               ),
             ] else
-              Text('配置已指向自定义模型 API，只重新检测服务连接。', style: small),
+              Text('配置已指向自定义模型 API，完成后可手动检测服务连接。', style: small),
             const SizedBox(height: 16),
             Text('本次接入：$names', style: small),
             if (quit.isNotEmpty) ...[
@@ -2698,7 +2645,7 @@ class _ItemProgress {
 }
 
 /// 图 11 · 进度弹框(按形态分块)。安装:下载安装包 / 验证安装包 / 安装应用 /
-/// 检测软件状态;切换:备份原有配置 / 写入自定义模型 API 配置 / 检测服务连接。
+/// 检测软件状态;切换:备份原有配置 / 写入自定义模型 API 配置 / 校验配置与凭证。
 /// 弹框自己观察 provider 的批处理 + 各项 operation / compound;全部成功自动
 /// 关闭,任一项失败停留并给出诊断入口。
 /// v3.11(2026-09-14):运行中可用右上角 × / Esc 关闭,批处理在后台继续(provider
@@ -2760,9 +2707,6 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
           lastOp: _lastOps[target],
           compound: compound,
           lastCompound: _lastCompounds[target],
-          // 升级:已切换态多一步全局验证。
-          chainVerify:
-              data?.snapshot.configurations[target]?.switchedToReadyAgent ?? false,
         );
       }
       if (componentItem != null) {
@@ -2809,25 +2753,25 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
     switch (kind) {
       case LocalCodingBatchKind.install:
         title = '正在安装 $name';
-        subtitle = '请保持 ReadyAgent 运行，安装完成后将自动检测';
+        subtitle = '请保持 ReadyAgent 运行，安装完成后将检查软件状态';
         footer = claudeDesktop ? offlineHint : '安装过程通常需要 1–3 分钟';
         cancelLabel = '取消安装';
         break;
       case LocalCodingBatchKind.connect:
         title = '正在接入 $name';
-        subtitle = '请保持 ReadyAgent 运行，完成后将自动检测服务连接';
+        subtitle = '请保持 ReadyAgent 运行，完成后可手动检测服务连接';
         footer = claudeDesktop ? '如需补齐 Claude 工作区，将下载完整离线包' : '要下载新版本时通常需要 1–3 分钟，否则半分钟内完成';
         cancelLabel = '取消';
         break;
       case LocalCodingBatchKind.switchToReadyAgent:
         title = '正在切换 $name';
-        subtitle = '请保持 ReadyAgent 运行，完成后将自动检测服务连接';
+        subtitle = '请保持 ReadyAgent 运行，完成后可手动检测服务连接';
         footer = '检测通常在半分钟内完成';
         cancelLabel = '取消检测';
         break;
       case LocalCodingBatchKind.repairSwitch:
         title = '正在修复 $name';
-        subtitle = '请保持 ReadyAgent 运行，完成后将自动检测服务连接';
+        subtitle = '请保持 ReadyAgent 运行，完成后可手动检测服务连接';
         footer = '检测通常在半分钟内完成';
         cancelLabel = '取消检测';
         break;
@@ -2839,7 +2783,7 @@ class _BatchProgressDialogState extends ConsumerState<_BatchProgressDialog> {
         break;
       case LocalCodingBatchKind.upgrade:
         title = '正在升级 $name';
-        subtitle = '请保持 ReadyAgent 运行，升级不改动你的配置；已切换的形态完成后将自动检测连接';
+        subtitle = '请保持 ReadyAgent 运行，升级会保留现有配置';
         footer = claudeDesktop ? offlineHint : '升级通常需要 1–3 分钟';
         cancelLabel = '取消升级';
         break;
@@ -3130,7 +3074,6 @@ _ItemProgress _itemProgress({
   required LocalCodingCompound? compound,
   required LocalCodingCompound? lastCompound,
   LocalCodingBatchItem? componentStep,
-  bool chainVerify = false,
 }) {
   final item = componentStep ?? batch?.itemFor(target);
   final shownOp = op ?? lastOp;
@@ -3184,31 +3127,19 @@ _ItemProgress _itemProgress({
       break;
     case LocalCodingBatchKind.switchToReadyAgent:
     case LocalCodingBatchKind.repairSwitch:
-      steps = target.isDesktop
-          ? const ['备份原有配置', '写入 ReadyAgent 配置', '校验配置与凭证']
-          : const ['备份原有配置', '写入 ReadyAgent 配置', '检测服务连接'];
+      steps = const ['备份原有配置', '写入 ReadyAgent 配置', '校验配置与凭证'];
       final phase =
           shownCompound?.phase ?? LocalCodingCompoundPhase.switchWrite;
       activeIndex = phase == LocalCodingCompoundPhase.switchWrite ? 0 : 2;
       label = activeIndex == 0
           ? '正在备份并写入配置...'
-          : (target.isDesktop ? '正在校验配置与凭证...' : '正在检测服务连接...');
+          : '正在校验配置与凭证...';
       if (activeIndex == 2 && shownOp != null) {
         percent = _verifyPercent(shownOp, target);
       }
       break;
     case LocalCodingBatchKind.upgrade:
-      // 契约 §2.7.4 · 升级四步,已切换态再加一步全局验证(此时 op 是 verify 的探针)。
-      const base = ['下载安装包', '验证安装包', '安装新版本', '检测软件状态'];
-      steps = chainVerify
-          ? [...base, target.isDesktop ? '校验配置与凭证' : '检测服务连接']
-          : base;
-      if (shownOp != null && shownOp.kind == LocalCodingOperationKind.verify) {
-        activeIndex = 4;
-        label = target.isDesktop ? '正在校验配置与凭证...' : '正在检测服务连接...';
-        percent = _verifyPercent(shownOp, target);
-        break;
-      }
+      steps = const ['下载安装包', '验证安装包', '安装新版本', '检测软件状态'];
       final stage = shownOp?.stage ?? 'preflight';
       activeIndex = switch (stage) {
         'verifying' => 1,
@@ -3237,7 +3168,7 @@ _ItemProgress _itemProgress({
       break;
     case LocalCodingBatchKind.connect:
       // F31 §3.2.1 · 按该形态的接入计划显示步骤:程序到位(四步,跳过则不显示)→
-      // 写入ReadyAgent配置(已切换且未漂移则不显示)→ 检测服务连接。第②③步以 compound
+      // 写入ReadyAgent配置(已切换且未漂移则不显示)→ 本地校验。第②③步以 compound
       // 为准(此时 op 是 verify 的探针),第①步以安装 op 的 stage 为准。
       final plan = batch?.plans[target] ?? const LocalCodingConnectPlan();
       final programSteps = switch (plan.action) {
@@ -3256,11 +3187,11 @@ _ItemProgress _itemProgress({
           ],
         _ => const ['下载安装包', '验证安装包', '安装新版本', '检测软件状态'],
       };
-      final verifyLabel = target.isDesktop ? '正在校验配置与凭证...' : '正在检测服务连接...';
+      final verifyLabel = '正在校验本地配置...';
       steps = [
         ...programSteps,
         if (plan.writeConfig) '写入 ReadyAgent 配置',
-        target.isDesktop ? '校验配置与凭证' : '检测服务连接',
+        '校验本地配置',
       ];
       final configIndex = plan.writeConfig ? programSteps.length : -1;
       final verifyIndex = steps.length - 1;
@@ -4160,7 +4091,8 @@ class _FactText extends StatelessWidget {
 
 /// 单行连接状态；异常原因按需悬停展开，不挤占表格行高。
 class _ConnectionValue extends StatelessWidget {
-  const _ConnectionValue({required this.fact, required this.onRecheck,
+  final bool deepCheck;
+  const _ConnectionValue({required this.fact, required this.onRecheck, this.deepCheck = false,
     this.reason, this.onDetails, this.checking = false});
   final _Fact fact;
   final String? reason;
@@ -4204,7 +4136,7 @@ class _ConnectionValue extends StatelessWidget {
       ],
       const SizedBox(width: 4),
       IconButton(
-        tooltip: '重新检测', onPressed: onRecheck,
+        tooltip: deepCheck ? '深度检测（会调用模型，可能消耗额度）' : '重新检测', onPressed: onRecheck,
         style: IconButton.styleFrom(
           minimumSize: const Size(28, 32),
           maximumSize: const Size(28, 32),

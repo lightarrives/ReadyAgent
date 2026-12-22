@@ -777,7 +777,9 @@ func classify(targetID string, output []byte) string {
 	switch {
 	case fallbackUnauthorized.MatchString(text) || containsAny(text, "unauthorized", "invalid api key", "authentication_error", "invalid token"):
 		return code(targetID, "AUTH", "TOKEN_EXPIRED")
-	case fallbackTooMany.MatchString(text) || containsAny(text, "rate limit", "rate_limit", "quota", "insufficient_quota", "insufficient balance"):
+	case insufficientBalance(text):
+		return code(targetID, "GATEWAY", "INSUFFICIENT_BALANCE")
+	case fallbackTooMany.MatchString(text) || containsAny(text, "rate limit", "rate_limit", "quota", "insufficient_quota"):
 		return code(targetID, "GATEWAY", "QUOTA_EXHAUSTED")
 	case strings.Contains(text, "model") && containsAny(text, "not found", "does not exist", "not exist", "unknown", "unsupported", "not available", "无"):
 		return code(targetID, "GATEWAY", "MODEL_DENIED")

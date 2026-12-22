@@ -459,6 +459,39 @@ func TestGlobalCodexCatalogFollowsExecutablesAndRelay(t *testing.T) {
 	}
 }
 
+func TestProviderSwitchBoundsOnlyDiscoveryAndDoesNotClaimL3(t *testing.T) {
+	t.Parallel()
+	f := newCatalogFixture(t)
+	profile := f.manager.profiles[EnvironmentProd][TargetCodexCLI]
+	profile.DesktopModels = []string{profile.Model}
+	f.manager.profiles[EnvironmentProd][TargetCodexCLI] = CodexProfile(profile)
+	calls := 0
+	f.manager.gatewayModelIDs = func(ctx context.Context, _, _ string) ([]string, error) {
+		calls++
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > time.Second {
+			t.Fatal("interactive model discovery exceeded its network budget")
+		}
+		return nil, context.DeadlineExceeded
+	}
+	f.switchTo(t, TargetCodexCLI)
+	item := f.manifest(t, TargetCodexCLI)
+	if calls != 1 || item.ModelCatalog == nil || !item.ModelCatalog.Enabled || item.VerificationLevel == VerificationL3 {
+		t.Fatalf("expected one discovery, locally validated picker and no L3, calls=%d", calls)
+	}
+	f.manager.gatewayModelIDs = func(ctx context.Context, _, _ string) ([]string, error) {
+		calls++
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= time.Second {
+			t.Fatal("background refresh inherited interactive timeout")
+		}
+		return f.relayIDs, nil
+	}
+	if err := f.manager.RefreshGlobalModelCatalog(context.Background(), TargetCodexCLI); err != nil || calls != 2 {
+		t.Fatalf("refresh failed: %v, calls=%d", err, calls)
+	}
+	f.restore(t, TargetCodexCLI)
+}
+
 func TestGlobalCodexSwitchIsNotHeldUpByASlowGateway(t *testing.T) {
 	t.Parallel()
 	f := newCatalogFixture(t)

@@ -298,7 +298,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 	defer cancel()
 	record := previous.ModelCatalog
 	reusable := record != nil && record.Enabled && previous.ProfileVersion == profile.Version && record.ProviderModels == profile.providerCatalog
-	result := m.buildCodexCatalog(budget, targetID, profile, switching && !reusable)
+	result := m.buildCodexCatalog(budget, targetID, profile, switching, switching && !reusable)
 	if result.Record.Enabled || !reusable || ctx.Err() != nil || result.failure == "CATALOG_ACCESS_DENIED" ||
 		(switching && result.failure == "CATALOG_NO_MODELS") {
 		return result
@@ -334,7 +334,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 // buildCodexCatalog lists the relay's models, merges the local catalogs and
 // validates the result with every local Codex. It never fails the caller: a
 // catalog that cannot be built or validated is simply disabled.
-func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profile GatewayProfile, allowConfigured bool) codexCatalogResult {
+func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profile GatewayProfile, switching, allowConfigured bool) codexCatalogResult {
 	result := codexCatalogResult{}
 	if !m.codexCatalogEnabledFeature() || strings.TrimSpace(profile.Model) == "" {
 		return result.failed(ctx, "CATALOG_NOT_CONFIGURED")
@@ -354,6 +354,11 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	timeout := codexCatalogCommandTimeout
 	if profile.providerCatalog && len(profile.DesktopModels) > 0 {
 		timeout = 4 * time.Second
+	}
+	if switching && profile.providerCatalog {
+		// Only bound remote discovery. Launch and scheduled refreshes keep
+		// the full window; local executable validation has its own budget.
+		timeout = 900 * time.Millisecond
 	}
 	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	ids, err := m.gatewayModelIDs(listCtx, targetID, profile.BaseURL)

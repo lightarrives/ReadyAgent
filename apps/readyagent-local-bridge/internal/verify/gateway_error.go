@@ -103,6 +103,11 @@ func parseClaudeGatewayError(output []byte) (gatewayError, bool) {
 // classifyGatewayError maps the relay's HTTP answer to a contract code.
 func classifyGatewayError(targetID string, answer gatewayError) string {
 	message := strings.ToLower(answer.Message)
+	// A relay can report wallet exhaustion as 403. Do not conflate it
+	// with model permissions or retry a paid request against another model.
+	if answer.Status != 401 && (answer.Status == 402 || insufficientBalance(message)) {
+		return code(targetID, "GATEWAY", "INSUFFICIENT_BALANCE")
+	}
 	if containsAny(message, "model_not_found", "model not found", "no available channel", "无可用渠道", "does not exist",
 		"issue with the selected model", "not configured for any group available to this request",
 		"unsupported model", "model is not supported", "invalid model") {
@@ -120,6 +125,10 @@ func classifyGatewayError(targetID string, answer gatewayError) string {
 	default:
 		return code(targetID, "GATEWAY", "PROTOCOL_MISMATCH")
 	}
+}
+
+func insufficientBalance(message string) bool {
+	return containsAny(message, "余额不足", "insufficient balance", "insufficient_balance", "insufficient funds")
 }
 
 // outputDetail renders a CLI probe's own output for error_detail when the

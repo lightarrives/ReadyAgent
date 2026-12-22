@@ -9,8 +9,44 @@ import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_m
 import 'package:readyagent_client/pages/model_service/models/ai_model_config.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
+import 'package:readyagent_client/pages/model_service/services/model_service_usage.dart';
 
 void main() {
+  for (final engine in ['codex', 'claude']) {
+    testWidgets('$engine 切换期间回到数字员工，旧请求和上一服务的菜单不会残留', (tester) async {
+      final old = Completer<EmployeeModelCatalog>();
+      final cache = EmployeeModelMenuCache();
+      var source = '';
+      var reads = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: EmployeeChatModelPicker(
+          cache: cache, engine: engine, choice: null, enabled: true, onChanged: (_) {},
+          load: (_) async {
+            reads++;
+            if (source.isEmpty) return old.future;
+            return EmployeeModelCatalog('$engine:$source', {'shared-id': source});
+          },
+        )),
+      ));
+      var previous = '旧模型';
+      for (source in ['蜂桥', '其他中转站', '官方']) {
+        ModelServiceUsage.notifyEngineChanged(engine);
+        await tester.pumpAndSettle();
+        if (!old.isCompleted) {
+          old.complete(EmployeeModelCatalog('$engine:old', {'old': '旧模型'}));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text(source), findsOneWidget);
+        expect(find.text(previous), findsNothing);
+        expect(cache.peek(engine)?.source, '$engine:$source');
+        previous = source;
+      }
+      ModelServiceUsage.notifyEngineChanged(engine == 'codex' ? 'claude' : 'codex');
+      await tester.pumpAndSettle();
+      expect(reads, 4);
+    });
+  }
+
   testWidgets('首次展示只读取模型，打开菜单才准备引擎', (tester) async {
     final initial = Completer<EmployeeModelCatalog>();
     final prepared = <String>[];

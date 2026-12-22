@@ -1415,6 +1415,8 @@ String _friendlyDomainMessage(String code) {
       return '网关或工具响应不一致，请重试或联系客服';
     case 'MODEL_DENIED':
       return '当前模型不可用，请联系管理员核对模型权限和可用线路。';
+    case 'INSUFFICIENT_BALANCE':
+      return '模型服务商账户余额不足，请充值后重新检测或切换服务商';
     case 'QUOTA_EXHAUSTED':
       return '当前模型用量已用完，请稍后再试';
     case 'PROCESS_FAILED':

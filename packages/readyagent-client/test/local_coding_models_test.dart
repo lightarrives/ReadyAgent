@@ -506,6 +506,8 @@ void main() {
 
   test('服务商错误区分密钥、权限、付费和地址，不回显原始凭据', () {
     for (final vendor in ['CLAUDE', 'CODEX']) {
+      expect(localCodingRelayFailure('LCT-${vendor}_CLI-GATEWAY-INSUFFICIENT_BALANCE', 'HTTP 403'),
+          LocalCodingRelayFailure.paymentRequired);
       expect(localCodingRelayFailure('LCT-${vendor}_CLI-GATEWAY-MODEL_ACCESS_DENIED', ''),
           LocalCodingRelayFailure.forbidden);
       for (final entry in {

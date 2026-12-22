@@ -59,7 +59,7 @@ func WorkBuddyHandler(detector *detect.Detector, configs *configuration.Manager,
 			return nil, operation.Fail("LCT-WORKBUDDY-CONFIG-"+code, err)
 		}
 		result["models"] = models
-		if state.UIState == detect.UIStateInstalledUnmanaged {
+		if req.Action == "status" && req.CheckConnection && state.UIState == detect.UIStateInstalledUnmanaged {
 			result["connection"] = models.CheckConnection(ctx, client)
 		}
 		return result, nil

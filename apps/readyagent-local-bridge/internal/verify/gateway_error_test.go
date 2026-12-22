@@ -99,6 +99,18 @@ func TestClassifyProbeKeepsTheRelayAnswer(t *testing.T) {
 	}
 }
 
+func TestBalanceIsNotPermissionOrRetryable(t *testing.T) {
+	for target, output := range map[string]string{
+		TargetClaudeCLI: `{"is_error":true,"api_error_status":403,"result":"API Error: 403 余额不足，请充值。"}`,
+		TargetCodexCLI:  "ERROR: unexpected status 403 Forbidden: Insufficient balance, url: https://relay.example/v1/responses",
+	} {
+		got, _ := classifyProbe(target, []byte(output))
+		if !strings.HasSuffix(got, "-GATEWAY-INSUFFICIENT_BALANCE") || transientGatewayCode(got) {
+			t.Errorf("%s: %s", target, got)
+		}
+	}
+}
+
 func TestGatewayDetailRedactsAndBounds(t *testing.T) {
 	t.Parallel()
 

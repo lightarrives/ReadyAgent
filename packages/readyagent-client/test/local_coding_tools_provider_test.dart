@@ -75,7 +75,7 @@ void main() {
     final container = _container(svc);
     await container.read(localCodingToolsProvider.future);
     final notifier = container.read(localCodingToolsProvider.notifier);
-    await notifier.connectTargets([LocalCodingTarget.codexCli]).timeout(
+    await notifier.recheckVendor(LocalCodingVendor.codex, formFactor: LocalCodingFormFactor.cli).timeout(
         const Duration(seconds: 5));
     final item = container
         .read(localCodingToolsProvider)
@@ -85,7 +85,7 @@ void main() {
     expect(item.errorCode, 'rpc_timeout');
     expect(item.errorMessage, '本地连接组件响应超时，请重试');
     svc.pollOverride = null;
-    await notifier.connectTargets([LocalCodingTarget.codexCli]).timeout(
+    await notifier.recheckVendor(LocalCodingVendor.codex, formFactor: LocalCodingFormFactor.cli).timeout(
         const Duration(seconds: 5));
     expect(
         container
@@ -345,8 +345,8 @@ void main() {
         batch.itemFor(LocalCodingTarget.codexDesktop).errorCode, 'switch_boom');
     expect(svc.switchedTargets,
         [LocalCodingTarget.codexCli, LocalCodingTarget.codexDesktop]);
-    expect(svc.startVerifyCalls, 1);
-    expect(svc.lastVerifyScope, LocalCodingVerifyScope.global);
+    expect(svc.startVerifyCalls, 0);
+    expect(svc.lastVerifyScope, isNull);
     expect(data.banner, isNull);
     // 失败项的 compound 保留给进度弹框显示错误码;关闭弹框时一并清掉。
     expect(data.compoundFor(LocalCodingTarget.codexDesktop)?.failed, isTrue);
@@ -399,7 +399,7 @@ void main() {
     expect(await notifier.diagnostics(LocalCodingTarget.codexCli), isNull);
   });
 
-  test('F31 §3.2.1 · connectTargets 未安装且环境开放:安装 → 写配置 → 验证,横幅"接入完成"', () async {
+  test('F31 §3.2.1 · connectTargets 未安装且环境开放:安装 → 写配置并本地校验,横幅"接入完成"', () async {
     final svc = _RecordingOperations();
     svc.snapshot = _installedOfficialSnapshot(notInstalled: {
       LocalCodingTarget.codexCli,
@@ -435,13 +435,13 @@ void main() {
         [LocalCodingInstallMode.install, LocalCodingInstallMode.install]);
     expect(svc.switchedTargets,
         [LocalCodingTarget.codexCli, LocalCodingTarget.codexDesktop]);
-    expect(svc.startVerifyCalls, 2);
-    expect(svc.lastVerifyScope, LocalCodingVerifyScope.global);
-    expect(data.banner?.title, '接入完成，Codex 已可以使用自定义模型 API');
+    expect(svc.startVerifyCalls, 0);
+    expect(svc.lastVerifyScope, isNull);
+    expect(data.banner?.title, '接入完成，Codex 已配置');
     expect(data.banner?.text, localCodingRelaunchHint);
   });
 
-  test('F31 §3.2.1 · connectTargets npm 旧版本:接管到目录版本 → 写配置 → 验证', () async {
+  test('F31 §3.2.1 · connectTargets npm 旧版本:接管到目录版本 → 写配置并本地校验', () async {
     final svc = _RecordingOperations();
     svc.snapshot = _catalogSnapshot(adoptVersion: '0.154.0');
     svc.startInstallResponse =
@@ -464,12 +464,12 @@ void main() {
         isNull);
     expect(svc.installModes, [LocalCodingInstallMode.adopt]);
     expect(svc.switchedTargets, [LocalCodingTarget.codexCli]);
-    expect(svc.startVerifyCalls, 1);
+    expect(svc.startVerifyCalls, 0);
     expect(container.read(localCodingToolsProvider).value!.banner?.title,
-        '接入完成，Codex 已可以使用自定义模型 API');
+        '接入完成，Codex 已配置');
   });
 
-  test('F31 §3.2.1 · connectTargets 标准位置低于目录:升级 → 写配置 → 验证;桌面端不是切不了的原因,不进链',
+  test('F31 §3.2.1 · connectTargets 标准位置低于目录:升级 → 写配置并本地校验;桌面端不是切不了的原因,不进链',
       () async {
     final svc = _RecordingOperations();
     // 目录对命令行和桌面端都给了更高版本;桌面端能正常切换,版本留给后台维护。
@@ -498,7 +498,7 @@ void main() {
     expect(svc.installModes, [LocalCodingInstallMode.upgrade]);
     expect(svc.switchedTargets,
         [LocalCodingTarget.codexCli, LocalCodingTarget.codexDesktop]);
-    expect(svc.startVerifyCalls, 2);
+    expect(svc.startVerifyCalls, 0);
   });
 
   test('F31 §3.2.1 · connectTargets 已是目录版本(或用户版本更高):不换程序,直接写配置', () async {
@@ -519,13 +519,13 @@ void main() {
         isNull);
     expect(svc.installModes, isEmpty);
     expect(svc.switchedTargets, [LocalCodingTarget.codexCli]);
-    expect(svc.startVerifyCalls, 1);
+    expect(svc.startVerifyCalls, 0);
   });
 
   // 2026-09-17 · 1.2.7 真机:已接入的 Claude 配置只缺新键(根证书补充),Bridge 报
   // global_upgrade_available,但接入链只看"未切换 / 漂移",直接跳去验证——缺的正是
   // 让验证通过的那一项,「修复并重试」每点一次都是同一个证书错误。
-  test('F31 §3.2.1 · connectTargets 已切换、未漂移但 Bridge 报配置可升级:先重写配置再验证', () async {
+  test('F31 §3.2.1 · connectTargets 已切换、未漂移但 Bridge 报配置可升级:重写配置并做本地校验', () async {
     final svc = _RecordingOperations();
     svc.snapshot = _installedOfficialSnapshot(
       switched: {LocalCodingTarget.claudeCli},
@@ -546,7 +546,7 @@ void main() {
     expect(svc.switchedTargets, [LocalCodingTarget.claudeCli]);
   });
 
-  test('F31 §3.2.1 · connectTargets 已切换且未漂移:不写配置,只重新验证', () async {
+  test('F31 §3.2.1 · connectTargets 已切换且未漂移:不重复写配置或发起探测', () async {
     final svc = _RecordingOperations();
     svc.snapshot = _catalogSnapshot(switched: {LocalCodingTarget.codexCli});
     svc.startVerifyResponse = _op(
@@ -565,13 +565,13 @@ void main() {
         isNull);
     expect(svc.installModes, isEmpty);
     expect(svc.switchCalls, 0);
-    expect(svc.startVerifyCalls, 1);
-    expect(svc.lastVerifyScope, LocalCodingVerifyScope.global);
+    expect(svc.startVerifyCalls, 0);
+    expect(svc.lastVerifyScope, isNull);
     expect(container.read(localCodingToolsProvider).value!.banner?.title,
-        '接入完成，Codex 已可以使用自定义模型 API');
+        '接入完成，Codex 已配置');
   });
 
-  test('F31 §3.2.1 · connectTargets 安装损坏:按锁定版本重装,再写配置 + 验证', () async {
+  test('F31 §3.2.1 · connectTargets 安装损坏:按锁定版本重装,再写配置并本地校验', () async {
     final svc = _RecordingOperations();
     svc.snapshot =
         _installedOfficialSnapshot(repairable: {LocalCodingTarget.codexCli});
@@ -591,7 +591,7 @@ void main() {
         isNull);
     expect(svc.installModes, [LocalCodingInstallMode.repair]);
     expect(svc.switchCalls, 1);
-    expect(svc.startVerifyCalls, 1);
+    expect(svc.startVerifyCalls, 0);
   });
 
   test('取消升级后不在下一次启动继续接入', () async {
@@ -707,7 +707,7 @@ void main() {
   });
 
   test(
-      '契约 §2.7.4 · upgradeTargets:startInstall(mode=upgrade)→ 已切换态再做全局验证;横幅带版本',
+      '契约 §2.7.4 · upgradeTargets:startInstall(mode=upgrade)→ 已切换态不发起模型请求;横幅带版本',
       () async {
     final svc = _RecordingOperations();
     svc.snapshot = _catalogSnapshot(
@@ -749,9 +749,9 @@ void main() {
       LocalCodingInstallMode.upgrade,
       LocalCodingInstallMode.upgrade,
     ]);
-    // 只有已切换的命令行形态在升级后做了全局验证;桌面端走官方,不验证。
-    expect(svc.startVerifyCalls, 1);
-    expect(svc.lastVerifyScope, LocalCodingVerifyScope.global);
+    // 升级后不自动调用模型。
+    expect(svc.startVerifyCalls, 0);
+    expect(svc.lastVerifyScope, isNull);
     expect(data.banner?.text, '升级完成，Codex CLI 0.154.0、Codex 桌面端 0.154.0 已可以使用');
   });
 
@@ -842,6 +842,33 @@ void main() {
             .reportDiagnostics(LocalCodingTarget.codexCli),
         isNull);
   });
+
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 官方、第三方间切换和恢复只改对应配置，不自动探测', () async {
+      final svc = _RecordingOperations()..snapshot = _installedOfficialSnapshot();
+      final container = _container(svc);
+      await container.read(localCodingToolsProvider.future);
+      final notifier = container.read(localCodingToolsProvider.notifier);
+      final inspections = svc.inspectCalls;
+      final targets = [vendor.cliTarget, vendor.desktopTarget];
+      for (var i = 0; i < 2; i++) {
+        svc.snapshot = _installedOfficialSnapshot(switched: targets.toSet());
+        svc.switchedTargets.clear();
+        expect(await notifier.connectTargets(targets, forceConfig: true), isNull);
+        expect(svc.switchedTargets, vendor == LocalCodingVendor.codex ? [vendor.cliTarget] : targets);
+        notifier.dismissBatch(vendor);
+      }
+      svc.snapshot = _installedOfficialSnapshot();
+      expect(await notifier.restoreTargets(targets), isNull);
+      expect(svc.restoreCalls, vendor == LocalCodingVendor.codex ? 1 : 2);
+      expect(svc.startVerifyCalls, 0);
+      expect(svc.inspectCalls, inspections);
+      final data = container.read(localCodingToolsProvider).requireValue;
+      for (final target in targets) {
+        expect(data.snapshot.configurationFor(target).globalSwitched, isFalse);
+      }
+    });
+  }
 
   test('F31 §3.2.1 · 恢复官方配置不再记"用户选择官方";之后再接入照常重新写配置', () async {
     final svc = _RecordingOperations();

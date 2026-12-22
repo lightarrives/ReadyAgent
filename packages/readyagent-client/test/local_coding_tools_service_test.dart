@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -847,6 +849,56 @@ void main() {
   });
 
   // ─── M1G · install / verify 长操作与错误映射 ─────────────────────────
+  for (final platform in ['macos', 'windows']) {
+    test('$platform 切换只读当前厂商，更新目录超时保留本地缓存且不迟到覆盖',
+      () async {
+      final events = <String>[];
+      final session = _FakeSession(events: events)
+        ..supported = {..._FakeSession(events: []).supported, 'catalog.apply', 'network.proxy_status', 'workbuddy.models'};
+      final signed = LocalCodingSignedCatalog(
+        catalog: const {'schema': 1, 'targets': {}},
+        kid: 'lc-catalog-test',
+        signature: 'YWJj',
+      );
+      final catalogApi = _FakeCatalogApi(events: events, catalog: signed);
+      final service = LocalCodingToolsService(
+        communityConfiguration: false,
+        bridgeFactory: _FakeSessionFactory(session, events),
+        api: _FakeApi(events: events),
+        catalogApi: catalogApi,
+        catalogRuntime: (platform: platform, arch: 'x64'),
+        deviceIdLoader: () async => deviceId,
+        appVersionLoader: () async => '1.1.7',
+        environmentLoader: () => 'test',
+        profileVersions: profiles,
+        identityLoader: () async => const LocalCodingSessionIdentity(
+          accountId: 'account-1',
+          tenantId: 'tenant-1',
+        ),
+        pendingRevocationStore: _MemoryPendingRevocationStore(),
+      );
+
+      final gate = Completer<void>();
+      catalogApi.delay = gate.future;
+      for (final vendor in LocalCodingVendor.values) {
+        events.clear();
+        final snapshot = await service.inspectVendor(vendor).timeout(const Duration(seconds: 2));
+        expect(snapshot.tools.keys, unorderedEquals(vendor.targets));
+        expect(events.where((e) => e.startsWith('detect.')),
+            vendor.targets.map((t) => 'detect.${t.id}'));
+        expect(events.where((e) => e.contains('proxy') || e.contains('workbuddy.models')), isEmpty);
+        if (!gate.isCompleted) {
+          gate.complete();
+          await Future<void>.delayed(Duration.zero);
+          expect(events.where((e) => e.startsWith('catalog.apply')), isEmpty);
+        } else {
+          expect(events, contains('catalog.apply.test.lc-catalog-test'));
+        }
+      }
+      expect(catalogApi.calls, LocalCodingVendor.values.length);
+    });
+  }
+
   test('契约 §2.7.4 · inspect 先拉目录交给 Bridge 验签;404 让 Bridge 清除;取不到或验签失败不影响快照',
       () async {
     final events = <String>[];
@@ -1304,6 +1356,8 @@ void main() {
     session.switchPlanAction = LocalCodingConfigurationAction.none;
     final snapshot =
         await service.switchToReadyAgent(LocalCodingTarget.codexDesktop);
+    expect(events.where((event) => event.startsWith('detect.')),
+        ['detect.codex_desktop', 'detect.codex_cli']);
     expect(events, contains('config.plan.codex_desktop.switch_global'));
     expect(events, contains('config.execute'));
     expect(
@@ -2199,6 +2253,7 @@ class _FakeCatalogApi implements LocalCodingCatalogApi {
   final List<String> events;
   LocalCodingSignedCatalog? catalog;
   bool unavailable = false;
+  Future<void>? delay;
   int calls = 0;
   String? lastPlatform;
   String? lastArch;
@@ -2212,6 +2267,7 @@ class _FakeCatalogApi implements LocalCodingCatalogApi {
     lastPlatform = platform;
     lastArch = arch;
     events.add('http.catalog');
+    if (delay != null) await delay;
     if (unavailable) throw const LocalCodingCatalogUnavailable('boom');
     return catalog;
   }

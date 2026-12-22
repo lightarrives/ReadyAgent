@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../model_service/services/model_service_usage.dart';
 import 'services/employee_model_catalog.dart';
 import 'services/local_model_client.dart';
 
@@ -40,6 +43,11 @@ class EmployeeModelMenuCache {
     return _pending[engine] = request;
   }
 
+  void invalidate(String engine) {
+    _entries.remove(engine);
+    _pending.remove(engine);
+  }
+
   void clear() {
     _entries.clear();
     _pending.clear();
@@ -74,10 +82,23 @@ class _EmployeeChatModelPickerState extends State<EmployeeChatModelPicker> {
   EmployeeModelCatalog? _catalog;
   String? _error;
   int _request = 0;
+  late final StreamSubscription<String> _engineChanges;
+
+  @override
+  void dispose() {
+    _engineChanges.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    _engineChanges = ModelServiceUsage.engineChanges.listen((engine) {
+      if (!mounted || engine != widget.engine) return;
+      widget.cache?.invalidate(engine);
+      _catalog = null;
+      _load();
+    });
     _catalog = widget.cache?.peek(widget.engine);
     _load();
   }

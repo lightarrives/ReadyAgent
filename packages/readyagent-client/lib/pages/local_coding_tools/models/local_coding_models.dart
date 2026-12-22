@@ -905,6 +905,35 @@ class LocalCodingToolsSnapshot {
   final bool remoteRevocationPending;
   final Set<String> supportedMethods;
 
+  // A switch changes both views of Codex. Merge into the *latest* snapshot
+  // so another card's concurrent update and proxy/WorkBuddy state survive.
+  LocalCodingToolsSnapshot withVendor(
+      LocalCodingVendor vendor, LocalCodingToolsSnapshot fresh) {
+    if (deviceId != fresh.deviceId || environment != fresh.environment) return fresh;
+    Map<LocalCodingTarget, T> merge<T>(
+        Map<LocalCodingTarget, T> old, Map<LocalCodingTarget, T> updated) =>
+        Map.unmodifiable({
+          for (final entry in old.entries)
+            if (entry.key.vendor != vendor) entry.key: entry.value,
+          for (final entry in updated.entries)
+            if (entry.key.vendor == vendor) entry.key: entry.value,
+        });
+    return LocalCodingToolsSnapshot(
+      deviceId: deviceId,
+      environment: environment,
+      credentialStatus: fresh.credentialStatus,
+      tools: merge(tools, fresh.tools),
+      configurations: merge(configurations, fresh.configurations),
+      expectedProfileVersions: merge(expectedProfileVersions, fresh.expectedProfileVersions),
+      repairErrors: merge(repairErrors, fresh.repairErrors),
+      registrationAvailable: fresh.registrationAvailable,
+      remoteRevocationPending: fresh.remoteRevocationPending,
+      supportedMethods: fresh.supportedMethods,
+      proxyStatus: proxyStatus,
+      workBuddy: workBuddy,
+    );
+  }
+
   bool get canInstall => supportedMethods.contains('install.execute');
   bool get canVerify => supportedMethods.contains('verify.execute');
   bool get canDiagnose => supportedMethods.contains('diagnostics.get_latest');
@@ -1558,6 +1587,9 @@ LocalCodingRelayFailure? localCodingRelayFailure(
   if (errorCode.endsWith('-GATEWAY-UPSTREAM_UNAVAILABLE')) {
     return LocalCodingRelayFailure.upstreamUnavailable;
   }
+  if (errorCode.endsWith('-GATEWAY-INSUFFICIENT_BALANCE')) {
+    return LocalCodingRelayFailure.paymentRequired;
+  }
   if (errorCode.endsWith('-GATEWAY-QUOTA_EXHAUSTED')) {
     return LocalCodingRelayFailure.quotaExhausted;
   }
@@ -1604,7 +1636,7 @@ String localCodingRelayFailureSummary(
     LocalCodingRelayFailure.forbidden =>
       '模型服务拒绝访问$paren，请联系管理员核对模型权限和服务商的访问限制',
     LocalCodingRelayFailure.paymentRequired =>
-      '模型服务要求付费$paren，请检查服务商账户余额和套餐状态',
+      '模型服务商账户余额不足或需付费$paren，请充值后重新检测或切换服务商',
     LocalCodingRelayFailure.endpointMissing =>
       '找不到模型接口$paren，请核对「模型服务」中的 API 地址和接口路径',
     LocalCodingRelayFailure.upstreamUnavailable =>
