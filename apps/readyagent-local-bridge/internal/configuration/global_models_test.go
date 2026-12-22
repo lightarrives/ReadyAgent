@@ -492,6 +492,49 @@ func TestProviderSwitchBoundsOnlyDiscoveryAndDoesNotClaimL3(t *testing.T) {
 	f.restore(t, TargetCodexCLI)
 }
 
+func TestIndependentCodexProbesJoinAndRejectEitherFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	passed := checkCodexBinaries(ctx, 2, func(i int) bool {
+		if i == 0 {
+			close(started)
+			return false
+		}
+		select {
+		case <-started:
+			return true
+		case <-ctx.Done():
+			t.Error("independent CLI and desktop probes serialized")
+			return false
+		}
+	})
+	if passed {
+		t.Fatal("accepted incompatible CLI")
+	}
+}
+
+func TestCodexSwitchSlowRelayUsesOnlyConfiguredModels(t *testing.T) {
+	f := newCatalogFixture(t)
+	profile := f.manager.profiles[EnvironmentProd][TargetCodexCLI]
+	profile.DesktopModels = []string{profile.Model}
+	f.manager.profiles[EnvironmentProd][TargetCodexCLI] = CodexProfile(profile)
+	f.manager.gatewayModelIDs = func(ctx context.Context, _, _ string) ([]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	f.switchTo(t, TargetCodexCLI)
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("slow provider blocked switch: %s", took)
+	}
+	models, err := decodeCodexCatalog(mustReadFile(t, f.manager.codexCatalogPath()))
+	if err != nil || len(models) != 1 || models[0]["slug"] != profile.Model {
+		t.Fatal("wrong fallback catalog", err)
+	}
+	f.restore(t, TargetCodexCLI)
+}
+
 func TestGlobalCodexSwitchIsNotHeldUpByASlowGateway(t *testing.T) {
 	t.Parallel()
 	f := newCatalogFixture(t)

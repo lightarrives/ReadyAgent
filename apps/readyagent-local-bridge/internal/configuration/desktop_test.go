@@ -289,6 +289,8 @@ func TestClaudeRestartOnlyForNewlyAppliedModels(t *testing.T) {
 	check([]string{"claude-latest", "claude-new"}, nil, "added", nil)
 	check([]string{"claude-latest", "claude-new"}, nil, "", nil)
 	check(nil, gatewaymodels.ErrDiscoveryUnsupported, "cached", nil)
+	check(nil, gatewaymodels.ErrInsufficientBalance, "insufficient_balance", nil)
+	check([]string{"claude-latest", "claude-new"}, nil, "", nil)
 	check(nil, gatewaymodels.ErrAccessDenied, "", gatewaymodels.ErrAccessDenied)
 	check(nil, nil, "", ErrClaudeModelsEmpty)
 	f.restore(t, target)

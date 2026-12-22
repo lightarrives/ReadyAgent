@@ -304,22 +304,17 @@ void main() {
       'config.plan.codex_cli',
       'config.execute',
       'status',
-      // 2026-09-15 · 按厂商检测:Codex 两形态的安装与配置读完再读 Claude。
+      // Enabling Codex reads back only its shared configuration.
       'detect.codex_cli',
       'detect.codex_desktop',
       'config.status.codex_cli',
       'config.status.codex_desktop',
-      'detect.claude_cli',
-      'detect.claude_desktop',
-      'config.status.claude_cli',
-      'config.status.claude_desktop',
       'close',
     ]);
     expect(snapshot.configurationFor(LocalCodingTarget.codexCli).configured,
         isTrue);
     expect(snapshot.configurationCurrent(LocalCodingTarget.codexCli), isTrue);
-    expect(snapshot.configurationFor(LocalCodingTarget.claudeCli).configured,
-        isFalse);
+    expect(snapshot.configurations.containsKey(LocalCodingTarget.claudeCli), isFalse);
   });
 
   test('one click rotates stale authorization before updating the profile',
@@ -895,7 +890,45 @@ void main() {
           expect(events, contains('catalog.apply.test.lc-catalog-test'));
         }
       }
+      for (final vendor in LocalCodingVendor.profileVendors) {
+        for (final manual in [true, false]) {
+          events.clear();
+          final snapshot = await service.inspectVendor(vendor, checkUpdates: false,
+              onProgress: manual ? (p) => expect(p.steps.every((step) =>
+                  step.vendor == null || step.vendor == vendor), isTrue) : null);
+          expect(snapshot.tools.keys, unorderedEquals(vendor.targets));
+          expect(events.where((e) => e.startsWith('detect.')),
+              vendor.targets.map((t) => 'detect.${t.id}'));
+          expect(events.any((e) => e.contains('workbuddy.models')), isFalse);
+          if (!manual || vendor != LocalCodingVendor.codex) {
+            expect(events.any((e) => e.contains('proxy')), isFalse);
+          }
+        }
+      }
       expect(catalogApi.calls, LocalCodingVendor.values.length);
+
+      // A delayed release manifest must still be verified by the next live
+      // session, and concurrent tool actions can share the read-only request.
+      service.invalidateToolCatalog();
+      final pending = Completer<void>();
+      catalogApi.delay = pending.future;
+      events.clear();
+      await Future.wait([
+        service.inspectVendor(LocalCodingVendor.codex),
+        service.inspectVendor(LocalCodingVendor.claude),
+      ]).timeout(const Duration(seconds: 2));
+      expect(catalogApi.calls, LocalCodingVendor.values.length + 1);
+      expect(events.where((e) => e.startsWith('catalog.apply')), isEmpty);
+      pending.complete();
+      await Future<void>.delayed(Duration.zero);
+      catalogApi.unavailable = true;
+      await service.inspectVendor(LocalCodingVendor.codex);
+      expect(events.where((e) => e.startsWith('catalog.apply')),
+          ['catalog.apply.test.lc-catalog-test']);
+      service.invalidateToolCatalog();
+      events.clear();
+      await service.inspectVendor(LocalCodingVendor.claude);
+      expect(events.where((e) => e.startsWith('catalog.apply')), isEmpty);
     });
   }
 

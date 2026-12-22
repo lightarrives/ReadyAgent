@@ -1,4 +1,6 @@
-String? formatBeeBridgeBalance(Object? quota, Object? unit) {
+import '../models/balance_reading.dart';
+
+BalanceReading? beeBridgeBalance(Object? quota, Object? unit) {
   if (quota is! num || unit is! num || !unit.isFinite || unit <= 0) {
     return null;
   }
@@ -8,8 +10,8 @@ String? formatBeeBridgeBalance(Object? quota, Object? unit) {
   if (!dollars.isFinite) return null;
   final absolute = dollars.abs();
   final amount = absolute.toStringAsFixed(2);
-  if (absolute > 0 && amount == '0.00') {
-    return dollars < 0 ? '>-\$0.01' : '<\$0.01';
-  }
-  return '${dollars < 0 ? '-' : ''}\$$amount';
+  final text = absolute > 0 && amount == '0.00'
+      ? (dollars < 0 ? '>-\$0.01' : '<\$0.01')
+      : '${dollars < 0 ? '-' : ''}\$$amount';
+  return (amount: text, kind: '账户余额', depleted: quota <= 0);
 }

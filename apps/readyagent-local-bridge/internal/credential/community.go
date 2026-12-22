@@ -11,19 +11,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 // BYOKSettings is accepted only over the local stdio RPC, never an HTTP API.
 type BYOKSettings struct {
-	DesktopModels []string `json:"desktop_models,omitempty"`
-	Revision      string   `json:"revision,omitempty"`
-	TargetID      string   `json:"target_id"`
-	BaseURL       string   `json:"base_url"`
-	Model         string   `json:"model"`
-	APIKey        string   `json:"api_key,omitempty"`
-	Save          bool     `json:"save,omitempty"`
-	Delete        bool     `json:"delete,omitempty"`
+	RollbackRevision string   `json:"rollback_revision,omitempty"`
+	DesktopModels    []string `json:"desktop_models,omitempty"`
+	Revision         string   `json:"revision,omitempty"`
+	TargetID         string   `json:"target_id"`
+	BaseURL          string   `json:"base_url"`
+	Model            string   `json:"model"`
+	APIKey           string   `json:"api_key,omitempty"`
+	Save             bool     `json:"save,omitempty"`
+	Delete           bool     `json:"delete,omitempty"`
 }
 type BYOKInfo struct {
 	KeyMatches     *bool    `json:"key_matches,omitempty"`
@@ -36,7 +38,36 @@ type BYOKInfo struct {
 
 // CommunityManager uses separate secure items from platform device credentials.
 // It never registers a device, calls BeeBridge or exchanges platform tokens.
-type CommunityManager struct{ backend secureItemBackend }
+type CommunityManager struct {
+	backend secureItemBackend
+	mu      sync.Mutex
+	// Each settings session owns a short-lived stdio helper. Never put a
+	// backup key on disk or expose it to the Dart caller.
+	undoTarget, undoRevision string
+	undoBytes                []byte
+}
+
+func (m *CommunityManager) forgetUndo() {
+	zeroBytes(m.undoBytes)
+	m.undoBytes = nil
+	m.undoTarget, m.undoRevision = "", ""
+}
+
+func (m *CommunityManager) rollback(ctx context.Context, target, revision string) error {
+	if m.undoTarget != target || m.undoRevision != revision {
+		return ErrInvalidData
+	}
+	defer m.forgetUndo()
+	current, err := m.load(ctx, target)
+	if err != nil || current.Revision != revision {
+		return ErrInvalidData
+	}
+	account := "community-byok-" + target + "-v1"
+	if m.undoBytes == nil {
+		return m.backend.Delete(ctx, account)
+	}
+	return m.backend.Save(ctx, account, m.undoBytes)
+}
 
 func NewCommunityManager() (*CommunityManager, error) {
 	root, err := os.UserConfigDir()
@@ -101,10 +132,18 @@ func ValidBYOK(v BYOKSettings) bool {
 }
 func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKInfo, error) {
 	target, err := byokTarget(v.TargetID)
-	if err != nil || (v.Save && v.Delete) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil || (v.Save && v.Delete) || (v.RollbackRevision != "" && (v.Save || v.Delete)) {
 		return BYOKInfo{}, ErrInvalidData
 	}
+	if v.RollbackRevision != "" {
+		if err := m.rollback(ctx, target, v.RollbackRevision); err != nil {
+			return BYOKInfo{}, err
+		}
+	}
 	if v.Delete {
+		m.forgetUndo()
 		if err = m.backend.Delete(ctx, "community-byok-"+target+"-v1"); err != nil && !errors.Is(err, ErrNotFound) {
 			return BYOKInfo{}, ErrKeychainUnavailable
 		}
@@ -147,9 +186,17 @@ func (m *CommunityManager) Settings(ctx context.Context, v BYOKSettings) (BYOKIn
 			return BYOKInfo{}, ErrInvalidData
 		}
 		defer zeroBytes(raw)
-		if e = m.backend.Save(ctx, "community-byok-"+target+"-v1", raw); e != nil {
+		account := "community-byok-" + target + "-v1"
+		before, loadErr := m.backend.Load(ctx, account)
+		if loadErr != nil && !errors.Is(loadErr, ErrNotFound) {
 			return BYOKInfo{}, ErrKeychainUnavailable
 		}
+		if e = m.backend.Save(ctx, account, raw); e != nil {
+			zeroBytes(before)
+			return BYOKInfo{}, ErrKeychainUnavailable
+		}
+		m.forgetUndo()
+		m.undoTarget, m.undoRevision, m.undoBytes = target, v.Revision, before
 	}
 	stored, err := m.load(ctx, target)
 	if errors.Is(err, ErrNotFound) {

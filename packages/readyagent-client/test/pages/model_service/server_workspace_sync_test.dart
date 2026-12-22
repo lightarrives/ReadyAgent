@@ -87,7 +87,11 @@ void main() {
     await root.delete(recursive: true);
   });
   Future<void> initialize() async {
-    await store.saveProviders([provider]);
+    // Renaming an enabled local provider requires a previously verified key.
+    // An unverified fixture is disabled on load and would test re-enabling it.
+    await store.saveProviders([
+      AppConfig.serverWorkspace ? provider : provider.copyWith(keyVerified: true),
+    ]);
     await store.setApiKey(provider.id, 'fixture-file-key');
     container = ProviderContainer(
         overrides: [modelServiceStoreProvider.overrideWithValue(store)]);

@@ -63,3 +63,47 @@ func TestCommunityKeyStaysBoundToAddress(t *testing.T) {
 		t.Fatal("explicit new key rejected", err)
 	}
 }
+
+func TestSwitchRollbackIsSessionAndRevisionScoped(t *testing.T) {
+	for _, target := range []string{TargetClaudeCLI, TargetCodexCLI} {
+		t.Run(target, func(t *testing.T) {
+			ctx := context.Background()
+			backend := &communityFileBackend{root: t.TempDir()}
+			m := &CommunityManager{backend: backend}
+			other := &CommunityManager{backend: backend}
+			settings := BYOKSettings{TargetID: target, BaseURL: "https://one.example", Model: "demo", APIKey: "test-only", Save: true}
+			save := func(manager *CommunityManager) string {
+				r, err := manager.Settings(ctx, settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.ProfileVersion
+			}
+			undo := BYOKSettings{TargetID: target, RollbackRevision: save(m)}
+			if _, err := other.Settings(ctx, undo); err == nil {
+				t.Fatal("foreign session restored")
+			}
+			if got, err := m.Settings(ctx, undo); err != nil || got.KeyConfigured {
+				t.Fatal("initial write not removed", err)
+			}
+			old := save(m)
+			settings.BaseURL = "https://two.example"
+			settings.APIKey = "test-replacement"
+			undo.RollbackRevision = save(m)
+			if got, err := m.Settings(ctx, undo); err != nil || got.ProfileVersion != old {
+				t.Fatal("revision not recovered", err)
+			}
+			if key, err := m.KeyForProfile(ctx, target, "https://one.example", old); err != nil || key != "test-only" {
+				t.Fatal("previous profile not recovered")
+			}
+			undo.RollbackRevision = save(m)
+			newer := save(other)
+			if _, err := m.Settings(ctx, undo); err == nil {
+				t.Fatal("overwrote a later switch")
+			}
+			if got, _ := m.Settings(ctx, BYOKSettings{TargetID: target}); got.ProfileVersion != newer {
+				t.Fatal("later switch lost")
+			}
+		})
+	}
+}

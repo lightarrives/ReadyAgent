@@ -85,6 +85,11 @@ func TestCodexOpenRefreshesActiveProviderOnce(t *testing.T) {
 			config := string(mustReadFile(t, f.codexPath))
 			ids = nil
 			f.manager.catalogPlanBudget = 50 * time.Millisecond
+			failure = gatewaymodels.ErrInsufficientBalance
+			open("insufficient_balance", 1)
+			if string(mustReadFile(t, path)) != saved || string(mustReadFile(t, f.codexPath)) != config {
+				t.Fatal("balance failure changed the last usable catalog or config")
+			}
 			failure = gatewaymodels.ErrAccessDenied
 			_, _, denied := f.manager.PrepareCodexDesktop(context.Background(), f.installs[target].InstallationID)
 			if !errors.Is(denied, ErrCodexModelsUnavailable) || ValidationReason(denied) != "CATALOG_ACCESS_DENIED" {
@@ -146,4 +151,29 @@ func TestCodexOpenKeyChangedDuringDiscovery(t *testing.T) {
 			t.Fatalf("used stale key after rotation: %v", err)
 		}
 	}
+}
+
+func TestCodexSwitchWithEmptyWalletUsesConfiguredModels(t *testing.T) {
+	f := newCatalogFixture(t)
+	f.withDesktop(t)
+	const target = TargetCodexDesktop
+	f.manager.profiles[EnvironmentProd][TargetCodexCLI] = CodexProfile(GatewayProfile{
+		Version: testProfile, BaseURL: "https://relay.example/v1", Model: "local-model", DesktopModels: []string{"local-model", "other"},
+	})
+	f.manager.gatewayModelIDs = func(context.Context, string, string) ([]string, error) {
+		return nil, gatewaymodels.ErrInsufficientBalance
+	}
+	ctx := context.Background()
+	plan, err := f.manager.PlanWithType(ctx, target, f.installs[target].InstallationID, PlanTypeSwitchGlobal)
+	if err != nil || !plan.InsufficientBalance {
+		t.Fatalf("plan: %+v %v", plan, err)
+	}
+	if _, err := f.manager.Execute(ctx, plan.PlanID); err != nil {
+		t.Fatal(err)
+	}
+	models, err := decodeCodexCatalog(mustReadFile(t, f.manager.codexCatalogPath()))
+	if err != nil || len(models) != 2 || models[0]["slug"] != "local-model" {
+		t.Fatalf("configured models: %v %v", models, err)
+	}
+	f.restore(t, target)
 }

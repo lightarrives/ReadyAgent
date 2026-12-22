@@ -337,10 +337,28 @@ const String localCodingInspectDoneTitle = '检测完成';
 /// 接入 / 恢复完成提示的第二行:配置文件只在进程启动时读,已打开的会话不会跟着变。
 const String localCodingRelaunchHint = '已打开的终端和桌面端要重新打开才生效';
 
+// Only display list errors for the exact applied revision, never a different key.
+final localCodingBalanceWarningProvider =
+    StateProvider.family<String?, LocalCodingVendor>((ref, vendor) => null);
+
 /// 全量检测进度(2026-09-15 检测过程可视化):进页面、回到页面、重新检测时逐项上报,
 /// 页面据此保留卡片并逐行填充;检测结束(成功或失败)置 null。
 final localCodingInspectProgressProvider =
     StateProvider<LocalCodingInspectProgress?>((ref) => null);
+
+// Manual checks run independently. Only a full scan owns the page-wide lock.
+final localCodingVendorProgressProvider =
+    StateProvider.family<LocalCodingInspectProgress?, LocalCodingVendor>((ref, vendor) => null);
+
+final localCodingNoticeProgressProvider = Provider<LocalCodingInspectProgress?>((ref) {
+  final full = ref.watch(localCodingInspectProgressProvider);
+  if (full != null) return full;
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    final progress = ref.watch(localCodingVendorProgressProvider(vendor));
+    if (progress != null) return progress;
+  }
+  return null;
+});
 
 // keepAlive:离开设置页也不释放,好让长操作在后台继续轮询到终态,
 // 而且再进页面时可以显示上次快照 + 后台 refresh(见 refreshQuiet)。
@@ -395,7 +413,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
   }
 
-  bool get _inspecting => ref.read(localCodingInspectProgressProvider) != null;
+  bool get _inspecting => ref.read(localCodingNoticeProgressProvider) != null;
 
   bool _quietRefreshing = false;
 
@@ -426,10 +444,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   }
 
   Future<LocalCodingToolsPageData> inspectForToolAction(LocalCodingVendor vendor) async {
-    final service = _service;
-    final snapshot = service is LocalCodingToolsService
-        ? await service.inspectVendor(vendor)
-        : await service.inspect();
+    final snapshot = await _service.inspectVendor(vendor);
     final current = state.value ?? LocalCodingToolsPageData(snapshot: snapshot);
     final data = current.copyWith(
         snapshot: current.snapshot.withVendor(vendor, snapshot),
@@ -443,6 +458,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   void _applyWrite(LocalCodingTarget target, LocalCodingToolsSnapshot snap) {
     final current = state.value;
     if (current == null) return;
+    ref.read(localCodingBalanceWarningProvider(target.vendor).notifier).state =
+        snap.insufficientBalance ? snap.expectedProfileVersions[target] : null;
     final affected = target.vendor == LocalCodingVendor.codex
         ? target.vendor.targets : [target];
     final operations = Map.of(current.operations);
@@ -484,22 +501,22 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// 留下的失败,否则"切换未完成，原有配置已保留"会压过已经指向ReadyAgent的新快照
   /// (2026-09-14 用户反馈)。验证失败保留:检测读不出服务是否连得上。
   static Map<LocalCodingTarget, LocalCodingCompound> _withoutStaleWriteFailures(
-    Map<LocalCodingTarget, LocalCodingCompound> compounds,
+    Map<LocalCodingTarget, LocalCodingCompound> compounds, [LocalCodingVendor? only]
   ) =>
       {
         for (final entry in compounds.entries)
-          if (!entry.value.failed ||
+          if ((only != null && entry.key.vendor != only) || !entry.value.failed ||
               entry.value.phase == LocalCodingCompoundPhase.verify)
             entry.key: entry.value,
       };
 
   /// 同上:已结束的写入类批处理(失败项会让已切换的行显示"需要处理")。
   static Map<LocalCodingVendor, LocalCodingBatch> _withoutFinishedWriteBatches(
-    Map<LocalCodingVendor, LocalCodingBatch> batches,
+    Map<LocalCodingVendor, LocalCodingBatch> batches, [LocalCodingVendor? only]
   ) =>
       {
         for (final entry in batches.entries)
-          if (!entry.value.done ||
+          if ((only != null && entry.key != only) || !entry.value.done ||
               entry.value.kind == LocalCodingBatchKind.verify)
             entry.key: entry.value,
       };
@@ -520,11 +537,12 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
 
   Future<bool> enable(LocalCodingTarget target) async {
     if (state.isLoading) return false;
+    final previous = state.value;
     state = const AsyncLoading();
     final next = await AsyncValue.guard(() async {
       final snap = await _service.enable(target);
-      return LocalCodingToolsPageData(
-        snapshot: snap,
+      return (previous ?? LocalCodingToolsPageData(snapshot: snap)).copyWith(
+        snapshot: previous?.snapshot.withVendor(target.vendor, snap) ?? snap,
         lastDetectedAt: DateTime.now(),
       );
     });
@@ -668,7 +686,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
   }
 
-  /// v1.7 · 「一键安装并启用」:install → (可能的 register) → config.plan/execute → verify。
+  /// v1.7 · 「一键安装并启用」:install → (可能的 register) → config.plan/execute。
   /// 每段成功后 provider 自动推进下一段;失败停在该段并把错误码放入 compound。
   Future<Object?> startInstallAndEnable(LocalCodingTarget target) async {
     if (_isBusy(target)) return null;
@@ -814,7 +832,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           }
           if (!connectAllowed) return outcome;
           // 换了程序,后面两步要看新快照(版本门槛、运行组件、是否已切换)。
-          await _refreshSnapshot();
+          await _refreshSnapshot(target.vendor);
         } else if (!connectAllowed) {
           return _failure(const LocalCodingToolsException(
             'profiles_unavailable',
@@ -862,6 +880,26 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     );
   }
 
+  // Continue the confirmed transaction even if its originating page is gone.
+  // A session reset, unlike navigation, must stop further writes.
+  Future<Object?> applyServiceSelection(List<LocalCodingTarget> targets,
+      {required String name, required bool insufficientBalance}) async {
+    if (!ref.mounted || state.value == null || targets.isEmpty) {
+      throw const LocalCodingToolsException('switch_expired', '工作区已关闭');
+    }
+    final vendor = targets.first.vendor;
+    if (state.requireValue.hasRunningBatch(vendor) || targets.any(_isBusy)) {
+      throw const LocalCodingToolsException('switch_busy', '当前工具正在执行其他操作');
+    }
+    final error = await connectTargets(targets, forceConfig: true, successTitle: '已切换为 $name');
+    if (ref.mounted && insufficientBalance && error == null &&
+        state.value?.batchFor(vendor)?.allSucceeded == true) {
+      ref.read(localCodingBalanceWarningProvider(vendor).notifier).state =
+          state.value?.snapshot.expectedProfileVersions[vendor.cliTarget];
+    }
+    return error;
+  }
+
   /// 接入链第②步要不要写配置:还没切到ReadyAgent,或受管区域被改动。
   bool _configWriteNeeded(LocalCodingTarget target) {
     final config = state.value?.snapshot.configurations[target];
@@ -881,11 +919,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// Use a fresh detection when the install button is pressed. Another installer
   /// may have added or removed either form since the page was opened.
   Future<List<LocalCodingTarget>> inspectInstallTargets(LocalCodingVendor vendor, {bool cliNeedsRepair = false}) async {
-    final snap = await _service.inspect();
-    final current = state.value;
-    if (current != null) {
-      state = AsyncData(current.copyWith(snapshot: snap, lastDetectedAt: DateTime.now()));
-    }
+    final snap = (await inspectForToolAction(vendor)).snapshot;
     bool eligible(LocalCodingTarget target) => snap.hasTarget(target) &&
         !snap.configurationFor(target).pathUnsafe &&
         !snap.configurationFor(target).policyConflict;
@@ -1009,7 +1043,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         }
         // 新版 Claude 桌面端可能钉住新的宿主包版本:缺了就顺手补上。
         if (_needsHostComponent(target)) {
-          await _refreshSnapshot();
+          await _refreshSnapshot(target.vendor);
           if (_componentNeedsProvisioning(target)) {
             final component = await _provisionComponent(target);
             if (component.status != LocalCodingBatchItemStatus.succeeded) {
@@ -1184,24 +1218,38 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       vendor.desktopTarget,
       if (LocalCodingVendor.profileVendors.contains(vendor)) vendor.cliTarget,
     ].where((target) => formFactor == null || target.formFactor == formFactor).toList();
-    if (state.isLoading || _inspecting) return null;
+    final progressForVendor = localCodingVendorProgressProvider(vendor);
+    if (state.isLoading || ref.read(localCodingInspectProgressProvider) != null ||
+        ref.read(progressForVendor) != null) {
+      return const LocalCodingToolsException('inspect_busy', '当前工具正在检测');
+    }
     final data = state.value;
     if (data == null) return null;
     if (data.hasRunningBatch(vendor) || vendorTargets.any(_isBusy)) {
-      return null;
+      return const LocalCodingToolsException('inspect_busy', '当前工具正在执行其他操作');
     }
     LocalCodingInspectProgress? last;
     void report(LocalCodingInspectProgress? progress) {
       if (!ref.mounted) return;
       last = progress ?? last;
-      ref.read(localCodingInspectProgressProvider.notifier).state = progress;
+      ref.read(progressForVendor.notifier).state = progress;
     }
 
-    report(LocalCodingInspectProgress.starting());
+    report(LocalCodingInspectProgress(
+      steps: LocalCodingInspectStep.plan(network: true)
+          .where((s) => s.vendor == null || s.vendor == vendor).toList(),
+      completed: 0,
+    ));
     try {
       final LocalCodingToolsSnapshot snap;
       try {
-        snap = await _service.inspect(onProgress: report);
+        final fresh = await _service.inspectVendor(vendor, onProgress: (progress) {
+          report(LocalCodingInspectProgress(
+            steps: progress.steps, completed: progress.completed,
+            snapshot: state.value?.snapshot ?? data.snapshot,
+          ));
+        });
+        snap = (state.value ?? data).snapshot.withVendor(vendor, fresh);
       } catch (error) {
         final current = state.value ?? data;
         state = AsyncData(current.copyWith(
@@ -1216,8 +1264,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       state = AsyncData(current.copyWith(
         snapshot: snap,
         lastDetectedAt: DateTime.now(),
-        compounds: _withoutStaleWriteFailures(current.compounds),
-        batches: _withoutFinishedWriteBatches(current.batches),
+        compounds: _withoutStaleWriteFailures(current.compounds, vendor),
+        batches: _withoutFinishedWriteBatches(current.batches, vendor),
       ));
       final targets = [
         for (final target in vendorTargets)
@@ -1276,6 +1324,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           );
         },
       );
+      // Clear only the warning raised by this profile's previous catalog
+      // attempt. Fresh wallet readings and L3 failures remain independent.
+      if (error == null && state.value?.batchFor(vendor)?.allSucceeded == true &&
+          state.value?.snapshot.expectedProfileVersions[vendor.cliTarget] ==
+              snap.expectedProfileVersions[vendor.cliTarget]) {
+        ref.read(localCodingBalanceWarningProvider(vendor).notifier).state = null;
+      }
       if (error != null) {
         final latest = state.value;
         if (latest != null) {
@@ -1483,7 +1538,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       _setBatch(vendor, batch.copyWith(done: true));
       if (batch.copyWith(done: true).allSucceeded && onAllSucceeded != null) {
         if (refreshOnSuccess) {
-          await _refreshSnapshot(banner: onAllSucceeded(vendor));
+          await _refreshSnapshot(vendor, banner: onAllSucceeded(vendor));
         } else {
           final current = state.value;
           if (current != null) {
@@ -1665,7 +1720,19 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       } catch (_) {
         // Foreground preflight reports its own errors.
       }
-      return await _service.openApp(target, confirmDesktopRestart: confirmDesktopRestart);
+      final revision = state.value?.snapshot.expectedProfileVersions[target];
+      final result = await _service.openApp(target, confirmDesktopRestart: confirmDesktopRestart);
+      if (ref.mounted && revision != null &&
+          state.value?.snapshot.expectedProfileVersions[target] == revision) {
+        final warning = localCodingBalanceWarningProvider(target.vendor);
+        if (result.modelCatalogStatus == 'insufficient_balance') {
+          ref.read(warning.notifier).state = revision;
+        } else if (const {'added', 'updated'}.contains(result.modelCatalogStatus) &&
+            ref.read(warning) == revision) {
+          ref.read(warning.notifier).state = null;
+        }
+      }
+      return result;
     } finally {
       _opening.remove(target);
     }
@@ -1778,7 +1845,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           ),
         ));
       }
-      await _refreshSnapshot();
+      await _refreshSnapshot(target.vendor);
     } finally {
       if (_isCurrentOperation(target, operationId)) {
         _schedulePoll(target, operationId);
@@ -1820,7 +1887,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           ));
       // 复合流程失败时不清 operation(弹框里还要显示 stage 与错误码);
       // 刷新一次快照让卡片状态跟着回落。
-      await _refreshSnapshot();
+      await _refreshSnapshot(target.vendor);
       completer?.complete();
       return;
     }
@@ -1847,7 +1914,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
     // 批处理里的单项不各自弹横幅(由批处理统一收尾),失败的 operation 留给
     // 进度弹框显示 stage 与错误码。
-    await _refreshSnapshot(banner: inBatch ? null : banner);
+    await _refreshSnapshot(target.vendor, banner: inBatch ? null : banner);
     if (!inBatch || op.isSucceeded) _clearOperation(target);
     completer?.complete();
   }
@@ -1866,13 +1933,16 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       case LocalCodingCompoundPhase.install:
         _setCompound(
             target, compound.copyWith(phase: LocalCodingCompoundPhase.enable));
-        await _refreshSnapshot();
         try {
           final snap = await _service.enable(target);
           final data = state.value;
           if (data != null) {
             state = AsyncData(data.copyWith(
-              snapshot: snap,
+              snapshot: data.snapshot.withVendor(target.vendor, snap),
+              banner: const LocalCodingPageBanner(
+                kind: LocalCodingPageBannerKind.installComplete,
+                text: '安装和配置已完成，尚未调用模型',
+              ),
               lastDetectedAt: DateTime.now()),
             );
           }
@@ -1887,27 +1957,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
               ));
           return;
         }
-        // enable 完成 → 进入 verify 段。
-        _setCompound(
-            target, compound.copyWith(phase: LocalCodingCompoundPhase.verify));
-        final verifyError = await startVerify(target);
-        if (verifyError != null) {
-          _setCompound(
-              target,
-              compound.copyWith(
-                phase: LocalCodingCompoundPhase.verify,
-                failed: true,
-                errorCode: verifyError is LocalCodingToolsException
-                    ? verifyError.code
-                    : 'UNKNOWN',
-              ));
-        }
+        _setCompound(target, null);
         return;
       case LocalCodingCompoundPhase.verify:
         // 全部成功:清掉复合状态,横幅提示。
         _setCompound(target, null);
         final name = localCodingTargetName(target);
-        await _refreshSnapshot(
+        await _refreshSnapshot(target.vendor,
           banner: LocalCodingPageBanner(
             kind: LocalCodingPageBannerKind.repairComplete,
             text: switch (compound.kind) {
@@ -1937,13 +1993,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     return '${op.kind == LocalCodingOperationKind.install ? '安装' : '验证'}失败：${op.errorCode}';
   }
 
-  Future<void> _refreshSnapshot({LocalCodingPageBanner? banner}) async {
+  Future<void> _refreshSnapshot(LocalCodingVendor vendor, {LocalCodingPageBanner? banner}) async {
     try {
-      final snap = await _service.inspect();
+      final snap = await _service.inspectVendor(vendor, checkUpdates: false);
       final data = state.value;
       if (data == null) return;
       state = AsyncData(data.copyWith(
-        snapshot: snap,
+        snapshot: data.snapshot.withVendor(vendor, snap),
         lastDetectedAt: DateTime.now(),
         banner: banner,
         clearBanner: banner == null,

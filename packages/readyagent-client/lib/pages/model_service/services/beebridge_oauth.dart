@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../models/ai_model_config.dart';
+import '../models/balance_reading.dart';
 import 'beebridge_authorization.dart';
 import 'beebridge_balance.dart';
 import 'local_api_key_file_store.dart';
@@ -205,7 +206,7 @@ class PkceBeeBridgeAuthorization implements BeeBridgeAuthorization {
   }
 
   @override
-  Future<String?> accountBalance(String accountId) async {
+  Future<BalanceReading?> accountBalance(String accountId) async {
     final session = await _storedSession();
     if (session == null || session.accountId != accountId) return null;
     return _withTransport((t) async {
@@ -213,7 +214,7 @@ class PkceBeeBridgeAuthorization implements BeeBridgeAuthorization {
           bearer: session.pat));
       if (profile['id']?.toString() != accountId) return null;
       final status = _data(await t.request(config.apiBase.resolve('/api/status')));
-      return formatBeeBridgeBalance(profile['quota'], status['quota_per_unit']) ??
+      return beeBridgeBalance(profile['quota'], status['quota_per_unit']) ??
           (throw const BeeBridgeOAuthFailure());
     });
   }

@@ -167,6 +167,10 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 	var change catalogChange
 	configuredOnly := false
 	switch {
+	case errors.Is(fetchErr, gatewaymodels.ErrInsufficientBalance):
+		// The existing configuration has already passed local validation. Keep
+		// the picker and the last good catalog untouched until the next refresh.
+		return "insufficient_balance", 0, nil
 	case fetchErr == nil:
 		if len(previous) > 0 {
 			known := make(map[string]bool, len(previous))

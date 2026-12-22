@@ -139,6 +139,7 @@ void main() {
     'retired-model',
     'no-match',
     'list-forbidden',
+    'balance',
     'offline',
     'slow',
     'unauthorized',
@@ -201,19 +202,25 @@ void main() {
                       {'id': 'C7-claude-opus5.6'},
                     ]
                   ]}));
+                } else if (status == 'balance') {
+                  request.response.statusCode = 403;
+                  request.response.write(jsonEncode({'error': {'message': '余额不足，Insufficient balance'}}));
                 } else {
                   request.response.statusCode = status == 'list-forbidden' ? 403 : status == 'unauthorized' ? 401 : 503;
                 }
                 await request.response.close();
               });
               final factory = FakeFactory();
+              var lowBalance = false;
               final result = prepareLocalCodingService(
+                  onInsufficientBalance: () => lowBalance = true,
                   vendor: vendor,
                   providerId: 'test',
                   store: store,
                   sessionFactory: factory);
-              if (status == 'offline' || status == 'slow' || status == 'retired-model') {
+              if (status == 'balance' || status == 'offline' || status == 'slow' || status == 'retired-model') {
                 expect(await result.timeout(const Duration(seconds: 2)), store.provider.name);
+                expect(lowBalance, status == 'balance');
                 final saved = factory.session.saved!;
                 expect(saved['url'], base);
                 expect(saved['model'], expectedModel);

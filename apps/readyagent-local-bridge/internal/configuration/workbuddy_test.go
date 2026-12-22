@@ -135,6 +135,8 @@ func TestWorkBuddyConnectionReportsProviderResponse(t *testing.T) {
 	}{
 		{"success", 200, `{"data":[{"id":"text-a"}]}`, "ok"},
 		{"invalid key", 401, `{}`, "auth"},
+		{"no credit", 403, `{"message":"余额不足"}`, "insufficient_balance"},
+		{"no permission", 403, `{"message":"forbidden"}`, "auth"},
 		{"service down", 503, `{}`, "service_error"},
 		{"sign-in page", 200, "<html></html>", "service_error"},
 	} {

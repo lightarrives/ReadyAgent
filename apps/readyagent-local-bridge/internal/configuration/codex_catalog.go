@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/catalog"
@@ -82,8 +83,9 @@ type codexCatalogExecutable struct {
 
 // codexCatalogResult is a freshly built catalog; Content is nil when disabled.
 type codexCatalogResult struct {
-	cached  bool
-	failure validationFailure
+	insufficientBalance bool
+	cached              bool
+	failure             validationFailure
 	// Provider catalogs are ordered with the selected default first.
 	Models  []string
 	Content []byte
@@ -256,6 +258,9 @@ func (m *Manager) PrepareCodexDesktop(ctx context.Context, installationID string
 // Metadata, order and removals may change the file without adding any
 // selectable model. Only compare against an intact, known previous catalog.
 func (result codexCatalogResult) status(previous *codexCatalogRecord, before fileSnapshot) string {
+	if result.insufficientBalance {
+		return "insufficient_balance"
+	}
 	if result.cached {
 		return "cached"
 	}
@@ -323,7 +328,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 			}
 		}
 	}
-	reused := codexCatalogResult{cached: true, Content: cached.Bytes, Record: *record}
+	reused := codexCatalogResult{insufficientBalance: result.insufficientBalance, cached: true, Content: cached.Bytes, Record: *record}
 	reused.Record.Validated = result.Record.Validated
 	for _, model := range models {
 		reused.Models = append(reused.Models, model["slug"].(string))
@@ -358,7 +363,7 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	if switching && profile.providerCatalog {
 		// Only bound remote discovery. Launch and scheduled refreshes keep
 		// the full window; local executable validation has its own budget.
-		timeout = 900 * time.Millisecond
+		timeout = 550 * time.Millisecond
 	}
 	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	ids, err := m.gatewayModelIDs(listCtx, targetID, profile.BaseURL)
@@ -366,7 +371,8 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	cancel()
 	// Manual Responses endpoints may lack /models. Bootstrap from settings
 	// only on setup, never replace a working list on a temporary 404/405.
-	unsupported := errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported)
+	result.insufficientBalance = errors.Is(err, gatewaymodels.ErrInsufficientBalance)
+	unsupported := errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported) || result.insufficientBalance
 	temporary := errors.Is(err, gatewaymodels.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
 	if allowConfigured && profile.providerCatalog && (unsupported || (temporary && len(profile.DesktopModels) > 0)) && ctx.Err() == nil {
 		ids, err = profile.DesktopModels, nil
@@ -424,10 +430,10 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	if err := os.WriteFile(catalogFile, content, 0o600); err != nil {
 		return result.failed(ctx, "CATALOG_TEMP_FAILED")
 	}
-	for _, executable := range executables {
-		if !m.codexParsesCatalog(ctx, workspace, executable.Path, catalogFile, defaultModel) {
-			return result.failed(ctx, "CATALOG_PARSE_FAILED")
-		}
+	if !checkCodexBinaries(ctx, len(executables), func(i int) bool {
+		return m.codexParsesCatalog(ctx, workspace, executables[i].Path, catalogFile, defaultModel)
+	}) {
+		return result.failed(ctx, "CATALOG_PARSE_FAILED")
 	}
 	result.Content = content
 	result.Record.Enabled = true
@@ -436,15 +442,41 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	return result
 }
 
+// The desktop core and standalone CLI have separate probe homes. Run at
+// most two at once, keep the original ordering and join before temp cleanup.
+// A slow or incompatible binary still has to pass before a catalog is used.
+func checkCodexBinaries(ctx context.Context, count int, check func(int) bool) bool {
+	for i := 0; i < count; i += 2 {
+		if ctx.Err() != nil {
+			return false
+		}
+		if i+1 == count {
+			return check(i)
+		}
+		var wg sync.WaitGroup
+		var first bool
+		wg.Go(func() { first = check(i) })
+		second := check(i + 1)
+		wg.Wait()
+		if !first || !second {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manager) bundledGatewayCatalog(ctx context.Context, workspace string, executables []codexCatalogExecutable, ids []string, profile GatewayProfile) ([]byte, error) {
-	catalogs := make([]versionedCodexCatalog, 0, len(executables))
-	for index := range executables {
+	catalogs := make([]versionedCodexCatalog, len(executables))
+	if !checkCodexBinaries(ctx, len(executables), func(index int) bool {
 		version, bundled, err := m.readBundledCodexCatalog(ctx, workspace, executables[index].Path)
 		if err != nil {
-			return nil, validationFailure("CATALOG_BUNDLED_FAILED")
+			return false
 		}
 		executables[index].Version = version
-		catalogs = append(catalogs, versionedCodexCatalog{Version: version, Models: bundled})
+		catalogs[index] = versionedCodexCatalog{Version: version, Models: bundled}
+		return true
+	}) {
+		return nil, validationFailure("CATALOG_BUNDLED_FAILED")
 	}
 	if profile.providerCatalog {
 		return providerCodexCatalog(catalogs, ids, profile.Model)
@@ -805,7 +837,7 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 		if !catalogBefore.Exists || catalogBefore.SHA256 != result.Record.SHA256 || codexCatalogLineValue(config.Bytes) != catalogPath {
 			return catalogChange{}, ErrPreconditionChanged
 		}
-		return catalogChange{status: "cached"}, nil
+		return catalogChange{status: result.status(item.ModelCatalog, catalogBefore)}, nil
 	}
 	desired := withCodexCatalogLine(config.Bytes, catalogPath)
 	if profile.providerCatalog {

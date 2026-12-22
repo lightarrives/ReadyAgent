@@ -1,3 +1,4 @@
+import 'package:readyagent_client/pages/model_service/models/balance_reading.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -61,7 +62,7 @@ class Auth implements BeeBridgeAuthorization {
   @override
   Future<BeeBridgeSession?> restore() async => savedSession;
   @override
-  Future<String?> accountBalance(String accountId) async => null;
+  Future<BalanceReading?> accountBalance(String accountId) async => null;
   List<BeeBridgeKey> keys = [const BeeBridgeKey(42, '测试 Key', 'default', '不限额度')];
   @override
   Future<List<BeeBridgeKey>> listKeys(BeeBridgeSession s) async => keys;

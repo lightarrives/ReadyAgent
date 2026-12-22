@@ -201,7 +201,7 @@ void main() {
         'success': true,
         'data': {'quota_per_unit': 500000},
       };
-      expect(await service.accountBalance('123'), r'-$0.01');
+      expect(await service.accountBalance('123'), (amount: r'-$0.01', kind: '账户余额', depleted: true));
       expect(fake.calls.map((c) => c.bearer), ['nap_fixture', null]);
       fake.overrides['/api/status'] = {
         'success': true,

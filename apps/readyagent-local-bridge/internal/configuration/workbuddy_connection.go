@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/credential"
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 )
 
 // Probe read-only service metadata without starting a conversation. The official
@@ -36,6 +37,9 @@ func (s WorkBuddyModelStatus) CheckConnection(ctx context.Context, client *http.
 		return "unreachable"
 	}
 	defer resp.Body.Close()
+	if s.Managed > 0 && gatewaymodels.PaymentResponse(resp) {
+		return "insufficient_balance"
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return "auth"
 	}

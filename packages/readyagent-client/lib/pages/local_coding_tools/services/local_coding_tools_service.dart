@@ -356,6 +356,11 @@ abstract interface class LocalCodingToolsOperations {
   Future<LocalCodingToolsSnapshot> inspect({
     void Function(LocalCodingInspectProgress progress)? onProgress,
   });
+  /// Single-tool actions must never fall back to a full scan.
+  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor, {
+    bool checkUpdates = true,
+    void Function(LocalCodingInspectProgress)? onProgress,
+  });
   Future<LocalCodingToolsSnapshot> registerOrRotate();
 
   /// 重新登录后自动重新接入(F31 §3.1,2026-09-18):本机接入记录与当前登录的账号 +
@@ -545,16 +550,50 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   // 后台静默刷新与批处理收尾的 inspect 不再打 Bus。
   static const Duration _catalogCacheTtl = Duration(minutes: 5);
   _CatalogFetch? _catalogFetch;
-  void invalidateToolCatalog() => _catalogFetch = null;
+  Future<_CatalogFetch>? _catalogRequest;
+  void invalidateToolCatalog() {
+    _catalogFetch = null;
+    _catalogRequest = null;
+  }
+
+  // A slow response may still help the next switch. Never apply it on a
+  // closed session, or replace a newer result after invalidation.
+  Future<_CatalogFetch> _requestCatalog(({String platform, String arch}) runtime) {
+    final pending = _catalogRequest;
+    if (pending != null) return pending;
+    late final Future<_CatalogFetch> request;
+    request = _catalogApi.fetchCatalog(platform: runtime.platform, arch: runtime.arch)
+        .then((catalog) {
+      final result = _CatalogFetch(catalog: catalog, present: catalog != null);
+      if (identical(_catalogRequest, request)) _catalogFetch = result;
+      return result;
+    }).whenComplete(() {
+      if (identical(_catalogRequest, request)) _catalogRequest = null;
+    });
+    return _catalogRequest = request;
+  }
 
   // Never abandon a write or a trust check on timeout. Only the read-only
   // update request gets a short deadline; the Bridge retains its signed cache.
-  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor) async {
+  @override
+  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor, {
+    bool checkUpdates = true,
+    void Function(LocalCodingInspectProgress)? onProgress,
+  }) async {
     final deviceId = await _requireDeviceId();
     final session = await _bridgeFactory.open();
     try {
-      await _applyCatalog(session, interactive: true);
-      return await _readSnapshot(session, deviceId, only: vendor);
+      final tracker = onProgress == null ? null : _InspectTracker(
+        onProgress,
+        LocalCodingInspectStep.plan(
+          network: session.supportedMethods.contains('network.proxy_status'),
+        ).where((step) => step.vendor == null || step.vendor == vendor).toList(),
+      );
+      tracker?.emit();
+      if (checkUpdates) await _applyCatalog(session, interactive: true);
+      tracker?.advance();
+      return await _readSnapshot(session, deviceId, only: vendor, tracker: tracker,
+          readWorkBuddy: vendor == LocalCodingVendor.workBuddy && !checkUpdates);
     } finally {
       await session.close();
     }
@@ -568,25 +607,22 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     final runtime = _catalogRuntime;
     if (runtime == null) return;
     final cached = _catalogFetch;
+    final fresh = cached != null && DateTime.now().difference(cached.at) < _catalogCacheTtl;
     _CatalogFetch fetch;
-    if (!interactive && cached != null &&
-        DateTime.now().difference(cached.at) < _catalogCacheTtl) {
+    if (!interactive && fresh) {
       fetch = cached;
     } else {
       try {
-        final request = _catalogApi.fetchCatalog(
-          platform: runtime.platform,
-          arch: runtime.arch,
-        );
-        final catalog = await (interactive
-            ? request.timeout(const Duration(milliseconds: 700))
+        final request = _requestCatalog(runtime);
+        fetch = await (interactive
+            ? request.timeout(const Duration(milliseconds: 350))
             : request);
-        fetch = _CatalogFetch(catalog: catalog, present: catalog != null);
+        if (!identical(fetch, _catalogFetch)) return;
       } catch (_) {
-        // LocalCodingCatalogUnavailable 或其它异常:暂时取不到,保留 Bridge 落盘的目录。
-        return;
+        // Reuse only signed data, never a cached 404, on a network failure.
+        if (!fresh || !cached.present || !identical(cached, _catalogFetch)) return;
+        fetch = cached;
       }
-      _catalogFetch = fetch;
     }
     try {
       await session.catalogApply(
@@ -807,7 +843,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           );
         }
       }
-      return await _readSnapshot(session, deviceId);
+      return await _readSnapshot(session, deviceId, only: target.vendor);
     } on LocalCodingToolsException {
       rethrow;
     } on LocalCodingBridgeException catch (error) {
@@ -1001,6 +1037,8 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     _InspectTracker? tracker,
     bool resume = false,
     LocalCodingVendor? only,
+    bool readWorkBuddy = false,
+    bool insufficientBalance = false,
     LocalCodingToolState? installation,
     LocalCodingConfigurationStatus? written,
   }) async {
@@ -1025,6 +1063,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     LocalCodingProxyStatus? proxyStatus;
     WorkBuddyStatus? workBuddy;
     LocalCodingToolsSnapshot snapshot() => LocalCodingToolsSnapshot(
+          insufficientBalance: insufficientBalance,
           deviceId: deviceId,
           environment: _environmentLoader(),
           credentialStatus: status,
@@ -1095,7 +1134,8 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       tracker?.advance(snapshot());
     }
     // 放在最后:探测失败会让会话 fail closed,前面的读取已经完成。
-    if (only == null && session.supportedMethods.contains('network.proxy_status')) {
+    if ((only == null || (tracker != null && only == LocalCodingVendor.codex)) &&
+        session.supportedMethods.contains('network.proxy_status')) {
       try {
         proxyStatus = await session.networkProxyStatus();
       } catch (_) {
@@ -1104,8 +1144,9 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       tracker?.advance(snapshot());
     }
     // A proxy timeout can close the main session. Use a fresh session for
-    // WorkBuddy, and probe only for a full inspection, not a write follow-up.
-    if (tracker != null && session.supportedMethods.contains('workbuddy.models')) {
+    // WorkBuddy only on full inspection or its own install follow-up.
+    if (((tracker != null && only == null) || readWorkBuddy) &&
+        session.supportedMethods.contains('workbuddy.models')) {
       try {
         workBuddy = await WorkBuddyService(_bridgeFactory).inspect();
         if (workBuddy.tool case final tool?) tools[tool.target] = tool;
@@ -1114,7 +1155,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       } catch (_) {
         workBuddy = const WorkBuddyStatus.failed('WorkBuddy 检测失败，请重新检测');
       }
-      tracker.advance(snapshot());
+      tracker?.advance(snapshot());
     }
     return snapshot();
   }
@@ -1810,7 +1851,8 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         );
       }
       return await _readSnapshot(session, deviceId,
-          only: target.vendor, installation: installation, written: result);
+          only: target.vendor, installation: installation, written: result,
+          insufficientBalance: plan.insufficientBalance);
     } on LocalCodingToolsException {
       rethrow;
     } on LocalCodingBridgeException catch (error) {

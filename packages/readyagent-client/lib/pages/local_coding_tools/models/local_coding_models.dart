@@ -589,12 +589,14 @@ class LocalCodingConfigurationPlan {
   const LocalCodingConfigurationPlan({
     required this.target,
     required this.action,
+    this.insufficientBalance = false,
     this.planId = '',
     this.globalRevision = '',
     this.profileVersion = '',
     this.expiresAt = '',
   });
 
+  final bool insufficientBalance;
   final String planId;
   final LocalCodingTarget target;
   final LocalCodingConfigurationAction action;
@@ -604,6 +606,7 @@ class LocalCodingConfigurationPlan {
 
   factory LocalCodingConfigurationPlan.fromJson(Map<String, dynamic> json) {
     return LocalCodingConfigurationPlan(
+      insufficientBalance: json['insufficient_balance'] == true,
       planId: _optionalString(json['plan_id']),
       target: LocalCodingTarget.parse(json['target_id']),
       action: LocalCodingConfigurationAction.parse(json['action']),
@@ -885,6 +888,7 @@ class LocalCodingToolsSnapshot {
     required this.tools,
     required this.configurations,
     required this.expectedProfileVersions,
+    this.insufficientBalance = false,
     this.repairErrors = const {},
     required this.registrationAvailable,
     this.remoteRevocationPending = false,
@@ -901,6 +905,8 @@ class LocalCodingToolsSnapshot {
   final Map<LocalCodingTarget, String> expectedProfileVersions;
   // Only stable bridge codes, never credentials or raw command output.
   final Map<LocalCodingTarget, String> repairErrors;
+  // Write result only. The notifier associates it with the applied profile.
+  final bool insufficientBalance;
   final bool registrationAvailable;
   final bool remoteRevocationPending;
   final Set<String> supportedMethods;
@@ -929,8 +935,8 @@ class LocalCodingToolsSnapshot {
       registrationAvailable: fresh.registrationAvailable,
       remoteRevocationPending: fresh.remoteRevocationPending,
       supportedMethods: fresh.supportedMethods,
-      proxyStatus: proxyStatus,
-      workBuddy: workBuddy,
+      proxyStatus: vendor == LocalCodingVendor.codex ? fresh.proxyStatus ?? proxyStatus : proxyStatus,
+      workBuddy: vendor == LocalCodingVendor.workBuddy ? fresh.workBuddy ?? workBuddy : workBuddy,
     );
   }
 

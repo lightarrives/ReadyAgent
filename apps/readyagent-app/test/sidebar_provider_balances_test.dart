@@ -116,7 +116,7 @@ void main() {
         modelProvidersProvider.overrideWith(() => _BeeOnly('connected')),
         modelCatalogProvider.overrideWith((ref) async => catalog),
         providerBalanceProvider.overrideWith((ref, p) async =>
-            const BalanceStatus('', reading: (amount: r'$1.92', kind: '账户余额'))),
+            const BalanceStatus('', reading: (amount: r'$1.92', depleted: false, kind: '账户余额'))),
       ],
       child: const MaterialApp(
         home: Scaffold(
@@ -157,14 +157,14 @@ void main() {
             queried.add(p.id);
             if (p.catalogId == 'beebridge') {
               return const BalanceStatus('',
-                  reading: (amount: r'-$0.01', kind: '账户余额'));
+                  reading: (amount: r'-$0.01', depleted: true, kind: '账户余额'));
             }
             if (p.id == '2') {
               return const BalanceStatus('',
-                  reading: (amount: '¥45.39', kind: '账户余额'));
+                  reading: (amount: '¥45.39', depleted: false, kind: '账户余额'));
             }
             return const BalanceStatus('',
-                reading: (amount: '未设限', kind: 'Key 额度'));
+                reading: (amount: '未设限', depleted: null, kind: 'Key 额度'));
           }),
         ],
         child: const MaterialApp(

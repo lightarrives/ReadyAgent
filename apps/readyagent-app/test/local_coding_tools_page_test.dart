@@ -33,6 +33,32 @@ late ModelCatalog _testCatalog;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async => _testCatalog = await const ModelCatalogLoader().load());
+  testWidgets('手动检测 Codex 时可以独立检测 Claude，完成后分别释放', (tester) async {
+    final gates = [Completer<void>(), Completer<void>()];
+    var index = -1;
+    final service = _FakeOperations(inspect: () async {
+      if (index >= 0 && index < gates.length) await gates[index++].future;
+      return _snapshot(authorized: true, supportedMethods: const {'verify.execute'});
+    });
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    index = 0;
+    await tester.tap(find.byTooltip('重新检测').first);
+    await tester.pump();
+    await tester.tap(find.byTooltip('重新检测').last);
+    await tester.pump();
+    expect(service.inspectedVendors, [LocalCodingVendor.codex, LocalCodingVendor.claude]);
+    final container = ProviderScope.containerOf(tester.element(find.byType(LocalCodingToolsPage)));
+    gates.last.complete();
+    await tester.pump();
+    expect(container.read(localCodingVendorProgressProvider(LocalCodingVendor.claude)), isNull);
+    expect(container.read(localCodingVendorProgressProvider(LocalCodingVendor.codex)), isNotNull);
+    gates.first.complete();
+    await tester.pumpAndSettle();
+    expect(container.read(localCodingNoticeProgressProvider), isNull);
+    expect(service.inspectCalls, 1);
+  });
+
   testWidgets('启动后和每六小时刷新两个桌面端，重绘不重置计时，网络失败互不影响', (tester) async {
     final service = _FakeOperations(inspect: () async => _snapshot(authorized: false))
       ..onModelRefresh = (target, _) async {
@@ -393,7 +419,8 @@ void main() {
 
   for (final vendor in LocalCodingVendor.profileVendors) {
     for (final outcome in ['success', 'writeFailure', 'verifyFailure', 'keyDenied', 'quota',
-        'permission', 'noMatch', 'verifyPermission']) {
+        'permission', 'noMatch', 'verifyPermission', 'balance', 'leave',
+        if (vendor == LocalCodingVendor.claude) 'desktopBalance']) {
       final actionable = outcome == 'keyDenied' || outcome == 'quota';
       final fails = outcome == 'writeFailure' || actionable || outcome == 'permission' || outcome == 'noMatch';
       final verifyFails = outcome == 'verifyFailure' || outcome == 'verifyPermission';
@@ -407,17 +434,26 @@ void main() {
           models: const [AiModelConfig(id: 'm', modelId: 'gpt-demo', displayName: 'Model')])];
         store.keys['bee'] = 'fixture-key';
         final factory = _MetadataFactory();
+        final hidePage = ValueNotifier(false);
+        if (outcome == 'leave') factory.session.pause = Completer<void>();
+        final desktopOnly = outcome == 'desktopBalance';
         final gate = Completer<void>();
         var applied = false;
         var cliVerified = false;
         LocalCodingToolsSnapshot current() => _snapshot(authorized: false,
-          currentService: applied ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
+          insufficientBalance: applied && (outcome == 'balance' || desktopOnly),
+          currentService: applied && !desktopOnly ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
+          desktopCurrentService: applied ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
           desktopGlobalVerificationLevel: 'l1',
           globalVerificationLevel: cliVerified ? 'l3' : 'l1',
           supportedMethods: const {'verify.execute', 'workbuddy.models'},
           workBuddy: WorkBuddyStatus.fromJson({'installation': 'installed_unmanaged',
             'version': '5.11.3', 'connection': 'ok'}));
-        final service = _FakeOperations(inspect: () async => current(), switchToReadyAgent: (_) async {
+        final service = _FakeOperations(inspect: () async => current(),
+            openApp: (target) async => LocalCodingLaunchResult(
+              target: target, state: 'launched', projectName: '',
+              modelCatalogStatus: desktopOnly ? 'updated' : 'insufficient_balance',
+            ), switchToReadyAgent: (_) async {
           await gate.future;
           if (actionable) {
             final reason = outcome == 'keyDenied' ? 'AUTH-TOKEN_EXPIRED' : 'GATEWAY-QUOTA_EXHAUSTED';
@@ -451,7 +487,7 @@ void main() {
         };
         final evidence = <String, bool>{};
         await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory,
-            onEvidence: (id, done) => evidence[id] = done);
+            hidePage: hidePage, onEvidence: (id, done) => evidence[id] = done);
         await tester.pumpAndSettle();
         expect(service.switchCalls, 0);
         expect(factory.session.saveCalls, 0);
@@ -460,6 +496,24 @@ void main() {
         expect(find.descendant(of: selector, matching: find.text('切换中…')), findsOneWidget);
         expect(find.descendant(of: selector, matching: find.byType(CupertinoActivityIndicator)), findsOneWidget);
         expect(tester.widget<UiSelect<String>>(selector).enabled, isFalse);
+        if (outcome == 'leave') {
+          for (var i = 0; i < 30 && factory.session.saveCalls == 0; i++) {
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+            await tester.pump();
+          }
+          expect(factory.session.saveCalls, 1);
+          hidePage.value = true;
+          await tester.pumpAndSettle();
+          expect(find.byType(LocalCodingToolsPage), findsNothing);
+          gate.complete();
+          factory.session.pause!.complete();
+          await tester.pumpAndSettle();
+          expect(service.switchCalls, 1);
+          expect(applied, isTrue);
+          expect(service.verifiedTargets, isEmpty);
+          expect(factory.session.rollbacks, 0);
+          return;
+        }
         for (var i = 0; i < 20 && service.switchCalls == 0; i++) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
           await tester.pump();
@@ -479,6 +533,45 @@ void main() {
         expect(tester.widget<UiSelect<String>>(selector).enabled, isTrue);
         expect(tester.widget<UiSelect<String>>(selector).value, fails ? 'official' : 'provider:bee');
         expect(service.verifiedTargets, isEmpty);
+        final other = find.byKey(ValueKey('tool-service-${claude ? "codex" : "claude"}'));
+        expect(tester.widget<UiSelect<String>>(other).value, 'official');
+        expect(tester.widget<UiSelect<String>>(other).enabled, isTrue);
+        expect(service.inspectedVendors, [vendor]);
+        expect(service.inspectCalls, 1);
+        expect(factory.session.rollbacks, fails ? 1 : 0);
+        if (outcome == 'balance' || desktopOnly) {
+          expect(find.text('余额不足，请充值后使用'), findsOneWidget);
+          expect(find.text('打开桌面端'), findsNWidgets(3));
+          expect(find.text('修复配置'), findsNothing);
+          expect(find.text('异常'), findsNothing);
+          await tester.tap(find.text('打开桌面端').at(claude ? 1 : 0));
+          await tester.pumpAndSettle();
+          expect(service.openedTarget, vendor.desktopTarget);
+          expect(service.inspectedVendors, [vendor, vendor]);
+          expect(service.inspectCalls, 1);
+          expect(service.installedTargets, isEmpty);
+          expect(service.verifiedTargets, isEmpty);
+          expect(find.text('余额不足，请充值后使用'), desktopOnly ? findsNothing : findsOneWidget);
+          if (desktopOnly) {
+            // A second catalog warning followed by desktop-only verification.
+            final container = ProviderScope.containerOf(tester.element(selector));
+            container.read(localCodingBalanceWarningProvider(vendor).notifier).state =
+                container.read(localCodingToolsProvider).requireValue.snapshot.expectedProfileVersions[vendor.cliTarget];
+            await tester.pump();
+            expect(find.text('余额不足，请充值后使用'), findsOneWidget);
+          }
+          await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).at(claude ? 1 : 0));
+          for (var i = 0; i < 6; i++) {
+            await tester.pump(const Duration(milliseconds: 600));
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('余额不足，请充值后使用'), findsNothing);
+          expect(service.switchCalls, 1);
+          expect(service.installedTargets, isEmpty);
+          expect(service.verifiedTargets, desktopOnly
+              ? equals([vendor.desktopTarget]) : contains(vendor.cliTarget));
+          expect(service.inspectedVendors.every((v) => v == vendor), isTrue);
+        }
         if (verifyFails) {
           await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).at(claude ? 1 : 0));
           for (var i = 0; i < 5; i++) {
@@ -501,6 +594,7 @@ void main() {
         } else {
           expect(find.text('下载诊断日志'), findsNothing);
         }
+        expect(find.text('WorkBuddy').hitTestable(), findsOneWidget);
         if (outcome == 'verifyFailure') {
           expect(find.text('异常'), findsOneWidget);
           final reason = find.byTooltip(RegExp(r'^无法连接'));
@@ -1020,7 +1114,8 @@ void main() {
       expect(service.enableCalls, 0);
       await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
       await tester.pumpAndSettle();
-      expect(service.inspectCalls, greaterThan(1));
+      expect(service.inspectCalls, 1);
+      expect(service.inspectedVendors, [LocalCodingVendor.codex]);
       expect(service.switchCalls, 0);
     });
   }
@@ -1686,6 +1781,10 @@ void main() {
 
     expect(service.restoreCalls, 0);
     expect(find.text('Codex 官方账号'), findsOneWidget);
+    // Codex 的单项检测不能顺带采纳另一张卡片的外部改动。
+    expect(find.text('Claude 官方账号'), findsNothing);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).at(1));
+    await tester.pumpAndSettle();
     expect(find.text('Claude 官方账号'), findsOneWidget);
     expect(find.text('需要处理'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
@@ -1747,7 +1846,8 @@ void main() {
 
     expect(service.restoredTargets, [LocalCodingTarget.claudeCli, LocalCodingTarget.claudeDesktop]);
     expect(find.text('Claude 官方账号'), findsOneWidget);
-    expect(service.inspectCalls, greaterThan(1));
+    expect(service.inspectCalls, 1);
+    expect(service.inspectedVendors, contains(LocalCodingVendor.claude));
     expect(find.text('需要处理'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
     expect(service.switchCalls, 0);
@@ -1884,7 +1984,9 @@ void main() {
       expect(service.switchedTargets, isEmpty);
       expect(service.registerCalls, 0);
       expect(service.verifiedTargets, isEmpty);
-      expect(find.text('打开桌面端'), findsNWidgets(count));
+      expect(find.text('打开桌面端'), findsOneWidget);
+      expect(find.text('安装桌面端'), findsNWidgets(count - 1));
+      expect(find.text('未安装'), findsNWidgets(count - 1));
     });
   }
 
@@ -2064,7 +2166,8 @@ void main() {
     expect(find.text('正在安装 Codex'), findsNothing);
     expect(find.text('安装完成，Codex 已可以使用'), findsOneWidget);
     expect(find.text('查看进度'), findsNothing);
-    expect(find.text('已安装'), findsNWidgets(2));
+    expect(find.text('已安装'), findsOneWidget);
+    expect(find.text('未安装'), findsOneWidget);
   });
 
   testWidgets('契约 §2.7.2 · global_drifted 卡显示需要处理并提供修复配置;2026-09-18 起也能恢复官方配置',
@@ -2564,7 +2667,8 @@ void main() {
     expect(find.widgetWithText(FilledButton, '重新检测'), findsOneWidget);
   });
 
-  testWidgets('2026-09-20 · 积分用完:卡片直说积分用完和去哪充值,不报授权失效,不给修复配置', (tester) async {
+  for (final code in ['LCT-CODEX_CLI-AUTH-INSUFFICIENT_CREDIT', 'LCT-CODEX_CLI-GATEWAY-INSUFFICIENT_BALANCE']) {
+  testWidgets('$code 余额不足保留安装和打开入口，充值后重新检测消除橙色提示', (tester) async {
     final service = _FakeOperations(
       inspect: () async => _snapshot(
         authorized: true,
@@ -2584,7 +2688,7 @@ void main() {
             kind: LocalCodingOperationKind.verify,
             state: LocalCodingOperationState.failed,
             stage: 'l2',
-            errorCode: 'LCT-CODEX_CLI-AUTH-INSUFFICIENT_CREDIT',
+            errorCode: code,
           )
         : _operation(
             kind: LocalCodingOperationKind.verify,
@@ -2600,15 +2704,22 @@ void main() {
     }
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip(RegExp(r'^积分已用完(?:\n|$)')), findsWidgets);
-    expect(find.textContaining('套餐与积分'), findsWidgets);
-    expect(find.text('授权已失效'), findsNothing);
-    expect(find.text('无法连接'), findsNothing);
-    expect(find.textContaining('中转站原话'), findsNothing);
-    // 重新接入换不回一把被停发的 Key:不给「修复配置」,充值到账后重新检测即可。
+    final warning = find.text('余额不足，请充值后使用');
+    expect(warning, findsOneWidget);
+    expect(tester.widget<Text>(warning).style?.color, Colors.orange.shade900);
+    expect(find.text('已安装'), findsWidgets);
+    expect(find.text('打开桌面端'), findsWidgets);
     expect(find.text('修复配置'), findsNothing);
-    expect(find.widgetWithText(FilledButton, '重新检测'), findsOneWidget);
+    expect(find.text('授权已失效'), findsNothing);
+    await tester.tap(find.byTooltip(RegExp('^(重新检测|深度检测)')).first);
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(service.verifiedTargets.every((t) => t.vendor == LocalCodingVendor.codex), isTrue);
   });
+  }
 
   testWidgets('2026-09-20 · 备用模型通过:卡片显示已配置,提示当前配置的模型线路不可用、可换模型',
       (tester) async {
@@ -3093,6 +3204,7 @@ Future<void> _pumpPage(
   ModelCatalog? catalog,
   Future<bool> Function(LocalCodingVendor)? engineProbe,
   Future<bool> Function(LocalCodingVendor)? installationProbe,
+  ValueNotifier<bool>? hidePage,
   void Function(String, bool)? onEvidence,
 }) async {
   // 两张卡各两行比原型高;放大测试视口,让所有按钮都在可点击范围内。
@@ -3122,8 +3234,10 @@ Future<void> _pumpPage(
         navigatorObservers: [BotToastNavigatorObserver()],
         home: TaskGuideScope(registry: TaskGuideRegistry(),
             onEvidence: onEvidence ?? (id, complete) {}, onActivate: (_) {},
-            child: LocalCodingToolsPage(
-              apiSettingsSessionFactory: apiSettingsSessionFactory ?? FakeFactory())),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: hidePage ?? const AlwaysStoppedAnimation(false),
+              builder: (_, hidden, __) => hidden ? const SizedBox.shrink() : LocalCodingToolsPage(
+                apiSettingsSessionFactory: apiSettingsSessionFactory ?? FakeFactory()))),
       ),
     ),
   );
@@ -3132,6 +3246,7 @@ Future<void> _pumpPage(
 
 LocalCodingToolsSnapshot _snapshot({
   required bool authorized,
+  bool insufficientBalance = false,
   bool registrationAvailable = true,
   LocalCodingComponentState? claudeHost,
   WorkBuddyStatus? workBuddy,
@@ -3181,6 +3296,7 @@ LocalCodingToolsSnapshot _snapshot({
   return LocalCodingToolsSnapshot(
     workBuddy: workBuddy,
     deviceId: deviceId,
+    insufficientBalance: insufficientBalance,
     environment: 'prod',
     credentialStatus: LocalCodingCredentialStatus(
       identityPresent: true,
@@ -3314,6 +3430,16 @@ class _FakeOperations implements LocalCodingToolsOperations {
   final Future<LocalCodingToolsSnapshot> Function(LocalCodingTarget)?
       _restoreOfficial;
   final Future<LocalCodingLaunchResult> Function(LocalCodingTarget)? _openApp;
+  final inspectedVendors = <LocalCodingVendor>[];
+  @override
+  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor, {
+    bool checkUpdates = true,
+    void Function(LocalCodingInspectProgress)? onProgress,
+  }) {
+    inspectedVendors.add(vendor);
+    return _inspect();
+  }
+
   int inspectCalls = 0;
   int registerCalls = 0;
   int enableCalls = 0;
@@ -3603,7 +3729,18 @@ class _MetadataFactory implements LocalCodingBridgeSessionFactory {
   Future<LocalCodingBridgeSession> open() async => session;
 }
 
-class _MetadataSession extends FakeSession {
+class _MetadataSession extends FakeSession implements LocalCodingSwitchRollback {
+  Completer<void>? pause;
+  int rollbacks = 0;
+  @override
+  Future<LocalCodingConfigurationStatus> configurationStatus(LocalCodingTarget target) async =>
+      _snapshot(authorized: true).configurationFor(target);
+  @override
+  Future<void> rollbackProfile(LocalCodingTarget target, String revision) async {
+    expect(values[target]?['profile_version'], revision);
+    values.remove(target);
+    rollbacks++;
+  }
   int saveCalls = 0;
   final values = <LocalCodingTarget, Map<String, dynamic>>{};
   @override
@@ -3611,6 +3748,7 @@ class _MetadataSession extends FakeSession {
     String? baseUrl, String? model, List<String>? desktopModels, String? apiKey, bool save = false, bool delete = false}) async {
     if (save) { saveCalls++; values[target] = {'base_url': baseUrl?.replaceFirst(RegExp(r'/+$'), ''),
       'model': model, 'profile_version': '${target.scopeTarget.id}-v1', 'key_configured': true}; }
+    if (save) await pause?.future;
     return values[target] ?? {};
   }
 }

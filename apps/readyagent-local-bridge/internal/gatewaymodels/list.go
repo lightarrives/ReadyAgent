@@ -25,6 +25,7 @@ const (
 )
 
 var (
+	ErrInsufficientBalance  = errors.New("gatewaymodels: insufficient balance")
 	ErrUnavailable          = errors.New("gatewaymodels: model list unavailable")
 	ErrDiscoveryUnsupported = errors.New("gatewaymodels: model discovery unsupported")
 	ErrAccessDenied         = errors.New("gatewaymodels: key denied")
@@ -135,6 +136,40 @@ type modelPage struct {
 	LastID  string `json:"last_id"`
 }
 
+// InsufficientBalance requires an explicit payment signal. A plain 403
+// (permissions), a 401 or a rate limit must never unlock a cached model list.
+func InsufficientBalance(status int, message string) bool {
+	if status == http.StatusUnauthorized {
+		return false
+	}
+	if status == http.StatusPaymentRequired {
+		return true
+	}
+	s := strings.ToLower(message)
+	for _, text := range []string{"余额不足", "账户欠费", "额度不足", "insufficient balance", "insufficient_balance", "insufficient funds", "insufficient credits", "credit balance is too low", "not enough credits"} {
+		if strings.Contains(s, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// Read only a bounded error body. Never log the gateway payload.
+func PaymentResponse(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusPaymentRequired:
+		return true
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusTooManyRequests:
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 8192))
+		var payload any
+		if json.Unmarshal(body, &payload) == nil {
+			body, _ = json.Marshal(payload)
+		}
+		return InsufficientBalance(response.StatusCode, string(body))
+	}
+	return false
+}
+
 func readPage(ctx context.Context, client *http.Client, endpoint, token string, claude bool) (modelPage, error) {
 	var page modelPage
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -152,6 +187,9 @@ func readPage(ctx context.Context, client *http.Client, endpoint, token string, 
 		return page, ErrUnavailable
 	}
 	defer response.Body.Close()
+	if PaymentResponse(response) {
+		return page, ErrInsufficientBalance
+	}
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		return page, ErrAccessDenied
 	}

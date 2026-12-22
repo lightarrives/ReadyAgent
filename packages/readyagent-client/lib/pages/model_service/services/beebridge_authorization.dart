@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/ai_model_config.dart';
+import '../models/balance_reading.dart';
 import 'beebridge_oauth.dart';
 
 final beeBridgeAuthorizationProvider = Provider<BeeBridgeAuthorization>((ref) {
@@ -28,7 +29,7 @@ final beeBridgeAuthorizationProvider = Provider<BeeBridgeAuthorization>((ref) {
 
 abstract class BeeBridgeAuthorization {
   Future<BeeBridgeSession?> restore();
-  Future<String?> accountBalance(String accountId);
+  Future<BalanceReading?> accountBalance(String accountId);
   Future<BeeBridgeAuthorizationAttempt> begin({BeeBridgeSession? upgrade});
   Future<List<BeeBridgeKey>> listKeys(BeeBridgeSession session);
   Future<BeeBridgeAuthorizationResult> configure(
@@ -86,7 +87,7 @@ class UnavailableBeeBridgeAuthorization implements BeeBridgeAuthorization {
   @override
   Future<BeeBridgeSession?> restore() async => null;
   @override
-  Future<String?> accountBalance(String accountId) async => null;
+  Future<BalanceReading?> accountBalance(String accountId) async => null;
   @override
   Future<BeeBridgeAuthorizationAttempt> begin(
           {BeeBridgeSession? upgrade}) async =>

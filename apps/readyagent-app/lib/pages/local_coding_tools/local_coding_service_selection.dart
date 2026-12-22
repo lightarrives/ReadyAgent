@@ -117,6 +117,10 @@ Future<String> prepareLocalCodingService({
   ({String url, String modelId, String id})? selection,
   ({String version, String revision})? cliSwitch,
   String? repairRevision,
+  void Function()? onInsufficientBalance,
+  // Runs in the credential session. False means no configuration committed.
+  Future<bool> Function(String name)? applySelection,
+  Map<LocalCodingTarget, String> originalRevisions = const {},
 }) async {
   final providers = await store.loadProviders();
   final provider =
@@ -201,10 +205,12 @@ Future<String> prepareLocalCodingService({
         baseUrl: url,
         apiKey: apiKey,
         customHeaders: {'Authorization': 'Bearer $apiKey'},
-      ).timeout(const Duration(milliseconds: 900),
+      ).timeout(const Duration(milliseconds: 600),
           onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
       LocalCodingTrace.current?.step(result.ok ? 'models.ok' : 'models.${result.statusCode ?? "unavailable"}');
-      if (result.statusCode == 401 || result.statusCode == 403) {
+      if (result.insufficientBalance) {
+        onInsufficientBalance?.call();
+      } else if (result.statusCode == 401 || result.statusCode == 403) {
         throw LocalCodingServiceSelectionException(
             '${provider.name} API Key 无效或无权读取模型（HTTP ${result.statusCode}）',
             diagnosticCode: result.statusCode == 403
@@ -265,10 +271,31 @@ Future<String> prepareLocalCodingService({
         model: model.modelId,
         desktopModels: desktopModels,
         apiKey: apiKey);
-    if (cliSwitch != null && saved['profile_version'] is String) {
-      await PendingCliSwitch(saved['profile_version'] as String,
-              cliSwitch.version, cliSwitch.revision)
-          .save(vendor);
+    final revision = saved['profile_version'] as String?;
+    var committed = false;
+    try {
+      if (cliSwitch != null && revision != null) {
+        await PendingCliSwitch(revision, cliSwitch.version, cliSwitch.revision).save(vendor);
+      }
+      committed = applySelection == null || await applySelection(provider.name);
+    } finally {
+      if (!committed && !unchanged && revision != null && revision.isNotEmpty &&
+          originalRevisions.isNotEmpty && session is LocalCodingSwitchRollback) {
+        // A lost RPC reply can follow a successful disk write. Do not restore
+        // an obsolete key if either configuration has moved on.
+        var unchangedFiles = true;
+        for (final entry in originalRevisions.entries) {
+          final current = await session.configurationStatus(entry.key);
+          if (current.globalRevision != entry.value || current.pathUnsafe) {
+            unchangedFiles = false;
+            break;
+          }
+        }
+        if (unchangedFiles) {
+          await (session as LocalCodingSwitchRollback).rollbackProfile(vendor.cliTarget, revision);
+          if (cliSwitch != null) await PendingCliSwitch.clear(vendor, profile: revision);
+        }
+      }
     }
     return provider.name;
   } finally {

@@ -161,7 +161,12 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
     final version = Text(
         status?.version.isNotEmpty == true ? 'v${status!.version}' : '—',
         style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant));
+    final provider = providers.where((p) => p.id == id).firstOrNull;
+    final lowBalance = provider != null &&
+        ref.watch(providerBalanceProvider(provider)).value?.insufficientBalance == true;
     final connectionFact = switch (status?.connection) {
+      'insufficient_balance' => _balanceFact,
+      'ok' || null when lowBalance => _balanceFact,
       'ok' => const _Fact('正常', _DotColor.success),
       null => status?.providerId == null
           ? const _Fact('待检测', _DotColor.muted)
@@ -176,7 +181,10 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
               : !installed || badConfig
                   ? const _Fact('异常', _DotColor.error)
                   : connectionFact,
-      onRecheck: checking ? null : _inspect,
+      onRecheck: checking ? null : () {
+        if (provider != null) ref.invalidate(providerBalanceProvider(provider));
+        _inspect();
+      },
       checking: checking,
     );
     final connectionIssue = switch (status?.connection) {

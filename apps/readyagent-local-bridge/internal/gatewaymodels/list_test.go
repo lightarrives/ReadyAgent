@@ -111,3 +111,30 @@ func TestClaudeDiscoveryPreservesAliasesAndUsesCurrentKey(t *testing.T) {
 		}
 	}
 }
+
+func TestModelListsDistinguishBalanceFromPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   error
+	}{
+		{402, "", ErrInsufficientBalance},
+		{403, `{"error":{"message":"余额不足，Insufficient balance"}}`, ErrInsufficientBalance},
+		{403, `{"error":{"code":"insufficient_balance"}}`, ErrInsufficientBalance},
+		{400, "credit balance is too low", ErrInsufficientBalance},
+		{401, "insufficient balance", ErrAccessDenied},
+		{403, "permission denied", ErrAccessDenied},
+		{429, "rate limit", ErrUnavailable},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		for _, list := range []func(context.Context, *http.Client, string, string) ([]string, error){ListAvailable, ListClaude} {
+			if _, err := list(context.Background(), server.Client(), server.URL+"/v1", "test"); !errors.Is(err, tc.want) {
+				t.Errorf("HTTP %d: got %v, want %v", tc.status, err, tc.want)
+			}
+		}
+		server.Close()
+	}
+}

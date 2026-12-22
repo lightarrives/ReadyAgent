@@ -22,6 +22,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 )
 
 const gatewayDetailMaxRunes = 300
@@ -105,7 +107,7 @@ func classifyGatewayError(targetID string, answer gatewayError) string {
 	message := strings.ToLower(answer.Message)
 	// A relay can report wallet exhaustion as 403. Do not conflate it
 	// with model permissions or retry a paid request against another model.
-	if answer.Status != 401 && (answer.Status == 402 || insufficientBalance(message)) {
+	if gatewaymodels.InsufficientBalance(answer.Status, message) {
 		return code(targetID, "GATEWAY", "INSUFFICIENT_BALANCE")
 	}
 	if containsAny(message, "model_not_found", "model not found", "no available channel", "无可用渠道", "does not exist",
@@ -128,7 +130,7 @@ func classifyGatewayError(targetID string, answer gatewayError) string {
 }
 
 func insufficientBalance(message string) bool {
-	return containsAny(message, "余额不足", "insufficient balance", "insufficient_balance", "insufficient funds")
+	return gatewaymodels.InsufficientBalance(0, message)
 }
 
 // outputDetail renders a CLI probe's own output for error_detail when the

@@ -183,13 +183,14 @@ type Status struct {
 }
 
 type Plan struct {
-	GlobalRevision string `json:"global_revision,omitempty"`
-	catalogStatus  string
-	PlanID         string `json:"plan_id,omitempty"`
-	TargetID       string `json:"target_id"`
-	Action         string `json:"action"`
-	ProfileVersion string `json:"profile_version,omitempty"`
-	ExpiresAt      string `json:"expires_at,omitempty"`
+	GlobalRevision      string `json:"global_revision,omitempty"`
+	InsufficientBalance bool   `json:"insufficient_balance,omitempty"`
+	catalogStatus       string
+	PlanID              string `json:"plan_id,omitempty"`
+	TargetID            string `json:"target_id"`
+	Action              string `json:"action"`
+	ProfileVersion      string `json:"profile_version,omitempty"`
+	ExpiresAt           string `json:"expires_at,omitempty"`
 }
 
 // LaunchConfiguration is Bridge-internal data. It may contain a local managed
@@ -565,6 +566,9 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	defer m.mu.Unlock()
 	if planType == PlanTypeSwitchGlobal || planType == PlanTypeRestoreGlobal {
 		plan, err := m.planGlobalLocked(ctx, targetID, installationID, planType, codexCatalog, nil)
+		if err == nil && codexCatalog != nil {
+			plan.InsufficientBalance = codexCatalog.insufficientBalance
+		}
 		if err == nil && reconcile {
 			pending := m.plans[plan.PlanID]
 			validIntent := previous.ProfileVersion == plan.ProfileVersion

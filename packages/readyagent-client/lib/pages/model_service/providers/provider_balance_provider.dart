@@ -12,6 +12,10 @@ class BalanceStatus {
   final String label;
   final BalanceReading? reading;
   final DateTime? updated;
+
+  // Only a fresh, unambiguous reading. A remaining plan window or an old
+  // cached display value cannot tell us whether the account is out of funds.
+  bool get insufficientBalance => label.isEmpty && reading?.depleted == true;
 }
 
 // Keep the previous successful reading only for the exact configuration and
@@ -63,7 +67,7 @@ final providerBalanceProvider = FutureProvider.autoDispose
         if (ref.mounted) cache.last = null;
         return const BalanceStatus('需重新连接');
       }
-      reading = (amount: amount, kind: '账户余额');
+      reading = amount;
     } else {
       final key = (await store.getApiKey(config.id))?.trim();
       if (!ref.mounted || key == null || key.isEmpty) {

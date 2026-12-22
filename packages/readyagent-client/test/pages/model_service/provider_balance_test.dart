@@ -4,7 +4,29 @@ import 'package:readyagent_client/pages/model_service/models/ai_provider_config.
 import 'package:readyagent_client/pages/model_service/models/catalog_entry.dart';
 import 'package:readyagent_client/pages/model_service/services/provider_balance.dart';
 
+import 'package:readyagent_client/pages/model_service/providers/provider_balance_provider.dart';
+
 void main() {
+  test('only fresh non-positive balances warn, never unknown or mixed balances', () {
+    BalanceReading wallet(List<String> amounts) => ProviderBalance.parse('deepseek', {
+      'balance_infos': [for (final amount in amounts)
+        {'currency': 'CNY', 'total_balance': amount}],
+    });
+    for (final amounts in [['0'], ['-0.01'], ['0', '-0.001']]) {
+      expect(BalanceStatus('', reading: wallet(amounts)).insufficientBalance, isTrue);
+    }
+    for (final amounts in [['0.004'], ['-1', '0.001'], ['2']]) {
+      expect(BalanceStatus('', reading: wallet(amounts)).insufficientBalance, isFalse);
+    }
+    expect(BalanceStatus('暂未更新', reading: wallet(['0'])).insufficientBalance, isFalse);
+    expect(ProviderBalance.parse('new-api', {
+      'data': {'unlimited_quota': false, 'total_available': 0.001}
+    }).depleted, isFalse);
+    expect(ProviderBalance.parse('zai', {
+      'data': {'limits': [{'type': 'TOKENS_LIMIT', 'percentage': 100}]}
+    }).depleted, isNull);
+  });
+
   test('manual BeeBridge Key reads account quota independently of Key limits',
       () async {
     const config =
@@ -35,16 +57,16 @@ void main() {
     }));
     Future<BalanceReading> fetch() =>
         ProviderBalance.fetch(dio, config, uri, 'test-key', CancelToken());
-    expect(await fetch(), (amount: r'-$0.01', kind: '账户余额'));
+    expect(await fetch(), (amount: r'-$0.01', kind: '账户余额', depleted: true));
     balance = -1;
-    expect(await fetch(), (amount: r'>-$0.01', kind: '账户余额'));
+    expect(await fetch(), (amount: r'>-$0.01', kind: '账户余额', depleted: true));
     balance = 1;
-    expect(await fetch(), (amount: r'<$0.01', kind: '账户余额'));
+    expect(await fetch(), (amount: r'<$0.01', kind: '账户余额', depleted: false));
     balance = 8750;
-    expect(await fetch(), (amount: r'$0.02', kind: '账户余额'));
+    expect(await fetch(), (amount: r'$0.02', kind: '账户余额', depleted: false));
     unlimited = false;
     balance = 0;
-    expect(await fetch(), (amount: r'$0.00', kind: '账户余额'));
+    expect(await fetch(), (amount: r'$0.00', kind: '账户余额', depleted: true));
     balance = null;
     await expectLater(fetch(), throwsFormatException);
   });
@@ -56,7 +78,7 @@ void main() {
           'code': 0,
           'data': {'unlimited_quota': true, 'total_available': -56504860}
         }),
-        (amount: '未设限', kind: 'Key 额度'));
+        (amount: '未设限', kind: 'Key 额度', depleted: null));
     expect(
         ProviderBalance.parse('new-api', {
           'data': {'unlimited_quota': false, 'total_available': 25000}

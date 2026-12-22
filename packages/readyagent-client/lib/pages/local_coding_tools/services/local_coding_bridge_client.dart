@@ -156,6 +156,10 @@ abstract interface class LocalCodingBridgeSession {
 }
 
 /// Community settings travel only over the bundled helper's stdio.
+abstract interface class LocalCodingSwitchRollback {
+  Future<void> rollbackProfile(LocalCodingTarget target, String revision);
+}
+
 abstract interface class LocalCodingBYOKSession {
   Future<Map<String, dynamic>> byokSettings({
     required LocalCodingTarget target,
@@ -682,7 +686,7 @@ class ProcessLocalCodingBridgeSessionFactory
   }
 }
 
-class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, LocalCodingBYOKSession, WorkBuddyBridgeSession {
+class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, LocalCodingBYOKSession, LocalCodingSwitchRollback, WorkBuddyBridgeSession {
   final _trace = LocalCodingTrace.current;
   _ProcessLocalCodingBridgeSession(
     this._process, {
@@ -1085,6 +1089,12 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
         '本地连接组件返回了不兼容的数据，请更新 ReadyAgent',
       );
     }
+  }
+
+  @override
+  Future<void> rollbackProfile(LocalCodingTarget target, String revision) async {
+    _requireInitialized();
+    await _call('byok.settings', {'target_id': target.id, 'rollback_revision': revision});
   }
 
   @override

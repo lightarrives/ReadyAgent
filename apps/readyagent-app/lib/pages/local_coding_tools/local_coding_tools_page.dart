@@ -1,3 +1,5 @@
+import 'package:readyagent_client/pages/model_service/providers/provider_balance_provider.dart';
+import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
 import 'package:readyagent_client/pages/model_service/services/model_service_usage.dart';
 import 'package:readyagent_client/pages/local_workspace/services/employee_tool_setup.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
@@ -130,7 +132,7 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
   bool _refreshing = false;
 
   Future<void> _refreshAndRestore() async {
-    if (_refreshing) return;
+    if (_refreshing || ref.read(_serviceSwitchesProvider).isNotEmpty) return;
     _refreshing = true;
     try {
       final notifier = ref.read(localCodingToolsProvider.notifier);
@@ -138,7 +140,7 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
       if (!mounted) return;
       final data = await ref.read(localCodingToolsProvider.future)
           .then<LocalCodingToolsPageData?>((value) => value, onError: (_, __) => null);
-      if (!mounted || data == null) return;
+      if (!mounted || data == null || ref.read(_serviceSwitchesProvider).isNotEmpty) return;
       await _restoreDetectedTools(ref, data);
       for (final vendor in LocalCodingVendor.profileVendors) {
         if (!mounted) return;
@@ -169,8 +171,10 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
               );
               if (changed) ModelServiceUsage.notifyEngineChanged(vendor.name);
               if (changed && mounted) {
-                ref.invalidate(_toolServiceInfoProvider);
-                await notifier.refreshQuiet();
+                ref.invalidate(_toolServiceInfoProvider((vendor: vendor,
+                    revision: latest.snapshot.expectedProfileVersions[target] ?? '',
+                    factory: widget.apiSettingsSessionFactory)));
+                await notifier.inspectForToolAction(vendor);
               }
             });
           } on ModelServiceBusy {
@@ -405,6 +409,15 @@ class _ToolColumns extends StatelessWidget {
   return null;
 }
 
+const _balanceFact = _Fact('余额不足，请充值后使用', _DotColor.warning);
+
+bool _balanceFailure(({String code, String detail})? failure) {
+  if (failure == null) return false;
+  final relay = localCodingRelayFailure(failure.code, failure.detail);
+  return relay == LocalCodingRelayFailure.paymentRequired ||
+      relay == LocalCodingRelayFailure.insufficientCredit;
+}
+
 /// 一个 target 的全部输入与推导结果(卡内部使用,不再单独成行展示)。
 class _RowView {
   const _RowView({
@@ -542,8 +555,9 @@ class _VendorCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final progress = this.progress;
-    final inspecting = progress != null && !progress.vendorDone(vendor);
+    final progress = ref.watch(localCodingVendorProgressProvider(vendor)) ?? this.progress;
+    final inspecting = progress != null && progress.steps.any((s) => s.vendor == vendor) &&
+        !progress.vendorDone(vendor);
     // 这张卡的安装与配置已在本次检测里读到:用新结果;否则沿用上次的数据(检测中
     // 变淡),首次进入还没有数据时显示骨架(2026-09-15 检测过程可视化)。
     final fresh = progress != null && progress.configRead(vendor)
@@ -1593,13 +1607,18 @@ class _CardBodyState extends ConsumerState<_CardBody> {
 
   /// 「重新检测」:读本机状态 + 已切换形态验证服务连接,进度都在卡片里(2026-09-15,
   /// 此前已切换卡片弹进度弹框)。结果用顶部浮动通知。
-  VoidCallback _recheckPressed(BuildContext context) {
+  VoidCallback _recheckPressed(BuildContext context, [AiProviderConfig? provider]) {
     final notifier = ref.read(localCodingToolsProvider.notifier);
     return () async {
       final selectedVendor = vendor;
       final hadDesktop = snapshot.tools[vendor.desktopTarget]?.installedVersion.isNotEmpty ?? false;
-      await notifier.recheckVendor(selectedVendor);
+      if (provider != null) ref.invalidate(providerBalanceProvider(provider));
+      final error = await notifier.recheckVendor(selectedVendor);
       if (!mounted) return;
+      if (error is LocalCodingToolsException && error.code == 'inspect_busy') {
+        BotToast.showText(text: error.userMessage);
+        return;
+      }
       final data = ref.read(localCodingToolsProvider).value;
       if (data != null) {
         await _restoreDetectedTools(ref, data, only: selectedVendor,
@@ -1650,6 +1669,16 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     return Text(label, style: Theme.of(context).textTheme.bodySmall);
   }
 
+  AiProviderConfig? _activeProvider(String revision) {
+    if (revision.isEmpty || !snapshot.supportedMethods.contains('byok.settings')) return null;
+    final info = ref.watch(_toolServiceInfoProvider(
+        (vendor: vendor, revision: revision, factory: widget.apiSettingsSessionFactory))).value;
+    final catalog = ref.watch(modelCatalogProvider).value;
+    if (info == null || catalog == null) return null;
+    return matchLocalCodingModelProvider(vendor, revision, info, catalog,
+        ref.watch(modelProvidersProvider).value ?? const []);
+  }
+
   Widget _connectionStatus(BuildContext context, _CardFacts facts) {
     final desktop = facts.connection();
     final cli = widget.cli;
@@ -1661,7 +1690,15 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             (desktop.tone == _DotColor.muted && cli?.state == _RowState.switched) ||
             (desktop.tone == _DotColor.muted && cliFact.tone == _DotColor.error)) ? cliFact : desktop;
     final busy = _inspecting || _processing;
-    final abnormal = fact.tone == _DotColor.error || fact.tone == _DotColor.warning;
+    final revision = snapshot.expectedProfileVersions[vendor.cliTarget] ?? '';
+    final active = [...rows, if (cli != null) cli].where((row) => row.config.switchedToReadyAgent);
+    final provider = active.isEmpty ? null : _activeProvider(revision);
+    final balance = provider == null ? null : ref.watch(providerBalanceProvider(provider)).value;
+    final warning = ref.watch(localCodingBalanceWarningProvider(vendor));
+    final lowBalance = active.isNotEmpty && !incomplete && _connectionIssues.isEmpty &&
+        (active.any((row) => _balanceFailure(row._verifyFailure)) ||
+         (revision.isNotEmpty && warning == revision) || balance?.insufficientBalance == true);
+    final abnormal = !lowBalance && (fact.tone == _DotColor.error || fact.tone == _DotColor.warning);
     final details = <String>{
       fact.value,
       for (final row in _connectionIssues)
@@ -1669,13 +1706,13 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     }.join('\n');
     return _ConnectionValue(
       fact: busy ? const _Fact('检测中', _DotColor.info)
-          : abnormal ? const _Fact('异常', _DotColor.error) : fact,
+          : lowBalance ? _balanceFact : abnormal ? const _Fact('异常', _DotColor.error) : fact,
       reason: !busy && abnormal ? details : null,
       onDetails: !busy && abnormal && _connectionIssues.isNotEmpty && snapshot.canDiagnose
           ? () => _showDiagnostics(context, _connectionIssues.first.target) : null,
       checking: busy,
       deepCheck: cli?.config.switchedToReadyAgent == true,
-      onRecheck: busy ? null : _recheckPressed(context),
+      onRecheck: busy ? null : _recheckPressed(context, provider),
     );
   }
 
@@ -1946,7 +1983,9 @@ class _CardBodyState extends ConsumerState<_CardBody> {
           ref.read(localCodingToolsProvider).value?.batchFor(vendor)?.allSucceeded == true;
       if (restored) {
         notifier.dismissBatch(vendor);
-        ref.invalidate(_toolServiceInfoProvider);
+        ref.invalidate(_toolServiceInfoProvider((vendor: vendor,
+            revision: snapshot.expectedProfileVersions[vendor.cliTarget] ?? '',
+            factory: widget.apiSettingsSessionFactory)));
       }
     });
   }
@@ -2138,25 +2177,46 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         final cliPlan = plans[vendor.cliTarget];
         final cliVersion = cliPlan == null ? '' :
             cliPlan.changesProgram ? cliPlan.toVersion : cliPlan.fromVersion;
+        final selectedVendor = vendor;
+        final targets = configurable.map((r) => r.target).toList();
+        final changesProgram = plans.values.any((p) => p.changesProgram);
+        final container = ProviderScope.containerOf(context, listen: false);
+        final factory = widget.apiSettingsSessionFactory;
+        final previousInfo = _toolServiceInfoProvider((vendor: selectedVendor,
+            revision: latest.snapshot.expectedProfileVersions[selectedVendor.cliTarget] ?? '',
+            factory: factory));
+        var insufficientBalance = false;
+        Object? error;
+        Future<void>? dialog;
+        LocalCodingBatch? batch;
         final name = await prepareLocalCodingService(
-            vendor: vendor, providerId: providerId,
+            onInsufficientBalance: () => insufficientBalance = true,
+            vendor: selectedVendor, providerId: providerId,
             cliSwitch: cliVersion.isEmpty ? null : (
               version: cliVersion,
-              revision: latest.snapshot.configurationFor(vendor.cliTarget).globalRevision,
+              revision: latest.snapshot.configurationFor(selectedVendor.cliTarget).globalRevision,
             ),
+            // An interrupted upgrade keeps its confirmed resume marker.
+            originalRevisions: changesProgram ? const {} : {
+              for (final target in targets) target: latest.snapshot.configurationFor(target).globalRevision,
+            },
             store: ref.read(modelServiceStoreProvider),
-            sessionFactory: widget.apiSettingsSessionFactory ??
-                ProcessLocalCodingBridgeSessionFactory());
-        if (!mounted) return;
-        final run = notifier.connectTargets(
-            configurable.map((r) => r.target).toList(), forceConfig: true,
-            successTitle: '已切换为 $name');
-        final dialog = plans.values.any((p) => p.changesProgram) ? _showBatchDialog(context, vendor) : null;
-        final error = await run;
+            sessionFactory: factory ?? ProcessLocalCodingBridgeSessionFactory(),
+            applySelection: (name) async {
+              final run = notifier.applyServiceSelection(targets,
+                  name: name, insufficientBalance: insufficientBalance);
+              if (changesProgram && mounted) dialog = _showBatchDialog(context, selectedVendor);
+              error = await run;
+              batch = container.read(localCodingToolsProvider).value?.batchFor(selectedVendor);
+              return batch?.items.values.any((item) =>
+                  item.status == LocalCodingBatchItemStatus.succeeded) == true;
+            });
+        container.invalidate(previousInfo);
         if (dialog != null) await dialog;
-        if (!mounted) return;
-        ref.invalidate(_toolServiceInfoProvider);
-        final batch = ref.read(localCodingToolsProvider).value?.batchFor(vendor);
+        if (!mounted) {
+          if (batch?.allSucceeded == true) notifier.dismissBatch(selectedVendor);
+          return;
+        }
         if (error != null || batch?.allSucceeded != true) {
           if (batch?.items.values.any((item) => item.status == LocalCodingBatchItemStatus.cancelled) != true) {
             _reportToolFailure(error, name, StackTrace.current);
@@ -3698,7 +3758,8 @@ _RowState _resolveRowState({
   // 验证失败只对配置仍指向ReadyAgent的形态有意义。恢复官方配置之后遗留的失败记录
   // (Codex 两形态共用配置,只恢复桌面端也会把命令行带回官方)不再算"需要处理",
   // 否则主按钮「修复配置」一点又接回ReadyAgent(12900 真机)。
-  final verifyFailureStale = !config.switchedToReadyAgent;
+  final balanceOnly = _balanceFailure(_verificationFailure(op, batchItem));
+  final verifyFailureStale = !config.switchedToReadyAgent || balanceOnly;
   if (op != null &&
       op.isFailed &&
       op.kind == LocalCodingOperationKind.verify &&
@@ -3713,7 +3774,7 @@ _RowState _resolveRowState({
   }
   if (batchItem != null &&
       batchItem.status == LocalCodingBatchItemStatus.failed &&
-      config.switchedToReadyAgent) {
+      !balanceOnly && config.switchedToReadyAgent) {
     return _RowState.needsAttention;
   }
   // 配置仍指向ReadyAgent、设备授权却没了:不修就连不上,标"需要处理"(2026-09-14)。
@@ -3732,6 +3793,7 @@ _RowState _resolveRowState({
     return _RowState.enableUnsupported;
   }
   if (config.switchedToReadyAgent) {
+    if (balanceOnly) return _RowState.switchedUnverified;
     if (tool.target.isDesktop) {
       return config.globalVerifiedL2
           ? _RowState.configured
@@ -4104,12 +4166,18 @@ class _ConnectionValue extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      if (checking) const CupertinoActivityIndicator(radius: 5)
-      else Container(width: 8, height: 8,
-        decoration: BoxDecoration(color: _dotColor(fact.tone, scheme), shape: BoxShape.circle)),
-      const SizedBox(width: 6),
-      Text(fact.value, maxLines: 1,
-        style: TextStyle(fontSize: 15, color: scheme.onSurface)),
+      if (fact != _balanceFact) ...[
+        if (checking) const CupertinoActivityIndicator(radius: 5)
+        else Container(width: 8, height: 8,
+          decoration: BoxDecoration(color: _dotColor(fact.tone, scheme), shape: BoxShape.circle)),
+        const SizedBox(width: 6),
+      ],
+      if (fact == _balanceFact)
+        Flexible(child: Text(fact.value, style: TextStyle(fontSize: 12,
+          color: scheme.brightness == Brightness.dark ? Colors.orangeAccent : Colors.orange.shade900)))
+      else
+        Text(fact.value, maxLines: 1,
+          style: TextStyle(fontSize: 15, color: scheme.onSurface)),
       if (reason != null) ...[
         const SizedBox(width: 6),
         Tooltip(
@@ -4679,7 +4747,7 @@ class _ResultToastState extends ConsumerState<_ResultToast> {
   /// 正在全量检测:有检测进度,或首次载入(重新载入)还没有数据。
   bool _inspectingNow() {
     final tools = ref.read(localCodingToolsProvider);
-    return ref.read(localCodingInspectProgressProvider) != null ||
+    return ref.read(localCodingNoticeProgressProvider) != null ||
         (!tools.hasValue && !tools.hasError);
   }
 
@@ -4720,7 +4788,7 @@ class _ResultToastState extends ConsumerState<_ResultToast> {
   @override
   Widget build(BuildContext context) {
     ref.listen<LocalCodingInspectProgress?>(
-      localCodingInspectProgressProvider,
+      localCodingNoticeProgressProvider,
       (previous, next) {
         if (previous == null && next != null) {
           _startInspection();
@@ -4750,7 +4818,7 @@ class _ResultToastState extends ConsumerState<_ResultToast> {
     );
     final loading = ref.watch(localCodingToolsProvider
         .select((state) => !state.hasValue && !state.hasError));
-    final progress = ref.watch(localCodingInspectProgressProvider) ??
+    final progress = ref.watch(localCodingNoticeProgressProvider) ??
         (loading ? LocalCodingInspectProgress.starting() : null);
     if (progress != null) return _InspectProgressNotice(progress: progress);
     final banner = _banner;

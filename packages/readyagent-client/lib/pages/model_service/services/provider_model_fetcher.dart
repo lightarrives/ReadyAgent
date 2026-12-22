@@ -23,14 +23,16 @@ class FetchedModel {
 class ProviderModelFetchResult {
   const ProviderModelFetchResult.ok(this.models)
       : ok = true,
+        insufficientBalance = false,
         statusCode = null,
         message = null;
-  const ProviderModelFetchResult.fail(this.message, {this.statusCode})
+  const ProviderModelFetchResult.fail(this.message, {this.statusCode, this.insufficientBalance = false})
       : ok = false,
         models = const <FetchedModel>[];
 
   final bool ok;
   final int? statusCode;
+  final bool insufficientBalance;
   final List<FetchedModel> models;
   final String? message;
 }
@@ -140,6 +142,12 @@ class ProviderModelFetcher {
         );
         final status = response.statusCode ?? 0;
         if (status < 200 || status >= 300) {
+          if (status == 402 || (const {400, 403, 429}.contains(status) &&
+              RegExp(r'余额不足|账户欠费|额度不足|insufficient[ _](balance|funds|credits)|credit balance is too low|not enough credits',
+                  caseSensitive: false).hasMatch(response.data.toString()))) {
+            return ProviderModelFetchResult.fail('余额不足，请充值后使用',
+                statusCode: status, insufficientBalance: true);
+          }
           if (status == 401 || status == 403) {
             return ProviderModelFetchResult.fail('密钥无效或未授权（HTTP $status）', statusCode: status);
           }

@@ -140,6 +140,26 @@ void main() {
     expect(svc.inspectCalls, 2);
   });
 
+  test('install and enable ends with local configuration, without a paid probe', () async {
+    final svc = _RecordingOperations()
+      ..snapshot = _snapshot()
+      ..startInstallResponse = _op(state: LocalCodingOperationState.running, stage: 'preflight')
+      ..pollScript = [_op(state: LocalCodingOperationState.succeeded, stage: 'detecting')];
+    final container = ProviderContainer(
+      overrides: [localCodingToolsServiceProvider.overrideWithValue(svc)],
+    );
+    addTearDown(container.dispose);
+    await container.read(localCodingToolsProvider.future);
+    final notifier = container.read(localCodingToolsProvider.notifier);
+    expect(await notifier.startInstallAndEnable(LocalCodingTarget.codexCli), isNull);
+    for (var i = 0; i < 30 && container.read(localCodingToolsProvider).requireValue.compounds.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(container.read(localCodingToolsProvider).requireValue.banner?.text, '安装和配置已完成，尚未调用模型');
+    expect(svc.inspectCalls, 1);
+    expect(svc.startVerifyCalls, 0);
+  });
+
   test('startInstall stores op then polling advances to succeeded and cleans',
       () async {
     final svc = _RecordingOperations();
@@ -186,8 +206,9 @@ void main() {
     await done.future.timeout(const Duration(seconds: 5));
 
     expect(svc.pollCalls, greaterThanOrEqualTo(2));
-    // 终态后 provider 自动 inspect 刷新快照。
-    expect(svc.inspectCalls, greaterThanOrEqualTo(2));
+    // Terminal refresh must not inspect the other tools.
+    expect(svc.inspectCalls, 1);
+    expect(svc.inspectedVendors, [LocalCodingVendor.codex]);
   });
 
   test('connectTargets 按 CLI → 桌面端 串行执行,批处理到终态并给出横幅;环境未开放时装完即停', () async {
@@ -981,6 +1002,16 @@ LocalCodingToolsSnapshot _installedOfficialSnapshot({
 
 class _RecordingOperations implements LocalCodingToolsOperations {
   LocalCodingToolsSnapshot? snapshot;
+  final inspectedVendors = <LocalCodingVendor>[];
+  @override
+  Future<LocalCodingToolsSnapshot> inspectVendor(LocalCodingVendor vendor, {
+    bool checkUpdates = true,
+    void Function(LocalCodingInspectProgress)? onProgress,
+  }) async {
+    inspectedVendors.add(vendor);
+    return snapshot!;
+  }
+
   int inspectCalls = 0;
   int startInstallCalls = 0;
   int pollCalls = 0;
