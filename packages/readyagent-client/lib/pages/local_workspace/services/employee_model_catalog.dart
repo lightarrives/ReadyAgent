@@ -138,7 +138,9 @@ class EmployeeModelCatalog {
             DateTime.now().difference(cached.at) >=
                 const Duration(minutes: 5)) {
           final result = await const ProviderModelFetcher().fetch(
-            endpointType: AiEndpointType.anthropicMessages,
+            endpointType: vendor == LocalCodingVendor.codex
+                ? AiEndpointType.openaiCompatible
+                : AiEndpointType.anthropicMessages,
             baseUrl: base,
             apiKey: key,
             customHeaders: {'Authorization': 'Bearer $key'},
@@ -181,6 +183,25 @@ class EmployeeModelCatalog {
             (!claudeFamilyOnly || isClaudeModelId(m.modelId)))
           m.modelId: m.displayName.trim().isEmpty ? m.modelId : m.displayName,
     };
+    // Older BeeBridge profiles can contain only the Claude subset. The
+    // current key's complete /models response is authoritative for Codex.
+    // Keep saved ordering/labels and explicit opt-outs. Never persist these
+    // extra choices to another tool or use them as a fallback on key changes.
+    if (vendor == LocalCodingVendor.codex &&
+        provider.catalogId == 'beebridge' &&
+        available != null) {
+      final saved = provider.models.map((m) => m.modelId).toSet();
+      for (final id in available) {
+        if (!saved.contains(id) &&
+            id.isNotEmpty &&
+            id.length <= 256 &&
+            !id.startsWith('-') &&
+            !RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(id) &&
+            classifyModelId(id) == ModelModality.text) {
+          models[id] = id;
+        }
+      }
+    }
     return EmployeeModelCatalog(
       '${vendor.name}:${provider.id}:$revision',
       models,

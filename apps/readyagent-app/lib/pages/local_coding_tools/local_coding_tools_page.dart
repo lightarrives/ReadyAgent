@@ -70,6 +70,31 @@ class LocalCodingToolsPage extends ConsumerStatefulWidget {
       _LocalCodingToolsPageState();
 }
 
+// Codex shares config.toml, but the desktop check stops at L2. Run
+// the independent CLI's global L3 probe without reinstalling or rewriting it.
+Future<void> _verifyPendingCodexCli(WidgetRef ref) async {
+  const vendor = LocalCodingVendor.codex;
+  const target = LocalCodingTarget.codexCli;
+  final data = ref.read(localCodingToolsProvider).value;
+  if (data == null || data.hasRunningBatch(vendor)) return;
+  final snap = data.snapshot;
+  if (!snap.canVerify || !snap.hasTarget(target) ||
+      !snap.hasTarget(vendor.desktopTarget)) {
+    return;
+  }
+  final desktop = snap.configurationFor(vendor.desktopTarget);
+  final cli = _VendorCard._rowView(data, target, data.batchFor(vendor));
+  if (!desktop.switchedToReadyAgent || !desktop.globalVerifiedL2 ||
+      desktop.globalDrifted || !cli.config.globalSwitched ||
+      !cli.tool.supportsEnable || cli.tool.versionTooOld ||
+      cli.tool.resultUnreadable || cli.tool.installedVersion.isEmpty ||
+      cli.state != _RowState.switchedUnverified) {
+    return;
+  }
+  await ref.read(localCodingToolsProvider.notifier)
+      .recheckVendor(vendor, formFactor: LocalCodingFormFactor.cli);
+}
+
 Future<bool> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
     {LocalCodingVendor? only, bool desktopPreviouslyInstalled = false,
     bool restoreHost = true, bool restoreCli = true}) async {
@@ -193,6 +218,10 @@ class _LocalCodingToolsPageState extends ConsumerState<LocalCodingToolsPage> wit
              code.endsWith('-VERIFY-INSTALLATION_CHANGED'));
         if (row.state == _RowState.switchedUnverified || retryLocal) {
           await notifier.recheckVendor(vendor, formFactor: LocalCodingFormFactor.desktop);
+        }
+        if (mounted && vendor == LocalCodingVendor.codex &&
+            !ref.read(_serviceSwitchesProvider).contains(vendor)) {
+          await _verifyPendingCodexCli(ref);
         }
       }
     } finally {
@@ -2183,6 +2212,10 @@ class _CardBodyState extends ConsumerState<_CardBody> {
           }
         }
         if (!verificationFailed) notifier.dismissBatch(vendor);
+        if (vendor == LocalCodingVendor.codex && error == null &&
+            batch?.allSucceeded == true && !verificationFailed) {
+          await _verifyPendingCodexCli(ref);
+        }
       } on LocalCodingServiceSelectionException catch (error, stack) {
         if (error.diagnosticCode case final code?) {
           if (mounted) _reportToolFailure(LocalCodingToolsException(code, error.message), providerName, stack);

@@ -71,6 +71,25 @@ void main() {
     expect(match('rev', [provider.copyWith(enabled: false)]), isNull);
   });
 
+  test('Codex discovers BeeBridge GPT models with a legacy Claude-only list', () {
+    const provider = AiProviderConfig(id: 'bee', name: 'BeeBridge', enabled: true,
+      baseUrl: 'https://example.test/v1', catalogId: 'beebridge', models: [
+        AiModelConfig(id: '1', modelId: 'claude-opus-5-5', displayName: 'Opus'),
+        AiModelConfig(id: '2', modelId: 'gpt-disabled', displayName: '', enabled: false),
+      ]);
+    const ids = {'gpt-5.5', 'claude-opus-5-5', 'gpt-disabled', 'gpt-image-1', '-flag', 'bad id'};
+    final menu = EmployeeModelCatalog.fromProvider(LocalCodingVendor.codex,
+        provider, 'rev', provider.baseUrl, available: ids);
+    expect(menu.models, {'claude-opus-5-5': 'Opus', 'gpt-5.5': 'gpt-5.5'});
+    expect(menu.resolve((source: menu.source, id: 'gpt-5.5', label: 'GPT')), 'gpt-5.5');
+    for (final vendor in [LocalCodingVendor.claude, LocalCodingVendor.codex]) {
+      final limited = EmployeeModelCatalog.fromProvider(vendor,
+          vendor == LocalCodingVendor.claude ? provider : provider.copyWith(catalogId: 'custom'),
+          'rev', provider.baseUrl, available: ids);
+      expect(limited.models.keys, ['claude-opus-5-5']);
+    }
+  });
+
   test('BeeBridge exposes enabled versioned Claude models and binds their service', () {
     const provider = AiProviderConfig(id: 'bee', name: 'BeeBridge', enabled: true,
       baseUrl: 'https://example.test/v1', catalogId: 'beebridge', models: [

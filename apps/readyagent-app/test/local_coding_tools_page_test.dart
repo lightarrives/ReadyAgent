@@ -407,9 +407,11 @@ void main() {
         final factory = _MetadataFactory();
         final gate = Completer<void>();
         var applied = false;
+        var cliVerified = false;
         LocalCodingToolsSnapshot current() => _snapshot(authorized: false,
           currentService: applied ? LocalCodingCurrentService.readyagent : LocalCodingCurrentService.official,
           desktopGlobalVerificationLevel: 'l2',
+          globalVerificationLevel: cliVerified ? 'l3' : 'l2',
           supportedMethods: const {'verify.execute', 'workbuddy.models'},
           workBuddy: WorkBuddyStatus.fromJson({'installation': 'installed_unmanaged',
             'version': '5.11.3', 'connection': 'ok'}));
@@ -436,6 +438,15 @@ void main() {
           stage: 'l2', errorCode: verifyFails
               ? 'LCT-${vendor.desktopTarget.id.toUpperCase()}-GATEWAY-${outcome == 'verifyPermission' ? 'MODEL_ACCESS_DENIED' : 'UNREACHABLE'}'
               : '');
+        service.pollHandler = () {
+          if (service.verifiedTargets.last == LocalCodingTarget.codexCli) {
+            cliVerified = true;
+            return _operation(target: LocalCodingTarget.codexCli,
+              kind: LocalCodingOperationKind.verify,
+              state: LocalCodingOperationState.succeeded, stage: 'l3');
+          }
+          return service.pollResponse!;
+        };
         final evidence = <String, bool>{};
         await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory,
             onEvidence: (id, done) => evidence[id] = done);
@@ -465,7 +476,10 @@ void main() {
         expect(find.text('切换中…'), findsNothing);
         expect(tester.widget<UiSelect<String>>(selector).enabled, isTrue);
         expect(tester.widget<UiSelect<String>>(selector).value, fails ? 'official' : 'provider:bee');
-        expect(service.verifiedTargets, fails ? isEmpty : [vendor.desktopTarget]);
+        expect(service.verifiedTargets, fails ? isEmpty : [
+          vendor.desktopTarget,
+          if (!claude && !verifyFails) LocalCodingTarget.codexCli,
+        ]);
         if ((fails && !actionable) || verifyFails) {
           expect(find.text(verifyFails ? '${vendor.displayName} 服务连接检测失败' :
               '${vendor.displayName} 模型服务切换失败'), findsOneWidget);
@@ -639,6 +653,8 @@ void main() {
         stage: 'l2');
     await _pumpPage(tester, service);
     await tester.pumpAndSettle();
+    expect(service.verifiedTargets, [LocalCodingTarget.codexCli]);
+    service.verifiedTargets.clear();
     await _configureFromMenu(tester);
     await tester.pumpAndSettle();
     expect(find.text('开始接入'), findsNothing);
@@ -647,7 +663,7 @@ void main() {
     expect(service.switchedTargets, [LocalCodingTarget.codexDesktop]);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
-    expect(service.verifiedTargets, [LocalCodingTarget.codexDesktop]);
+    expect(service.verifiedTargets, [LocalCodingTarget.codexDesktop, LocalCodingTarget.codexCli]);
     expect(service.installedTargets, isEmpty);
   });
 
@@ -2208,6 +2224,37 @@ void main() {
     expect(find.text('开始接入'), findsNothing);
     expect(find.text('正在接入 Codex'), findsNothing);
     expect(find.text('版本管理'), findsNothing);
+  });
+
+  testWidgets('Codex 桌面端已通过 L2 时自动补验 CLI，L3 成功后不重复验证', (tester) async {
+    const target = LocalCodingTarget.codexCli;
+    var verified = false;
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      currentService: LocalCodingCurrentService.readyagent,
+      desktopGlobalVerificationLevel: 'l2',
+      globalVerificationLevel: verified ? 'l3' : 'l2',
+      supportedMethods: const {'verify.execute'},
+    ));
+    service.startVerifyResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.verify,
+        state: LocalCodingOperationState.running, stage: 'l1');
+    service.pollHandler = () {
+      verified = true;
+      return _operation(target: target, kind: LocalCodingOperationKind.verify,
+          state: LocalCodingOperationState.succeeded, stage: 'l3');
+    };
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(service.verifiedTargets, [target]);
+    expect(service.lastVerifyScope, LocalCodingVerifyScope.global);
+    expect(verified, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(service.verifiedTargets, [target]);
   });
 
   testWidgets('进入页面自动补验待检测的 Claude 桌面端，恢复前台时沿用已验证结果', (tester) async {
