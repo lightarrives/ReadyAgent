@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/shellenv"
@@ -64,9 +65,27 @@ func NewMacOSDetector(homeDir string) (*Detector, error) {
 	// the version probe (where that copy's Node runtime is).
 	lookup := shellenv.NewLoginShellLookup(homeDir)
 	cliProber := VersionProber{Timeout: 2 * time.Second, HomeDir: homeDir, NodeLookup: lookup}
-	bundleProber := BundleProber{Timeout: bundleProbeTimeout}
+	bundleProber := newSystemBundleProber()
+	prepare := lookup != nil && os.Getenv("READYAGENT_PREPARE_SWITCH") == "1"
+	var once sync.Once
 	probe := func(ctx context.Context, targetID string, candidate Candidate) (string, error) {
 		if IsDesktopTarget(targetID) {
+			// Only an explicit provider menu needs both desktop trust and
+			// CLI discovery. Resolve the login PATH concurrently, never
+			// launch any extra CLI or leave a login shell behind.
+			if prepare && (targetID == TargetCodexDesktop || targetID == TargetClaudeDesktop) {
+				var done chan struct{}
+				once.Do(func() {
+					done = make(chan struct{})
+					go func() {
+						defer close(done)
+						lookup.Lookup(ctx, "node")
+					}()
+				})
+				if done != nil {
+					defer func() { <-done }()
+				}
+			}
 			return bundleProber.Probe(ctx, targetID, candidate)
 		}
 		return cliProber.Probe(ctx, targetID, candidate)

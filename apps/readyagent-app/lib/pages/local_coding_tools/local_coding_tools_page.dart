@@ -728,6 +728,7 @@ class _ToolCardHeader extends ConsumerWidget {
       this.enabled = false,
       this.guideApplied = false,
       this.switching = false,
+      this.onMenuOpen,
       this.onSelected});
 
   final LocalCodingVendor vendor;
@@ -738,6 +739,7 @@ class _ToolCardHeader extends ConsumerWidget {
   final bool enabled;
   final bool guideApplied;
   final bool switching;
+  final VoidCallback? onMenuOpen;
   final ValueChanged<String?>? onSelected;
 
   @override
@@ -788,7 +790,11 @@ class _ToolCardHeader extends ConsumerWidget {
     ]);
     final guideScope = TaskGuideScope.maybeOf(context);
     final beeProvider = enabledProviders.where((p) => p.catalogId == 'beebridge').firstOrNull;
-    final field = TaskGuideTarget(id: 'tool.${vendor.name}.service', child: UiSelect<String>(
+    final prepare = enabled && !switching && value == 'official' &&
+        enabledProviders.isNotEmpty ? onMenuOpen : null;
+    final field = TaskGuideTarget(id: 'tool.${vendor.name}.service', child: Listener(
+        onPointerDown: prepare == null ? null : (_) => prepare(),
+        child: UiSelect<String>(
             key: ValueKey('tool-service-${vendor.name}'),
             value: switching ? null : value,
             enabled: enabled && !switching,
@@ -830,7 +836,7 @@ class _ToolCardHeader extends ConsumerWidget {
               // The displayed value comes from the applied configuration, not a draft.
               if (next != value) onSelected?.call(next);
             },
-          ));
+          )));
     if (selectorOnly) return field;
     final selector = Row(mainAxisSize: MainAxisSize.min, children: [
       Text('模型服务', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
@@ -1119,6 +1125,50 @@ class _CardBody extends ConsumerStatefulWidget {
 }
 
 class _CardBodyState extends ConsumerState<_CardBody> {
+  LocalCodingSwitchWarmup? _warmup;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepareAfterRestore();
+  }
+
+  // One bounded, read-only warmup for a returning user. Do not trigger
+  // on rebuilds, on unrelated card changes, or for a first-time setup.
+  void _prepareAfterRestore() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _processing || _inspecting ||
+          !LocalCodingVendor.profileVendors.contains(vendor) ||
+          (snapshot.expectedProfileVersions[vendor.cliTarget] ?? '').isEmpty ||
+          snapshot.configurationFor(vendor.desktopTarget).globalSwitched) {
+        return;
+      }
+      _prepareSwitch(returning: true);
+    });
+  }
+
+  void _prepareSwitch({bool returning = false}) {
+    if (widget.apiSettingsSessionFactory != null ||
+        !LocalCodingVendor.profileVendors.contains(vendor) ||
+        _warmup?.available == true) {
+      return;
+    }
+    final service = ref.read(localCodingToolsServiceProvider);
+    if (service is! LocalCodingToolsService ||
+        !service.canUseSelectionSnapshot(vendor, snapshot)) {
+      return;
+    }
+    _warmup = LocalCodingSwitchWarmup(vendor,
+        ProcessLocalCodingBridgeSessionFactory(prepareSwitch: true),
+        lifetime: Duration(seconds: returning ? 40 : 5));
+  }
+
+  @override
+  void dispose() {
+    _warmup?.dispose();
+    super.dispose();
+  }
+
   bool _checkingInstall = false;
   bool _openingDesktop = false;
   String? _catalogHint;
@@ -1271,7 +1321,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                   sessionFactory: widget.apiSettingsSessionFactory,
                   enabled: !_openingDesktop && !_processing && !_inspecting,
                   guideApplied: rows.any((r) => r.config.switchedToReadyAgent && r.config.globalSwitched && !r.config.globalDrifted && !r.needsRepair),
-                  onSelected: _selectService,
+                  onMenuOpen: _prepareSwitch, onSelected: _selectService,
                 ),
                 connection: _connectionStatus(context, facts),
                 actions: (_inspecting || _switchingService) ? const _PendingDesktopAction() : FilledButtonTheme(
@@ -1338,7 +1388,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               guideApplied: rows.any((r) => r.config.switchedToReadyAgent &&
                   r.config.globalSwitched && !r.config.globalDrifted &&
                   !r.needsRepair),
-              onSelected: _selectService,
+              onMenuOpen: _prepareSwitch, onSelected: _selectService,
             ),
             for (var i = 0; i < lines.length; i++) ...[
               lines[i],
@@ -1982,6 +2032,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       final restored = error == null &&
           ref.read(localCodingToolsProvider).value?.batchFor(vendor)?.allSucceeded == true;
       if (restored) {
+        _prepareAfterRestore();
         notifier.dismissBatch(vendor);
         ref.invalidate(_toolServiceInfoProvider((vendor: vendor,
             revision: snapshot.expectedProfileVersions[vendor.cliTarget] ?? '',
@@ -1990,7 +2041,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     });
   }
 
-  Future<void> _duringServiceSwitch(Future<void> Function() action) async {
+  Future<void> _duringServiceSwitch(Future<void> Function() action,
+      {LocalCodingTrace? prepared}) async {
     final loading = ref.read(_serviceSwitchesProvider.notifier);
     final switchingVendor = vendor;
     if (loading.state.contains(switchingVendor)) return;
@@ -2004,7 +2056,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               // A partial switch may already have changed the CLI profile.
               ModelServiceUsage.notifyEngineChanged(switchingVendor.name);
             }
-          }));
+          }), prepared: prepared);
     } on ModelServiceBusy catch (error) {
       BotToast.showText(text: error.message);
     } finally {
@@ -2099,9 +2151,11 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       final providerId = value.substring('provider:'.length);
       final providerName = _selectedProviderName(ref, providerId);
       if (providerName == null) return;
+      final warm = _warmup?.vendor == vendor && _warmup?.available == true ? _warmup : null;
+      _warmup = null;
       await _duringServiceSwitch(() async {
       try {
-        var latest = await notifier.inspectForToolAction(vendor);
+        var latest = await notifier.inspectForSelection(vendor);
         if (!mounted || !await _restoreDetectedTools(ref, latest, only: vendor,
             restoreHost: false, restoreCli: false) || !mounted) {
           return;
@@ -2140,11 +2194,13 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         // Claude shares the saved credential but has two separate config files.
         // Keep a managed CLI in sync even when no binary upgrade is needed.
         // Codex shares one config file, and independent CLIs stay untouched.
+        final linkClaude = vendor == LocalCodingVendor.claude &&
+            await LocalCodingToolsNotifier.followsClaudeDesktop(
+                latest.snapshot.configurationFor(LocalCodingTarget.claudeCli));
+        if (!mounted) return;
         final configurable = installed.where((r) =>
             rows.any((visible) => visible.target == r.target) ||
-            (r.target == LocalCodingTarget.claudeCli && r.config.globalSwitched &&
-                r.config.switchedToReadyAgent && !r.config.globalDrifted &&
-                !r.config.policyConflict) ||
+            (r.target == LocalCodingTarget.claudeCli && linkClaude) ||
             notifier.connectPlanFor(r.target, forceConfig: true).changesProgram).toList();
         if (configurable.isEmpty) {
           BotToast.showText(text: '请先安装支持切换模型服务的桌面端或命令行');
@@ -2201,7 +2257,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               for (final target in targets) target: latest.snapshot.configurationFor(target).globalRevision,
             },
             store: ref.read(modelServiceStoreProvider),
-            sessionFactory: factory ?? ProcessLocalCodingBridgeSessionFactory(),
+            sessionFactory: factory ?? (changesProgram ? null : warm) ?? ProcessLocalCodingBridgeSessionFactory(),
             applySelection: (name) async {
               final run = notifier.applyServiceSelection(targets,
                   name: name, insufficientBalance: insufficientBalance,
@@ -2237,7 +2293,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       } catch (error, stack) {
         if (mounted) _reportToolFailure(error, providerName, stack);
       }
-      });
+      }, prepared: warm?.trace).whenComplete(() => warm?.dispose());
     }
   }
 

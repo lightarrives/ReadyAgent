@@ -107,6 +107,11 @@ func TestSwitchSlowDiscoveryRefreshAndReuse(t *testing.T) {
 	if probes.Load() != 0 || calls.Load() != 1 {
 		t.Fatal("revalidated unchanged binaries or repeated discovery")
 	}
+	m.recentCodexVersion = func(string) string { return "0.136.0" }
+	if _, err := m.PlanWithType(context.Background(), target, f.installs[target].InstallationID, PlanTypeSwitchGlobal); !errors.Is(err, ErrVersionTooOld) {
+		t.Fatalf("desktop switch accepted downgraded shared CLI: %v", err)
+	}
+	m.recentCodexVersion = nil
 	m.gatewayModelIDs = func(context.Context, string, string) ([]string, error) { return nil, context.DeadlineExceeded }
 	refresh("cached")
 	check(52, 12)

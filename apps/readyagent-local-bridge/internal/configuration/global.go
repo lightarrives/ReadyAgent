@@ -828,6 +828,15 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		if _, tooOld := catalog.MinimumSwitchVersion(targetID, installation.Version); tooOld {
 			return Plan{}, ErrVersionTooOld
 		}
+		// Desktop and CLI share config.toml. A fresh catalog probe can
+		// discover a CLI downgrade since the last tools-page inspection.
+		if targetID == TargetCodexDesktop && prebuiltCatalog != nil && m.recentCodexVersion != nil {
+			for _, exe := range prebuiltCatalog.Record.Validated {
+				if _, tooOld := catalog.MinimumSwitchVersion(TargetCodexCLI, m.recentCodexVersion(exe.Path)); tooOld {
+					return Plan{}, ErrVersionTooOld
+				}
+			}
+		}
 		installation, err = desktopProbeInstallation(installation)
 		if err != nil {
 			return Plan{}, ErrInstallationChanged

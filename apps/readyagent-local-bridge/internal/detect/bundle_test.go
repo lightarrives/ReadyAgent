@@ -275,6 +275,19 @@ func TestBundleProberTimeoutAndUnsupportedTarget(t *testing.T) {
 	}
 }
 
+func TestBundleDiscoveryStillParsesEscapedIdentifiers(t *testing.T) {
+	home := t.TempDir()
+	spec := desktopBundles[TargetCodexDesktop]
+	escaped := strings.Replace(spec.Identifier, ".", "&#46;", 1)
+	first := writeFakeBundle(t, home, "A.app", escaped, "1.0.1")
+	second := writeFakeBundle(t, home, "B.app", strings.Replace(spec.Identifier, ".", "<!-- split -->.", 1), "1.0.2")
+	writeFakeBundle(t, home, "C.app", spec.Identifier+".other", "1.0.3")
+	got := NewMacOSDiscoverer(home).bundlePathsIn(home, spec)
+	if len(got) != 3 || got[1] != first || got[2] != second {
+		t.Fatalf("unexpected matches: %v", got)
+	}
+}
+
 func TestReadBundleVersionHandlesXMLAndBinaryPlists(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -293,6 +306,11 @@ func TestReadBundleVersionHandlesXMLAndBinaryPlists(t *testing.T) {
 	head, _ := os.ReadFile(plist)
 	if !bytes.HasPrefix(head, binaryPlistMagic) {
 		t.Fatalf("plist not binary: %q", head[:8])
+	}
+	spec := BundleSpec{Name: "Renamed.app", Identifier: "com.openai.codex"}
+	paths := NewMacOSDiscoverer(home).bundlePathsIn(home, spec)
+	if len(paths) != 2 || paths[1] != bundle {
+		t.Fatalf("binary plist prefilter lost renamed app: %v", paths)
 	}
 	version, err = readBundleVersion(bundle)
 	if err != nil || version != "26.623.141536" {

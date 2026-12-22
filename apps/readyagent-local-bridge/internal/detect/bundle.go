@@ -204,13 +204,41 @@ func (d *MacOSDiscoverer) bundlePathsIn(directory string, spec BundleSpec) []str
 	if err != nil {
 		return paths
 	}
+	// Avoid spawning plutil for unrelated applications.
+	// Identifiers are ASCII. Binary plists can store them as UTF-16BE.
+	wide := make([]byte, 2*len(spec.Identifier))
+	for i := range spec.Identifier {
+		wide[2*i+1] = spec.Identifier[i]
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == spec.Name || !strings.HasSuffix(name, ".app") || strings.HasPrefix(name, ".") {
 			continue
 		}
 		bundlePath := filepath.Join(directory, name)
-		if identifier, err := readBundleIdentifier(bundlePath); err == nil && identifier == spec.Identifier {
+		data, err := readInfoPlist(bundlePath)
+		if err != nil {
+			continue
+		}
+		var identifier string
+		if bytes.HasPrefix(data, binaryPlistMagic) {
+			if !bytes.Contains(data, []byte(spec.Identifier)) && !bytes.Contains(data, wide) {
+				continue
+			}
+			identifier, err = readBundleIdentifier(bundlePath)
+		} else {
+			// Normal XML plists contain literal identifiers. On escaped or
+			// split text defer to the full parser, as with binary matches.
+			if !bytes.Contains(data, []byte(spec.Identifier)) &&
+				!bytes.Contains(data, []byte("&#")) &&
+				!bytes.Contains(data, []byte("<!--")) &&
+				!bytes.Contains(data, []byte("<![CDATA[")) &&
+				!bytes.Contains(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("<?xml ")), []byte("<?")) {
+				continue
+			}
+			identifier, err = plistStringValue(data, "CFBundleIdentifier")
+		}
+		if err == nil && identifier == spec.Identifier {
 			paths = append(paths, bundlePath)
 		}
 	}

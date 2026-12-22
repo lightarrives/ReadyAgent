@@ -27,6 +27,52 @@ void main() {
         pendingRevocationStore: _MemoryPendingRevocationStore(),
       );
 
+  test('切换复用页面检测和当前凭据会话，写入目标重新检测，恢复不重扫', () async {
+    const vendor = LocalCodingVendor.codex;
+    final session = _CommunitySession()..healthyDesktop = true;
+    final service = communityService(session);
+    final initial = await service.inspect();
+    expect(service.canUseSelectionSnapshot(vendor, initial), isTrue);
+    session.events.clear();
+    final writer = LocalCodingSelectionWriter(vendor, 'codex-v1', session, '');
+    await writer.run(() => service.switchToReadyAgent(vendor.desktopTarget));
+    expect(session.events.where((e) => e.startsWith('detect.')), ['detect.codex_desktop']);
+    expect(session.events, isNot(contains('close')));
+    expect(writer.session, isNull);
+    session.events.clear();
+    await service.restoreOfficial(vendor.desktopTarget);
+    expect(session.events.where((e) => e.startsWith('detect.')), isEmpty);
+    service.invalidateToolCatalog();
+    expect(service.canUseSelectionSnapshot(vendor, initial), isFalse);
+  });
+
+  test('仅同一进程复用已预检的桌面端 ID，密钥变更必须重新检测', () async {
+    const vendor = LocalCodingVendor.codex;
+    final session = _CommunitySession()..healthyDesktop = true;
+    final service = communityService(session);
+    await service.inspect();
+    final prepared = _CommunitySession.withEvents(session.events)..healthyDesktop = true;
+    final desktop = await prepared.detect(vendor.desktopTarget);
+    for (final reuse in [true, false]) {
+      session.events.clear();
+      final writer = LocalCodingSelectionWriter(vendor, 'codex-v1',
+          reuse ? prepared : null, '', desktop: desktop);
+      await writer.run(() => service.switchToReadyAgent(vendor.desktopTarget));
+      expect(session.events.where((e) => e == 'detect.codex_desktop').length, reuse ? 0 : 1);
+      expect(session.events.any((e) => e.startsWith('config.plan.codex_desktop')), isTrue);
+      expect(LocalCodingSelectionWriter.forTarget(vendor.desktopTarget), isNull);
+    }
+  });
+
+  test('Claude CLI 写入前检查配置版本，拒绝覆盖外部修改', () async {
+    final session = _CommunitySession();
+    final service = communityService(session);
+    final writer = LocalCodingSelectionWriter(LocalCodingVendor.claude, 'claude-v1', session, 'stale');
+    await expectLater(writer.run(() => service.switchToReadyAgent(LocalCodingTarget.claudeCli)),
+        throwsA(isA<LocalCodingToolsException>().having((e) => e.code, 'code', 'switch_changed')));
+    expect(session.events, isNot(contains('config.execute')));
+  });
+
   for (final vendor in LocalCodingVendor.profileVendors) {
     test('${vendor.name} 重启后只补一次已确认且升级到位的 CLI 配置', () async {
       final session = _CommunitySession();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_provider_config.dart';
@@ -11,6 +12,71 @@ import 'package:readyagent_client/pages/model_service/services/model_catalog_loa
 import 'package:readyagent_client/pages/model_service/services/model_modality_classifier.dart';
 import 'package:readyagent_client/pages/model_service/services/model_service_store.dart';
 import 'package:readyagent_client/pages/model_service/services/provider_model_fetcher.dart';
+
+/// Start local signature verification while the user is choosing. A warm
+/// process belongs to one menu only. No credentials or configuration are
+/// submitted until selection, and the writer still rechecks the installation.
+class LocalCodingSwitchWarmup implements LocalCodingBridgeSessionFactory {
+  LocalCodingSwitchWarmup(this.vendor, this.factory,
+      {Duration lifetime = const Duration(seconds: 5)})
+      : trace = LocalCodingTrace.prepareSwitch(vendor.name) {
+    _ready = trace.scope(_probe);
+    _expiry = Timer(lifetime, dispose);
+  }
+
+  final LocalCodingVendor vendor;
+  final LocalCodingBridgeSessionFactory factory;
+  final LocalCodingTrace trace;
+  LocalCodingToolState? _desktop;
+  late final Future<LocalCodingBridgeSession?> _ready;
+  late final Timer _expiry;
+
+  bool _claimed = false;
+  bool get available => !_claimed;
+
+  Future<LocalCodingBridgeSession?> _probe() async {
+    LocalCodingBridgeSession? session;
+    try {
+      session = await factory.open();
+      _desktop = await session.detect(vendor.desktopTarget);
+      trace.step('desktop.prepared');
+      return session;
+    } catch (_) {
+      if (session != null) await _close(session);
+      return null;
+    }
+  }
+
+  static Future<void> _close(LocalCodingBridgeSession session) async {
+    try {
+      await session.close();
+    } catch (_) {
+      // No write has been attempted. The foreground path opens a fresh process.
+    }
+  }
+
+  @override
+  Future<LocalCodingBridgeSession> open() async {
+    if (!available) {
+      _desktop = null;
+      return factory.open();
+    }
+    _claimed = true;
+    _expiry.cancel();
+    final session = await _ready;
+    if (session == null) return factory.open();
+    return session;
+  }
+
+  void dispose() {
+    if (!available) return;
+    _claimed = true;
+    _expiry.cancel();
+    unawaited(_ready.then((session) async {
+      if (session != null) await _close(session);
+    }));
+  }
+}
 
 class LocalCodingServiceSelectionException implements Exception {
   const LocalCodingServiceSelectionException(this.message, {this.diagnosticCode});
@@ -279,7 +345,16 @@ Future<String> prepareLocalCodingService({
       if (cliSwitch != null && revision != null) {
         await PendingCliSwitch(revision, cliSwitch.version, cliSwitch.revision).save(vendor);
       }
-      committed = applySelection == null || await applySelection(provider.name);
+      if (applySelection == null || revision == null || revision.isEmpty) {
+        committed = applySelection == null || await applySelection(provider.name);
+      } else {
+        final writer = LocalCodingSelectionWriter(vendor, revision,
+            unchanged && originalRevisions.isNotEmpty ? session : null,
+            originalRevisions[LocalCodingTarget.claudeCli] ?? '',
+            desktop: sessionFactory is LocalCodingSwitchWarmup
+                ? sessionFactory._desktop : null);
+        committed = await writer.run(() => applySelection(provider.name));
+      }
     } finally {
       if (!committed && !unchanged && revision != null && revision.isNotEmpty &&
           originalRevisions.isNotEmpty && session is LocalCodingSwitchRollback) {

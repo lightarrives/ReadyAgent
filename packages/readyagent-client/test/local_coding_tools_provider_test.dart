@@ -914,6 +914,26 @@ void main() {
     });
   }
 
+  test('Claude 恢复后仅重新关联未被外部修改的原托管 CLI', () async {
+    SharedPreferences.setMockInitialValues({});
+    const vendor = LocalCodingVendor.claude;
+    const cli = LocalCodingTarget.claudeCli;
+    final targets = [cli, vendor.desktopTarget];
+    final svc = _RecordingOperations()
+      ..snapshot = _installedOfficialSnapshot(switched: targets.toSet());
+    final container = _container(svc);
+    await container.read(localCodingToolsProvider.future);
+    final notifier = container.read(localCodingToolsProvider.notifier);
+    final restored = _installedOfficialSnapshot(cliRevision: 'restored');
+    final follows = LocalCodingToolsNotifier.followsClaudeDesktop;
+    expect(await follows(restored.configurationFor(cli)), isFalse);
+    svc.snapshot = restored;
+    expect(await notifier.restoreTargets(targets), isNull);
+    expect(await follows(restored.configurationFor(cli)), isTrue);
+    expect(await follows(_installedOfficialSnapshot(cliRevision: 'changed').configurationFor(cli)), isFalse);
+    expect(await follows(_installedOfficialSnapshot().configurationFor(cli)), isFalse);
+  });
+
   test('F31 §3.2.1 · 恢复官方配置不再记"用户选择官方";之后再接入照常重新写配置', () async {
     final svc = _RecordingOperations();
     svc.snapshot =
@@ -965,6 +985,7 @@ ProviderContainer _container(_RecordingOperations svc) {
 /// 已安装、走官方服务、可切换的快照;[switched] 里的形态视为已切且 L3;
 /// [notInstalled] / [repairable] 里的形态分别未安装 / 安装损坏。
 LocalCodingToolsSnapshot _installedOfficialSnapshot({
+  String cliRevision = '',
   Set<LocalCodingTarget> switched = const {},
   Set<LocalCodingTarget> upgrade = const {},
   Set<LocalCodingTarget> notInstalled = const {},
@@ -1008,6 +1029,7 @@ LocalCodingToolsSnapshot _installedOfficialSnapshot({
               ? LocalCodingCurrentService.readyagent
               : LocalCodingCurrentService.official,
           globalSwitched: switched.contains(target),
+          globalRevision: target == LocalCodingTarget.claudeCli ? cliRevision : '',
           globalVerificationLevel: switched.contains(target) ? 'l3' : '',
           globalUpgradeAvailable: upgrade.contains(target),
         ),

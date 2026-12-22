@@ -12,6 +12,29 @@ import 'package:readyagent_client/pages/model_service/services/model_service_sto
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 import 'local_coding_api_settings_test.dart' show FakeFactory, FakeSession;
 
+class _ProbeSession extends FakeSession implements LocalCodingBridgeSessionFactory {
+  int opens = 0;
+  int closes = 0;
+  bool fail = false;
+  final detected = <LocalCodingTarget>[];
+
+  @override
+  Future<LocalCodingBridgeSession> open() async {
+    opens++;
+    return this;
+  }
+
+  @override
+  Future<LocalCodingToolState> detect(LocalCodingTarget target) async {
+    detected.add(target);
+    if (fail) throw StateError('missing bridge');
+    return LocalCodingToolState.unreadable(target);
+  }
+
+  @override
+  Future<void> close() async => closes++;
+}
+
 class _BeeFactory implements LocalCodingBridgeSessionFactory {
   final session = _BeeSession();
   @override
@@ -73,6 +96,41 @@ class _Store extends ModelServiceStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('预检只检查本工具，不写配置，会话只能取一次', () async {
+    final factory = _ProbeSession();
+    final warm = LocalCodingSwitchWarmup(LocalCodingVendor.codex, factory);
+    final session = await warm.open();
+    warm.dispose();
+    expect(factory.opens, 1);
+    expect(factory.closes, 0);
+    expect(factory.detected, [LocalCodingTarget.codexDesktop]);
+    expect(factory.saved, isNull);
+    await session.close();
+    await (await warm.open()).close();
+    expect(factory.opens, 2);
+    expect(factory.closes, 2);
+  });
+  test('预检失败关闭旧进程，切换时使用新进程', () async {
+    final factory = _ProbeSession()..fail = true;
+    final warm = LocalCodingSwitchWarmup(LocalCodingVendor.claude, factory);
+    final session = await warm.open();
+    expect(factory.opens, 2);
+    expect(factory.closes, 1);
+    expect(factory.detected, [LocalCodingTarget.claudeDesktop]);
+    await session.close();
+  });
+  testWidgets('未选择服务商时，关闭页面或超过五秒会回收会话', (tester) async {
+    for (final cancel in [true, false]) {
+      final factory = _ProbeSession();
+      final warm = LocalCodingSwitchWarmup(LocalCodingVendor.claude, factory);
+      if (cancel) warm.dispose();
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(warm.available, isFalse);
+      expect(factory.closes, 1);
+      expect(factory.saved, isNull);
+    }
+  });
   test('蜂桥只同步已验证且匹配当前版本的密钥，重复检测不重写', () async {
     final factory = _BeeFactory();
     final store = _Store()..provider = const AiProviderConfig(

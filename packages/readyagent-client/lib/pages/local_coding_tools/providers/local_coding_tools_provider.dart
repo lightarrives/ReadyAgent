@@ -443,6 +443,32 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     }
   }
 
+  Future<LocalCodingToolsPageData> inspectForSelection(LocalCodingVendor vendor) async {
+    final current = state.value;
+    final service = _service;
+    if (current != null && service is LocalCodingToolsService &&
+        service.canUseSelectionSnapshot(vendor, current.snapshot)) {
+      unawaited(service.checkSelectionCatalog());
+      return current;
+    }
+    return inspectForToolAction(vendor);
+  }
+
+  // A restore removes the Bridge manifest. Remember only the revision of
+  // the restored CLI, never its credentials, settings or path.
+  static const _restoredClaude = 'local_coding_restored_claude_cli_v1';
+
+  static Future<bool> followsClaudeDesktop(LocalCodingConfigurationStatus cli) async {
+    if (cli.target != LocalCodingTarget.claudeCli || cli.policyConflict ||
+        cli.pathUnsafe || cli.globalDrifted) {
+      return false;
+    }
+    if (cli.globalSwitched) return cli.switchedToReadyAgent;
+    if (cli.globalRevision.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_restoredClaude) == cli.globalRevision;
+  }
+
   Future<LocalCodingToolsPageData> inspectForToolAction(LocalCodingVendor vendor) async {
     final snapshot = await _service.inspectVendor(vendor);
     final current = state.value ?? LocalCodingToolsPageData(snapshot: snapshot);
@@ -1427,8 +1453,17 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
             return const LocalCodingBatchItem(status: LocalCodingBatchItemStatus.succeeded);
           }
         }
+        final linked = target == LocalCodingTarget.claudeCli &&
+            state.value?.snapshot.configurations[target]?.globalSwitched == true;
         final snap = await _service.restoreOfficial(target);
         _applyWrite(target, snap);
+        if (linked) {
+          final cli = snap.configurationFor(target);
+          if (!cli.globalSwitched && cli.globalRevision.isNotEmpty) {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(_restoredClaude, cli.globalRevision);
+          }
+        }
         return const LocalCodingBatchItem(
             status: LocalCodingBatchItemStatus.succeeded);
       },

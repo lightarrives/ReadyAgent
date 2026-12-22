@@ -9,6 +9,11 @@ import 'dart:math';
 class LocalCodingTrace {
   LocalCodingTrace._(this.action, this.vendor, this._testDirectory);
 
+  LocalCodingTrace.prepareSwitch(String vendor) : this._('switch', vendor, null);
+
+  Future<T> scope<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_zoneKey: this});
+
   final String action;
   final String vendor;
   final Directory? _testDirectory;
@@ -30,10 +35,12 @@ class LocalCodingTrace {
 
   static Future<void> run(
       String action, String vendor, Future<void> Function() body,
-      {Directory? testDirectory}) async {
-    final trace = LocalCodingTrace._(action, vendor, testDirectory);
+      {Directory? testDirectory, LocalCodingTrace? prepared}) async {
+    final trace = prepared ?? LocalCodingTrace._(action, vendor, testDirectory);
+    assert(trace.action == action && trace.vendor == vendor);
+    if (action == 'switch') trace.step('selected');
     try {
-      await runZoned(body, zoneValues: {_zoneKey: trace});
+      await trace.scope(body);
     } catch (e, stack) {
       trace.fail('unhandled', stack);
       rethrow;

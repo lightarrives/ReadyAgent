@@ -553,6 +553,7 @@ class ProcessLocalCodingBridgeSessionFactory
     LocalCodingBridgeProcessLauncher? processLauncher,
     Future<String> Function()? appVersionLoader,
     this.runtimeArch,
+    this.prepareSwitch = false,
     this.requestTimeout = const Duration(seconds: 15),
     this.closeTimeout = const Duration(seconds: 2),
   })  : _executableLocator = executableLocator ??
@@ -568,6 +569,7 @@ class ProcessLocalCodingBridgeSessionFactory
   final LocalCodingBridgeProcessLauncher _processLauncher;
   final Future<String> Function() _appVersionLoader;
   final String? runtimeArch;
+  final bool prepareSwitch;
   final Duration requestTimeout;
   final Duration closeTimeout;
 
@@ -580,7 +582,10 @@ class ProcessLocalCodingBridgeSessionFactory
       process = await _processLauncher.start(
         path,
         environment: {
-          ...(_bridgeEnvironment()..remove('READYAGENT_TRACE_ID')),
+          ...(_bridgeEnvironment()
+            ..remove('READYAGENT_TRACE_ID')
+            ..remove('READYAGENT_PREPARE_SWITCH')),
+          if (prepareSwitch) 'READYAGENT_PREPARE_SWITCH': '1',
           if (LocalCodingTrace.current case final trace?) 'READYAGENT_TRACE_ID': trace.id,
         },
       );

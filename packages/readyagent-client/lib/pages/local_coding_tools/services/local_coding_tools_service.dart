@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -422,6 +423,35 @@ abstract interface class LocalCodingToolsOperations {
   Future<LocalCodingToolsSnapshot> applyProxyFix();
 }
 
+// Only the foreground transaction can borrow a session. A profile change
+// needs a new Bridge because profiles are loaded at process initialization.
+// Failed attempts must retry in a fresh process as well.
+class LocalCodingSelectionWriter {
+  LocalCodingSelectionWriter(this.vendor, this.profile, this.session, this.cliRevision, {this.desktop});
+
+  final LocalCodingVendor vendor;
+  final String profile;
+  LocalCodingBridgeSession? session;
+  final String cliRevision;
+  final LocalCodingToolState? desktop;
+  static final _key = Object();
+  bool _active = false;
+  static LocalCodingSelectionWriter? forTarget(LocalCodingTarget target) {
+    final writer = Zone.current[_key] as LocalCodingSelectionWriter?;
+    return writer != null && writer._active && writer.vendor == target.vendor ? writer : null;
+  }
+
+  Future<T> run<T>(Future<T> Function() body) async {
+    _active = true;
+    try {
+      return await runZoned(body, zoneValues: {_key: this});
+    } finally {
+      _active = false;
+      session = null;
+    }
+  }
+}
+
 class LocalCodingToolsService implements LocalCodingToolsOperations {
   LocalCodingToolsService({
     bool communityConfiguration = AppConfig.communityEdition,
@@ -540,7 +570,9 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       tracker.advance();
       final resume = _communityConfiguration && _initialInspection;
       _initialInspection = false;
-      return await _readSnapshot(session, deviceId, tracker: tracker, resume: resume);
+      final snapshot = await _readSnapshot(session, deviceId, tracker: tracker, resume: resume);
+      _rememberTools(snapshot, LocalCodingVendor.profileVendors);
+      return snapshot;
     } finally {
       await session.close();
     }
@@ -551,7 +583,57 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   static const Duration _catalogCacheTtl = Duration(minutes: 5);
   _CatalogFetch? _catalogFetch;
   Future<_CatalogFetch>? _catalogRequest;
+  // UI hints only. Installation IDs are per-process, so a writer always
+  // detects its own target again. Never extend this TTL on a config write.
+  final _recentTools = <LocalCodingVendor, ({Stopwatch age, Map<LocalCodingTarget, LocalCodingToolState> tools})>{};
+
+  void _rememberTools(LocalCodingToolsSnapshot snapshot, Iterable<LocalCodingVendor> vendors) {
+    for (final vendor in vendors) {
+      if (vendor == LocalCodingVendor.workBuddy) continue;
+      _recentTools[vendor] = (age: Stopwatch()..start(), tools: snapshot.tools);
+    }
+  }
+
+  Map<LocalCodingTarget, LocalCodingToolState>? _recent(LocalCodingVendor vendor) {
+    final entry = _recentTools[vendor];
+    if (entry == null || entry.age.elapsed >= _catalogCacheTtl) return null;
+    return entry.tools;
+  }
+
+  bool canUseSelectionSnapshot(LocalCodingVendor vendor, LocalCodingToolsSnapshot snapshot) {
+    if (!_communityConfiguration || _recent(vendor) == null) return false;
+    for (final target in vendor.targets) {
+      final tool = snapshot.tools[target];
+      final config = snapshot.configurations[target];
+      if (tool == null || config == null || !tool.supportsEnable ||
+          tool.installedVersion.isEmpty || tool.errorCode.isNotEmpty ||
+          tool.upgradeVersion.isNotEmpty || tool.componentNeedsProvisioning ||
+          tool.resultUnreadable || config.pathUnsafe || config.policyConflict ||
+          config.globalDrifted || snapshot.repairErrors.containsKey(target)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Keep checking the signed update feed on selection. If a new catalog
+  // arrives after the click, don't reuse old installation hints again.
+  Future<void> checkSelectionCatalog() async {
+    final runtime = _catalogRuntime;
+    if (runtime == null || !_communityConfiguration) return;
+    try {
+      final previous = _catalogFetch?.catalog;
+      final next = await _requestCatalog(runtime);
+      if (identical(next, _catalogFetch) && previous?.signature != next.catalog?.signature) {
+        _recentTools.clear();
+      }
+    } catch (_) {
+      // Offline: retain the last verified catalog in the Bridge.
+    }
+  }
+
   void invalidateToolCatalog() {
+    _recentTools.clear();
     _catalogFetch = null;
     _catalogRequest = null;
   }
@@ -592,8 +674,10 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       tracker?.emit();
       if (checkUpdates) await _applyCatalog(session, interactive: true);
       tracker?.advance();
-      return await _readSnapshot(session, deviceId, only: vendor, tracker: tracker,
+      final snapshot = await _readSnapshot(session, deviceId, only: vendor, tracker: tracker,
           readWorkBuddy: vendor == LocalCodingVendor.workBuddy && !checkUpdates);
+      if (checkUpdates) _rememberTools(snapshot, [vendor]);
+      return snapshot;
     } finally {
       await session.close();
     }
@@ -1084,11 +1168,12 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     for (final vendor in vendors) {
       for (final target in vendor.targets) {
         try {
-          // Reuse only this session's trusted installation. The sibling view
-          // still needs its own installation state and verification level.
+          // A config write doesn't install software. Reuse the displayed
+          // version for siblings/restores but always read fresh config below.
+          final cached = written == null ? null : _recent(vendor)?[target];
           tools[target] = installation != null && installation.target == target
               ? installation
-              : await session.detect(target);
+              : cached ?? await session.detect(target);
         } on LocalCodingBridgeUnreadableResultException {
           // 契约 §2.7 · 单张卡的检测结果读不懂只把这张卡标"检测异常",不拖垮整页。
           tools[target] = LocalCodingToolState.unreadable(target);
@@ -1786,11 +1871,17 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
     LocalCodingTarget target,
     String deviceId,
   ) async {
-    final session = await _bridgeFactory.open();
+    final writer = LocalCodingSelectionWriter.forTarget(target);
+    final borrowed = writer?.session;
+    final session = borrowed ?? await _bridgeFactory.open();
     try {
       await _requireCommunitySettings(session, target);
       final credential = await session.credentialStatus();
-      final installation = await session.detect(target);
+      // Only reuse an ID from the exact same helper. Plan and Execute
+      // independently resolve the trusted installation again.
+      final prepared = borrowed != null ? writer?.desktop : null;
+      final installation = prepared != null && prepared.target == target
+          ? prepared : await session.detect(target);
       if (installation.uiState == LocalCodingToolUiState.notInstalled) {
         throw const LocalCodingToolsException(
           'tool_not_installed',
@@ -1832,6 +1923,12 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         installationId: installationId,
         type: LocalCodingConfigurationType.switchGlobal,
       );
+      if (writer != null &&
+          (writer.profile != plan.profileVersion ||
+              (target == LocalCodingTarget.claudeCli && writer.cliRevision.isNotEmpty &&
+                  plan.globalRevision != writer.cliRevision))) {
+        throw const LocalCodingToolsException('switch_changed', '服务或命令行配置已变化，请重新选择');
+      }
       // 契约 §2.7.2:受管区域已经是本 profile 会写的内容时 Bridge 回 action=none
       // (带 plan_id,execute 只复核前置条件并回当前状态)。Codex 桌面端与 CLI
       // 共用 ~/.codex/config.toml,CLI 切完再切桌面端就是这种情形,不是错误。
@@ -1854,16 +1951,19 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           only: target.vendor, installation: installation, written: result,
           insufficientBalance: plan.insufficientBalance);
     } on LocalCodingToolsException {
+      writer?.session = null;
       rethrow;
     } on LocalCodingBridgeException catch (error) {
+      writer?.session = null;
       throw LocalCodingToolsException(error.code, error.userMessage);
     } catch (_) {
+      writer?.session = null;
       throw const LocalCodingToolsException(
         'switch_failed',
         '切换为自定义模型 API 失败，请重新检测后重试',
       );
     } finally {
-      await session.close();
+      if (borrowed == null) await session.close();
     }
   }
 
