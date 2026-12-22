@@ -62,7 +62,8 @@ type Candidate struct {
 	// Preferred marks the copy the user's own command lookup resolves (macOS:
 	// the login shell; Windows: the process PATH). When several copies exist
 	// it is the one reported, because it is the one the user actually runs.
-	Preferred bool
+	Preferred       bool
+	bundledLauncher bool
 }
 
 type State struct {
@@ -109,6 +110,8 @@ type DiscoverFunc func(context.Context, string) ([]Candidate, error)
 type ProbeFunc func(context.Context, string, Candidate) (string, error)
 
 type Detector struct {
+	// Observe is local only. Paths must not be included in RPC results.
+	Observe    func(target, source, path, version string)
 	loginShell *shellenv.LoginShellLookup
 	discover   DiscoverFunc
 	probe      ProbeFunc
@@ -185,11 +188,23 @@ func (d *Detector) Detect(ctx context.Context, targetID string) (State, error) {
 
 	chosen, ok := d.pick(ctx, targetID, candidates)
 	if !ok {
+		if d.Observe != nil {
+			d.Observe(targetID, "unknown", candidates[0].RealPath, "")
+		}
 		state.UIState = UIStateUnsupported
 		state.ErrorCode = detectionErrorCode(targetID, "UNTRUSTED_PATH")
+		for _, candidate := range candidates {
+			if candidate.bundledLauncher {
+				state.ErrorCode = detectionErrorCode(targetID, "BUNDLED_LAUNCHER")
+				break
+			}
+		}
 		return state, nil
 	}
 	candidate, version, err := chosen.candidate, chosen.version, chosen.err
+	if d.Observe != nil {
+		d.Observe(targetID, string(candidate.Source), candidate.RealPath, version)
+	}
 	state.InstallationID = d.installationID(targetID, candidate.RealPath)
 	state.InstallSource = candidate.Source
 	if err != nil {
@@ -442,8 +457,8 @@ func (d *Detector) ResolveCurrentInstallations(ctx context.Context, targetID str
 	return result, nil
 }
 
-// TrustedExecutables lists the real paths of every trusted installation
-// without probing versions (desktop probes run codesign). The configuration
+// TrustedExecutables uses the same active installation as Detect when there
+// are multiple copies. An unused obsolete copy must not veto a switch. The configuration
 // manager uses it to notice that the Codex executables sharing
 // ~/.codex/config.toml changed since the model catalog was validated.
 func (d *Detector) TrustedExecutables(ctx context.Context, targetID string) ([]string, error) {
@@ -454,25 +469,42 @@ func (d *Detector) TrustedExecutables(ctx context.Context, targetID string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	result := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.Source != SourceUnknown && candidate.RealPath != "" {
-			path := candidate.RealPath
-			if runtime.GOOS == "windows" && targetID == TargetCodexDesktop && candidate.Source == SourceOfficial {
-				// MSIX discovery returns a package directory. Model catalog
-				// validation needs the matching runnable copy, just like
-				// resolve-codex-model-catalog-cli. Keep the directory as an
-				// unresolved entry if no verified runtime exists (fail closed).
-				if cache, err := os.UserCacheDir(); err == nil {
-					if exe, ok := CodexCatalogRuntime(path, cache); ok {
-						path = exe
-					}
-				}
-			}
-			result = append(result, path)
+	trusted := make([]Candidate, 0, len(candidates))
+	for _, c := range candidates {
+		if c.Source != SourceUnknown && c.RealPath != "" {
+			trusted = append(trusted, c)
 		}
 	}
-	return result, nil
+	if len(trusted) == 0 {
+		return nil, nil
+	}
+	candidate := trusted[0]
+	if len(trusted) > 1 || targetID == TargetCodexCLI {
+		selected, ok := d.pick(ctx, targetID, trusted)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !ok || selected.err != nil || strings.TrimSpace(selected.version) == "" {
+			// Detection reports the damaged installation separately. A
+			// healthy desktop may still provide the required validator.
+			return nil, nil
+		}
+		candidate = selected.candidate
+		if d.Observe != nil {
+			d.Observe(targetID, string(candidate.Source), candidate.RealPath, selected.version)
+		}
+	}
+	path := candidate.RealPath
+	if runtime.GOOS == "windows" && targetID == TargetCodexDesktop && candidate.Source == SourceOfficial {
+		// Keep an unresolved package directory as a marker. Never execute
+		// a cached binary unless it matches this registered MSIX.
+		if cache, err := os.UserCacheDir(); err == nil {
+			if exe, ok := CodexCatalogRuntime(path, cache); ok {
+				path = exe
+			}
+		}
+	}
+	return []string{path}, nil
 }
 
 // ResolveCurrentInstallation is used by a one-time launch ticket consumer.

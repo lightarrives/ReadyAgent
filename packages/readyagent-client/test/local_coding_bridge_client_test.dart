@@ -7,6 +7,26 @@ import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_m
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 
 void main() {
+  test('Codex validation distinguishes planning from post-write checks', () {
+    for (final entry in {
+      'CATALOG_RUNTIME_UNAVAILABLE': '运行组件',
+      'CATALOG_ACCESS_DENIED': '401 或 403',
+      'CATALOG_NO_MODELS': '文本模型',
+      'CATALOG_FETCH_FAILED': '获取服务商模型列表',
+      'CATALOG_PARSE_FAILED': '加载新模型列表',
+      'CATALOG_BUNDLED_FAILED': '内置模型列表',
+      'VALIDATION_FAILED': '失败阶段',
+    }.entries) {
+      final message = localCodingErrorMessage(
+        'LCT-CODEX_DESKTOP-CONFIG-${entry.key}',
+      );
+      expect(message, contains(entry.value));
+      expect(message, isNot(contains('已恢复')));
+    }
+    expect(localCodingErrorMessage('LCT-CODEX_CLI-CONFIG-CODEX_PROBE_FAILED'),
+        contains('codex mcp list'));
+  });
+
   test('locates the executable inside the fixed app-like helper bundle',
       () async {
     if (!Platform.isMacOS) return;

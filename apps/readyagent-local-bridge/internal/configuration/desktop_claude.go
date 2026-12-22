@@ -113,7 +113,7 @@ func (m *Manager) prepareManagedDesktop(ctx context.Context, target, installatio
 	plan, err := m.PlanWithType(ctx, target, installationID, PlanTypeReconcileGlobal)
 	if err != nil {
 		if target == TargetCodexDesktop && errors.Is(err, ErrValidationFailed) {
-			return true, catalogChange{}, ErrCodexModelsUnavailable
+			return true, catalogChange{}, codexLaunchFailure(ValidationReason(err))
 		}
 		return true, catalogChange{}, err
 	}
@@ -165,6 +165,7 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 		previous = recorded.DesktopCatalog.Models
 	}
 	var change catalogChange
+	configuredOnly := false
 	switch {
 	case fetchErr == nil:
 		if len(previous) > 0 {
@@ -182,7 +183,15 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 	case errors.Is(fetchErr, gatewaymodels.ErrAccessDenied):
 		// Invalidate the old list so a later timeout cannot resurrect it.
 		models = nil
-	case errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported):
+	case recorded.DesktopCatalog != nil && len(recorded.DesktopCatalog.Models) == 0:
+		return "", 0, ErrClaudeModelsUnavailable
+	case errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported) && recorded.DesktopCatalog != nil && !recorded.DesktopCatalog.ConfiguredOnly && recorded.DesktopCatalog.ProfileVersion == profile.Version:
+		models = slices.Clone(recorded.DesktopCatalog.Models)
+		change.status = "cached"
+	case errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported) ||
+		((errors.Is(fetchErr, gatewaymodels.ErrUnavailable) || errors.Is(fetchErr, context.DeadlineExceeded)) &&
+			len(profile.DesktopModels) > 0 && (recorded.DesktopCatalog == nil || recorded.DesktopCatalog.ConfiguredOnly)):
+		configuredOnly = true
 		models = nil
 		for _, id := range append(slices.Clone(profile.DesktopModels), profile.Model) {
 			if gatewaymodels.ClaudeModelID(id) && !slices.Contains(models, id) {
@@ -205,7 +214,7 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 		copy(models[1:i+1], models[:i])
 		models[0] = profile.Model
 	}
-	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models, ConfiguredOnly: errors.Is(fetchErr, gatewaymodels.ErrDiscoveryUnsupported)}
+	catalog := &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: models, ConfiguredOnly: configuredOnly}
 	plan, err := m.planGlobalLocked(ctx, target, installationID, PlanTypeSwitchGlobal, nil, catalog)
 	if err != nil {
 		return "", 0, ErrClaudeModelSetup

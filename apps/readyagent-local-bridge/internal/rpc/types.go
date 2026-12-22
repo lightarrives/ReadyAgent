@@ -46,6 +46,7 @@ type CatalogApplyFunc func(context.Context, CatalogApplyParams) (any, error)
 type WorkBuddyFunc func(context.Context, configuration.WorkBuddyRequest) (any, error)
 
 type Config struct {
+	Trace                func(method, appVersion string)
 	WorkBuddy            WorkBuddyFunc
 	BYOKSettings         func(context.Context, credential.BYOKSettings) (any, error)
 	BridgeVersion        string

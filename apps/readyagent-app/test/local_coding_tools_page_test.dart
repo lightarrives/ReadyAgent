@@ -390,9 +390,11 @@ void main() {
   });
 
   for (final vendor in LocalCodingVendor.profileVendors) {
-    for (final outcome in ['success', 'writeFailure', 'verifyFailure']) {
-      final fails = outcome == 'writeFailure';
-      final verifyFails = outcome == 'verifyFailure';
+    for (final outcome in ['success', 'writeFailure', 'verifyFailure', 'keyDenied', 'quota',
+        'permission', 'noMatch', 'verifyPermission']) {
+      final actionable = outcome == 'keyDenied' || outcome == 'quota';
+      final fails = outcome == 'writeFailure' || actionable || outcome == 'permission' || outcome == 'noMatch';
+      final verifyFails = outcome == 'verifyFailure' || outcome == 'verifyPermission';
       testWidgets('${vendor.name} 切换后自动检测、名称回显及重新进入，结果=$outcome', (tester) async {
         rootBundle.clear();
         final store = _MenuStore();
@@ -413,6 +415,16 @@ void main() {
             'version': '5.11.3', 'connection': 'ok'}));
         final service = _FakeOperations(inspect: () async => current(), switchToReadyAgent: (_) async {
           await gate.future;
+          if (actionable) {
+            final reason = outcome == 'keyDenied' ? 'AUTH-TOKEN_EXPIRED' : 'GATEWAY-QUOTA_EXHAUSTED';
+            throw LocalCodingToolsException('LCT-${vendor.desktopTarget.id.toUpperCase()}-$reason',
+                outcome == 'keyDenied' ? '密钥无效' : '额度不足');
+          }
+          if (outcome == 'permission' || outcome == 'noMatch') {
+            final reason = outcome == 'permission' ? 'GATEWAY-MODEL_DENIED'
+                : claude ? 'CONFIG-NO_CLAUDE_MODELS' : 'CONFIG-CATALOG_NO_MODELS';
+            throw LocalCodingToolsException('LCT-${vendor.desktopTarget.id.toUpperCase()}-$reason', '未切换');
+          }
           if (fails) throw const LocalCodingToolsException('CONFIG_WRITE_FAILED', '配置写入失败');
           applied = true;
           return current();
@@ -421,7 +433,9 @@ void main() {
           state: LocalCodingOperationState.running, stage: 'l1');
         service.pollResponse = _operation(kind: LocalCodingOperationKind.verify,
           state: verifyFails ? LocalCodingOperationState.failed : LocalCodingOperationState.succeeded,
-          stage: 'l2', errorCode: verifyFails ? 'LCT-CODEX_DESKTOP-GATEWAY-UNREACHABLE' : '');
+          stage: 'l2', errorCode: verifyFails
+              ? 'LCT-${vendor.desktopTarget.id.toUpperCase()}-GATEWAY-${outcome == 'verifyPermission' ? 'MODEL_ACCESS_DENIED' : 'UNREACHABLE'}'
+              : '');
         final evidence = <String, bool>{};
         await _pumpPage(tester, service, modelStore: store, apiSettingsSessionFactory: factory,
             onEvidence: (id, done) => evidence[id] = done);
@@ -452,7 +466,22 @@ void main() {
         expect(tester.widget<UiSelect<String>>(selector).enabled, isTrue);
         expect(tester.widget<UiSelect<String>>(selector).value, fails ? 'official' : 'provider:bee');
         expect(service.verifiedTargets, fails ? isEmpty : [vendor.desktopTarget]);
-        if (verifyFails) {
+        if ((fails && !actionable) || verifyFails) {
+          expect(find.text(verifyFails ? '${vendor.displayName} 服务连接检测失败' :
+              '${vendor.displayName} 模型服务切换失败'), findsOneWidget);
+          expect(find.text('下载诊断日志'), findsOneWidget);
+          expect(find.text(switch (outcome) {
+            'permission' || 'verifyPermission' => '校验模型权限',
+            'noMatch' => '匹配可用模型',
+            'verifyFailure' => '检测服务连接',
+            _ => '写入本地配置',
+          }), findsOneWidget);
+          await tester.tap(find.text('关闭'));
+          await tester.pumpAndSettle();
+        } else {
+          expect(find.text('下载诊断日志'), findsNothing);
+        }
+        if (outcome == 'verifyFailure') {
           expect(find.text('异常'), findsOneWidget);
           final reason = find.byTooltip(RegExp(r'^无法连接'));
           expect(reason, findsOneWidget);
@@ -976,6 +1005,26 @@ void main() {
     });
   }
 
+  testWidgets('Codex CLI distinguishes a desktop launcher from an unknown path',
+      (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false,
+      toolErrorCode: 'LCT-CODEX_CLI-DETECT-BUNDLED_LAUNCHER',
+      targetStates: const {
+        LocalCodingTarget.codexCli: LocalCodingToolUiState.unsupported,
+        LocalCodingTarget.claudeCli: LocalCodingToolUiState.notInstalled,
+      },
+    ));
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    expect(find.text('CLI 指向桌面端'), findsOneWidget);
+    expect(find.text('CLI 安装路径未通过校验'), findsNothing);
+    await _configureFromMenu(tester);
+    await tester.pumpAndSettle();
+    expect(service.switchedTargets, [LocalCodingTarget.codexDesktop]);
+    expect(service.installedTargets, isNot(contains(LocalCodingTarget.codexCli)));
+  });
+
   testWidgets('guide uses desktop detection independently of CLI readiness',
       (tester) async {
     final evidence = <String, bool>{};
@@ -1129,6 +1178,33 @@ void main() {
       expect(find.textContaining('已沿用上次的列表'), i == 1 ? findsOneWidget : findsNothing);
     }
   });
+
+  for (final (vendor, reason, stage) in [
+    (LocalCodingVendor.codex, 'CATALOG_ACCESS_DENIED', '校验模型权限'),
+    (LocalCodingVendor.codex, 'CATALOG_NO_MODELS', '匹配可用模型'),
+    (LocalCodingVendor.claude, 'MODEL_ACCESS_DENIED', '校验模型权限'),
+    (LocalCodingVendor.claude, 'NO_CLAUDE_MODELS', '匹配可用模型'),
+    (LocalCodingVendor.claude, 'MODELS_NOT_CONFIGURED', '匹配可用模型'),
+  ]) {
+    testWidgets('${vendor.name} 打开桌面端时 $reason 可下载诊断日志', (tester) async {
+      final service = _FakeOperations(inspect: () async => _snapshot(authorized: true),
+        openApp: (target) async {
+          expect(target, vendor.desktopTarget);
+          throw LocalCodingToolsException('LCT-${target.id.toUpperCase()}-LAUNCH-$reason', '无法打开');
+        });
+      await _pumpPage(tester, service);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开桌面端').at(vendor == LocalCodingVendor.codex ? 0 : 1));
+      await tester.pumpAndSettle();
+      expect(find.text(stage), findsOneWidget);
+      expect(find.text(reason), findsOneWidget);
+      expect(find.text('下载诊断日志'), findsOneWidget);
+      expect(find.text('更换模型服务'), findsNothing);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.text('下载诊断日志'), findsNothing);
+    });
+  }
 
   testWidgets('Claude 模型列表暂不可用时显示原因并支持重试', (tester) async {
     var attempts = 0;
@@ -2739,6 +2815,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // 切换失败直接提示原因，不弹确认或进度框，也不误报成功。
+    expect(find.text('Codex 模型服务切换失败'), findsOneWidget);
+    expect(find.text('测试服务'), findsOneWidget);
+    expect(find.text('WRITE_FAILED'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载诊断日志'), findsNothing);
     expect(find.text('正在接入 Codex'), findsNothing);
     expect(find.textContaining('已切换为'), findsNothing);
     expect(find.text('接入完成，Codex 已可以使用自定义模型 API'), findsNothing);

@@ -56,6 +56,7 @@ type record struct {
 
 // Recorder is safe for concurrent use.
 type Recorder struct {
+	ConfigPath    func(target string) string
 	bridgeVersion string
 	now           func() time.Time
 	// path is the JSON file the records are mirrored into; empty keeps the
@@ -64,6 +65,7 @@ type Recorder struct {
 
 	mu     sync.Mutex
 	latest map[string]record
+	trace  sessionTrace
 }
 
 // NewRecorder creates an empty, memory-only recorder.
@@ -158,7 +160,30 @@ func (r *Recorder) saveLocked() {
 // Record stores a failure. Empty or malformed codes are ignored so callers
 // can pass through whatever a lower layer produced.
 func (r *Recorder) Record(targetID, kind, stage, errorCode string) {
-	r.RecordDetail(targetID, kind, stage, errorCode, "")
+	// Only fixed diagnostic text. Never persist a path, stderr or API response.
+	_, suffix, _ := strings.Cut(errorCode, "-")
+	_, reason, _ := strings.Cut(suffix, "-")
+	r.RecordDetail(targetID, kind, stage, errorCode, localFailureDetails[reason])
+}
+
+var localFailureDetails = map[string]string{
+	"DETECT-BUNDLED_LAUNCHER":            "发现桌面端 codex-cli/bin/codex 启动脚本，未找到可信的独立 CLI。",
+	"CONFIG-CATALOG_NOT_CONFIGURED":      "缺少 Codex 默认模型或有效的模型目录配置。",
+	"CONFIG-CATALOG_DISCOVERY_FAILED":    "未能确定需要验证的本机 Codex 程序。",
+	"CONFIG-CATALOG_RUNTIME_UNAVAILABLE": "至少一个 Codex 运行组件缺失、不可用或与安装包不匹配，尚未请求模型列表。",
+	"CONFIG-CATALOG_ACCESS_DENIED":       "模型列表请求被拒绝（HTTP 401 或 403）。",
+	"CONFIG-CATALOG_RESPONSE_INVALID":    "模型列表响应格式、大小或分页异常。",
+	"CONFIG-CATALOG_FETCH_TIMEOUT":       "请求模型列表超时。",
+	"CONFIG-CATALOG_FETCH_FAILED":        "无法使用当前服务配置获取模型列表。",
+	"CONFIG-CATALOG_NO_MODELS":           "未找到可供 Codex 选择的文本模型。",
+	"CONFIG-CATALOG_TEMP_FAILED":         "创建临时模型目录或写入校验文件失败。",
+	"CONFIG-CATALOG_BUNDLED_FAILED":      "读取 Codex 版本或运行 debug models --bundled 获取内置目录失败。",
+	"CONFIG-CATALOG_TOO_LARGE":           "生成的模型目录超过 8 MiB。",
+	"CONFIG-CATALOG_INVALID":             "生成的 Codex 模型目录无法解析。",
+	"CONFIG-CATALOG_PARSE_FAILED":        "使用临时配置运行 debug models 时无法确认默认模型。",
+	"CONFIG-CATALOG_TIMEOUT":             "准备及验证模型目录超过时间限制。",
+	"CONFIG-READBACK_FAILED":             "无法读回预期的配置内容。",
+	"CONFIG-CODEX_PROBE_FAILED":          "写入配置后运行 codex mcp list 未通过，已恢复原配置。",
 }
 
 // RecordDetail is Record with the operation's error_detail.
@@ -168,8 +193,16 @@ func (r *Recorder) RecordDetail(targetID, kind, stage, errorCode, detail string)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.latest[targetID] = record{kind: kind, stage: stage, errorCode: errorCode, detail: boundedDetail(detail), occurredAt: r.now().UTC()}
+	now := r.now().UTC()
+	if prev, ok := r.latest[targetID]; ok && kind == KindDetect && prev.errorCode == errorCode &&
+		now.Sub(prev.occurredAt) >= 0 && now.Sub(prev.occurredAt) < 30*time.Minute {
+		return
+	}
+	r.latest[targetID] = record{kind: kind, stage: stage, errorCode: errorCode, detail: boundedDetail(detail), occurredAt: now}
 	r.saveLocked()
+	if r.path != "" {
+		r.archiveLocked(targetID, r.latest[targetID])
+	}
 }
 
 // maxDetailBytes matches operation's bound on error_detail.
@@ -207,6 +240,7 @@ func (r *Recorder) Clear(targetID string) {
 // become diagnostics records; a succeeded operation clears the target's record.
 func (r *Recorder) Observe(event operation.Event) {
 	envelope := event.Envelope
+	r.Trace(envelope.Kind+"."+envelope.Stage+"."+envelope.State, "")
 	if envelope.State == operation.StateSucceeded {
 		r.Clear(envelope.TargetID)
 		return
@@ -309,9 +343,10 @@ func Suggestions(errorCode string) []string {
 		return []string{"检查网络后重试"}
 	case "GATEWAY-UPSTREAM_UNAVAILABLE":
 		return []string{"ReadyAgent 中转站暂时不可用，不是本机问题，稍后点「重新检测」", "持续出现请把「中转站返回」内容发给支持"}
-	case "GATEWAY-MODEL_DENIED":
-		// 多半是用户在工具里选了自己分组没开放的模型（2026-09-17 真机）。
-		return []string{"在工具里换一个模型再试", "仍不行请把「中转站返回」内容发给支持"}
+	case "GATEWAY-MODEL_DENIED", "GATEWAY-MODEL_ACCESS_DENIED", "LAUNCH-MODEL_ACCESS_DENIED",
+		"LAUNCH-NO_CLAUDE_MODELS", "LAUNCH-MODELS_NOT_CONFIGURED", "LAUNCH-CATALOG_NO_MODELS",
+		"LAUNCH-CATALOG_ACCESS_DENIED", "CONFIG-CATALOG_NO_MODELS", "CONFIG-CATALOG_ACCESS_DENIED":
+		return []string{"下载本次诊断日志", "联系管理员核对模型权限和可用模型"}
 	case "GATEWAY-QUOTA_EXHAUSTED":
 		return []string{"检查权益余量", "稍后重试"}
 	case "GATEWAY-PROTOCOL_MISMATCH":
@@ -334,6 +369,8 @@ func Suggestions(errorCode string) []string {
 		return []string{"安装受支持的版本"}
 	case "DETECT-UNTRUSTED_PATH":
 		return []string{"检查 PATH 中该可执行文件的来源"}
+	case "DETECT-BUNDLED_LAUNCHER":
+		return []string{"codex 命令指向桌面端内置脚本，请检查独立 Codex CLI 的安装和 PATH 顺序"}
 	default:
 		return []string{"重试", "上传详细诊断并联系支持"}
 	}

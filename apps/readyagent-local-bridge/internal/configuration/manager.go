@@ -149,6 +149,7 @@ type ManagerConfig struct {
 	GatewayModelIDs  GatewayModelIDsFunc
 	// CodexCommand overrides how Codex is run for the model catalog (tests).
 	CodexCommand CodexCommandFunc
+	TraceProbe   func(stage, path string, err error)
 }
 
 type Status struct {
@@ -286,6 +287,7 @@ type Manager struct {
 	codexExecutables     CodexExecutablesFunc
 	gatewayModelIDs      GatewayModelIDsFunc
 	codexCommand         CodexCommandFunc
+	traceProbe           func(stage, path string, err error)
 	// codexExecutablesCache avoids resolving the executables on every status;
 	// catalogMu guards it because catalogs are built outside mu.
 	catalogMu                sync.Mutex
@@ -372,6 +374,7 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		codexExecutables:     config.CodexExecutables,
 		gatewayModelIDs:      config.GatewayModelIDs,
 		codexCommand:         config.CodexCommand,
+		traceProbe:           config.TraceProbe,
 		plans:                make(map[string]pendingPlan),
 	}
 	manager.systemCABundle = detectSystemCABundle()
@@ -532,7 +535,7 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 	}
 	var record fileSnapshot
 	var previous globalManifest
-	if reconcile {
+	if reconcile || (planType == PlanTypeSwitchGlobal && globalFamily(targetID) == familyCodex) {
 		var err error
 		record, err = m.snapshot(m.globalManifestPath(targetID), false)
 		if err != nil {
@@ -543,7 +546,7 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 		if record.Exists && !ok {
 			return Plan{}, ErrGlobalParseFailed
 		}
-		if !record.Exists {
+		if reconcile && !record.Exists {
 			before, err := m.snapshot(m.globalConfigPath(targetID), false)
 			if err != nil {
 				return Plan{}, err
@@ -1091,6 +1094,9 @@ func (m *Manager) runQuietProbe(ctx context.Context, executable string, argument
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 	if err := command.Run(); err != nil {
+		if m.traceProbe != nil {
+			m.traceProbe("config.probe", executable, errors.Join(err, ctx.Err()))
+		}
 		return ErrValidationFailed
 	}
 	return nil

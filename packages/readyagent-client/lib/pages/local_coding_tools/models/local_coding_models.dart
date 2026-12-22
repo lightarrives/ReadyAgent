@@ -1561,6 +1561,9 @@ LocalCodingRelayFailure? localCodingRelayFailure(
   if (errorCode.endsWith('-GATEWAY-QUOTA_EXHAUSTED')) {
     return LocalCodingRelayFailure.quotaExhausted;
   }
+  if (errorCode.endsWith('-GATEWAY-MODEL_ACCESS_DENIED')) {
+    return LocalCodingRelayFailure.forbidden;
+  }
   if (errorCode.endsWith('-GATEWAY-MODEL_DENIED')) {
     return LocalCodingRelayFailure.modelDenied;
   }
@@ -1599,7 +1602,7 @@ String localCodingRelayFailureSummary(
     LocalCodingRelayFailure.invalidKey =>
       '模型服务未通过身份验证$paren，请在「模型服务」检查 API Key 是否正确、已过期或被停用',
     LocalCodingRelayFailure.forbidden =>
-      '模型服务拒绝访问$paren，请检查 API Key 的模型权限和服务商的访问限制',
+      '模型服务拒绝访问$paren，请联系管理员核对模型权限和服务商的访问限制',
     LocalCodingRelayFailure.paymentRequired =>
       '模型服务要求付费$paren，请检查服务商账户余额和套餐状态',
     LocalCodingRelayFailure.endpointMissing =>

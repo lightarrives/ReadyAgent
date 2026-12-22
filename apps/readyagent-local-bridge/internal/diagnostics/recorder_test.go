@@ -55,6 +55,17 @@ func TestRecorderKeepsLatestFailurePerTarget(t *testing.T) {
 	}
 }
 
+func TestCodexPlanDetailSurvivesRestart(t *testing.T) {
+	path := DefaultPath(t.TempDir())
+	const code = "LCT-CODEX_DESKTOP-CONFIG-CATALOG_RUNTIME_UNAVAILABLE"
+	NewPersistentRecorder("test", nil, path).Record("codex_desktop", KindConfig, "plan", code)
+	got := NewPersistentRecorder("test", nil, path).Latest("codex_desktop")
+	if got.ErrorCode == nil || *got.ErrorCode != code || got.Stage == nil || *got.Stage != "plan" ||
+		got.ErrorDetail == nil || *got.ErrorDetail != localFailureDetails["CONFIG-CATALOG_RUNTIME_UNAVAILABLE"] {
+		t.Fatalf("missing plan details: %+v", got)
+	}
+}
+
 func TestPersistentRecorderSurvivesAnotherProcess(t *testing.T) {
 	t.Parallel()
 	clock := time.Date(2026, 9, 9, 18, 0, 0, 0, time.UTC)
@@ -66,7 +77,7 @@ func TestPersistentRecorderSurvivesAnotherProcess(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("diagnostics file = %v, %v", info, err)
 	}
-	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 {
+	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 2 || entries[0].Name() != "diagnostics.json" || entries[1].Name() != "errors" {
 		t.Fatalf("temp files left behind: %v, %v", entries, err)
 	}
 

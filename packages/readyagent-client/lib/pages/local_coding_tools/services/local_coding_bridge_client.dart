@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:readyagent_client/config/app_config.dart';
 
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
+import 'local_coding_trace.dart';
 
 const int localCodingBridgeMaxFrameBytes = 1 << 20;
 const String _protocolVersion = '1.0';
@@ -574,7 +575,10 @@ class ProcessLocalCodingBridgeSessionFactory
       await _signatureVerifier.verify(path);
       process = await _processLauncher.start(
         path,
-        environment: _bridgeEnvironment(),
+        environment: {
+          ...(_bridgeEnvironment()..remove('READYAGENT_TRACE_ID')),
+          if (LocalCodingTrace.current case final trace?) 'READYAGENT_TRACE_ID': trace.id,
+        },
       );
       final session = _ProcessLocalCodingBridgeSession(
         process,
@@ -679,6 +683,7 @@ class ProcessLocalCodingBridgeSessionFactory
 }
 
 class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, LocalCodingBYOKSession, WorkBuddyBridgeSession {
+  final _trace = LocalCodingTrace.current;
   _ProcessLocalCodingBridgeSession(
     this._process, {
     required this.requestTimeout,
@@ -1122,6 +1127,7 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
       );
     }
     final id = '${++_nextId}';
+    _trace?.step(method, version: method == 'initialize' ? params['app_version'] as String? : null);
     final effectiveTimeout = timeout ?? requestTimeout;
     try {
       final request = utf8.encode('${jsonEncode({
@@ -1178,16 +1184,19 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
         throw const FormatException('result is not an object');
       }
       return Map<String, dynamic>.from(result);
-    } on LocalCodingBridgeException {
+    } on LocalCodingBridgeException catch (error, stack) {
+      _trace?.fail(error.code, stack);
       await _abort();
       rethrow;
-    } on TimeoutException {
+    } on TimeoutException catch (_, stack) {
+      _trace?.fail('rpc_timeout', stack);
       await _abort();
       throw const LocalCodingBridgeException(
         'rpc_timeout',
         '本地连接组件响应超时，请重试'
       );
-    } catch (_) {
+    } catch (_, stack) {
+      _trace?.fail('protocol_error', stack);
       await _abort();
       throw const LocalCodingBridgeException(
         'protocol_error',
@@ -1273,7 +1282,7 @@ String _friendlyDomainMessage(String code) {
       }
       return '暂时无法获取 Claude 模型列表。请检查网络或稍后重试。';
     case 'MODEL_ACCESS_DENIED':
-      return '无法使用当前 Key 访问模型列表。请检查授权或更换 Key。';
+      return '模型服务拒绝访问，请联系管理员核对当前密钥的模型权限。';
     case 'MODEL_SETUP_CHANGED':
       return '本地连接配置未能自动修复，请检查配置文件权限和模型服务凭据。';
     case 'MODEL_CONFLICT':
@@ -1326,8 +1335,40 @@ String _friendlyDomainMessage(String code) {
       return '本次操作已过期，请重新检测后重试';
     case 'FILE_IN_USE':
       return '配置文件正被其他程序占用，请稍后重试';
+    case 'CATALOG_NOT_CONFIGURED':
+      return 'Codex 模型配置不完整，请检查所选服务商和默认模型';
+    case 'CATALOG_DISCOVERY_FAILED':
+      return '无法确认用于校验模型列表的 Codex 安装，请重新检测桌面端和 CLI';
+    case 'CATALOG_RUNTIME_UNAVAILABLE':
+      return '找不到可用于校验的 Codex 运行组件。请先启动一次桌面端，完全退出后重新检测';
+    case 'CATALOG_ACCESS_DENIED':
+      return '服务商拒绝读取模型列表（401 或 403），请检查 API Key 和模型权限';
+    case 'CATALOG_RESPONSE_INVALID':
+      return '服务商返回的模型列表格式异常，请检查 /models 接口';
+    case 'CATALOG_FETCH_TIMEOUT':
+      return '请求服务商模型列表超时，请检查网络后重试';
+    case 'CATALOG_FETCH_FAILED':
+      return '未能获取服务商模型列表，请检查 API 地址、密钥和网络连接';
+    case 'CATALOG_NO_MODELS':
+      return '模型列表中没有 Codex 可用的文本模型，请检查当前密钥的模型权限';
+    case 'CATALOG_TEMP_FAILED':
+      return '无法创建 Codex 临时校验文件，请检查磁盘空间和临时目录权限';
+    case 'CATALOG_BUNDLED_FAILED':
+      return '无法读取本机 Codex 版本或内置模型列表，请检查桌面端和 CLI 版本';
+    case 'CATALOG_TOO_LARGE':
+      return '生成的 Codex 模型列表超过 8 MiB，请减少服务商返回的模型数量';
+    case 'CATALOG_INVALID':
+      return '生成的 Codex 模型列表格式异常，已停止切换';
+    case 'CATALOG_PARSE_FAILED':
+      return '本机 Codex 未能加载新模型列表，请检查桌面端和 CLI 是否都支持该列表';
+    case 'CATALOG_TIMEOUT':
+      return '准备 Codex 模型列表超时，尚未写入配置，请重新检测后重试';
+    case 'READBACK_FAILED':
+      return '写入后无法读回预期配置，请检查文件权限及其他程序是否同时修改配置';
+    case 'CODEX_PROBE_FAILED':
+      return '写入后 Codex 配置检查（codex mcp list）未通过，已恢复原配置';
     case 'VALIDATION_FAILED':
-      return '写入后本地校验未通过，已恢复原有配置';
+      return '本地配置校验未通过，请查看诊断中的失败阶段和错误码';
     case 'ROLLBACK_FAILED':
       return '写入失败且未能恢复原有配置，请查看诊断详情';
     case 'INSTALLATION_CHANGED':
@@ -1373,8 +1414,7 @@ String _friendlyDomainMessage(String code) {
     case 'PROTOCOL_MISMATCH':
       return '网关或工具响应不一致，请重试或联系客服';
     case 'MODEL_DENIED':
-      // 多半是用户在工具里选了自己分组没开放的模型(2026-09-17 真机):下一步是换模型,不是找人。
-      return '当前选的模型在你的分组里没有开放，在工具里换一个模型再试';
+      return '当前模型不可用，请联系管理员核对模型权限和可用线路。';
     case 'QUOTA_EXHAUSTED':
       return '当前模型用量已用完，请稍后再试';
     case 'PROCESS_FAILED':

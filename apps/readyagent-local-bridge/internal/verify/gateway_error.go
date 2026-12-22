@@ -109,8 +109,10 @@ func classifyGatewayError(targetID string, answer gatewayError) string {
 		return code(targetID, "GATEWAY", "MODEL_DENIED")
 	}
 	switch {
-	case answer.Status == 401 || answer.Status == 403:
+	case answer.Status == 401:
 		return code(targetID, "AUTH", "TOKEN_EXPIRED")
+	case answer.Status == 403:
+		return code(targetID, "GATEWAY", "MODEL_ACCESS_DENIED")
 	case answer.Status == 429:
 		return code(targetID, "GATEWAY", "QUOTA_EXHAUSTED")
 	case answer.Status >= 500:

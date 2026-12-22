@@ -23,12 +23,14 @@ class FetchedModel {
 class ProviderModelFetchResult {
   const ProviderModelFetchResult.ok(this.models)
       : ok = true,
+        statusCode = null,
         message = null;
-  const ProviderModelFetchResult.fail(this.message)
+  const ProviderModelFetchResult.fail(this.message, {this.statusCode})
       : ok = false,
         models = const <FetchedModel>[];
 
   final bool ok;
+  final int? statusCode;
   final List<FetchedModel> models;
   final String? message;
 }
@@ -139,7 +141,7 @@ class ProviderModelFetcher {
         final status = response.statusCode ?? 0;
         if (status < 200 || status >= 300) {
           if (status == 401 || status == 403) {
-            return ProviderModelFetchResult.fail('密钥无效或未授权（HTTP $status）');
+            return ProviderModelFetchResult.fail('密钥无效或未授权（HTTP $status）', statusCode: status);
           }
           return ProviderModelFetchResult.fail('请求失败（HTTP $status）');
         }

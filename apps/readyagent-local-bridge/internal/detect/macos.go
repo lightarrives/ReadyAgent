@@ -150,6 +150,7 @@ func (d *MacOSDiscoverer) Discover(ctx context.Context, targetID string) ([]Cand
 
 	seen := make(map[string]struct{}, len(paths))
 	candidates := make([]Candidate, 0, len(paths))
+	launcher := false
 	for _, candidatePath := range paths {
 		candidate, ok := d.resolveCandidate(targetID, candidatePath)
 		if !ok {
@@ -160,7 +161,28 @@ func (d *MacOSDiscoverer) Discover(ctx context.Context, targetID string) ([]Cand
 		}
 		seen[candidate.RealPath] = struct{}{}
 		candidate.Preferred = preferredPath != "" && candidate.Path == preferredPath
+		launcher = launcher || candidate.bundledLauncher
 		candidates = append(candidates, candidate)
+	}
+	// A desktop update can replace the user's CLI link with its own
+	// launcher. Recover the official standalone installation without
+	// executing or replacing that launcher or following a package symlink.
+	if launcher {
+		root := filepath.Join(d.HomeDir, ".codex", "packages", "standalone")
+		matches, err := d.Glob(filepath.Join(root, "*", "bin", "codex"))
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range matches {
+			c, ok := d.resolveCandidate(targetID, path)
+			if !ok || c.RealPath != path || !pathWithin(path, root) || c.Source != SourceOfficial {
+				continue
+			}
+			if _, found := seen[path]; !found {
+				candidates = append(candidates, c)
+				seen[path] = struct{}{}
+			}
+		}
 	}
 	return candidates, nil
 }
@@ -183,10 +205,16 @@ func (d *MacOSDiscoverer) resolveCandidate(targetID, candidatePath string) (Cand
 	}
 	// A desktop app can put its private Codex binary on PATH. It belongs to
 	// the app bundle and must not block installing a standalone employee CLI.
+	bundledLauncher := false
 	if targetID == TargetCodexCLI {
 		for _, apps := range []string{d.SystemApplicationsDir, d.UserApplicationsDir} {
 			for _, name := range []string{"ChatGPT.app", "Codex.app"} {
 				resources := filepath.Join(apps, name, "Contents", "Resources")
+				// The shell wrapper may occupy ~/.local/bin/codex. Keep that
+				// conflict visible, but never execute it as a trusted CLI.
+				if realPath == filepath.Join(resources, "codex-cli", "bin", "codex") {
+					bundledLauncher = true
+				}
 				if realPath == filepath.Join(resources, "codex") ||
 					realPath == filepath.Join(resources, "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex") {
 					return Candidate{}, false
@@ -199,9 +227,10 @@ func (d *MacOSDiscoverer) resolveCandidate(targetID, candidatePath string) (Cand
 		return Candidate{}, false
 	}
 	return Candidate{
-		Path:     filepath.Clean(candidatePath),
-		RealPath: filepath.Clean(realPath),
-		Source:   classifyMacOSSource(targetID, candidatePath, realPath, d.HomeDir),
+		Path:            filepath.Clean(candidatePath),
+		RealPath:        filepath.Clean(realPath),
+		Source:          classifyMacOSSource(targetID, candidatePath, realPath, d.HomeDir),
+		bundledLauncher: bundledLauncher,
 	}, true
 }
 

@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
@@ -112,6 +113,9 @@ func (s *Server) handleFrame(ctx context.Context, frame []byte) (Response, bool)
 		return errorResponse(nullID, CodeInvalidRequest, "Invalid Request"), true
 	}
 
+	if s.config.Trace != nil && s.initialized && slices.Contains(s.supportedMethods(), request.Method) {
+		s.config.Trace(request.Method, "")
+	}
 	switch request.Method {
 	case "initialize":
 		return s.initialize(request)
@@ -239,6 +243,9 @@ func (s *Server) initialize(request Request) (Response, bool) {
 		return errorResponse(request.ID, CodeInvalidParams, "Invalid params"), true
 	}
 	s.initialized = true
+	if s.config.Trace != nil {
+		s.config.Trace("initialize", params.AppVersion)
+	}
 	return resultResponse(request.ID, InitializeResult{
 		ProtocolVersion:  ProtocolVersion,
 		BridgeVersion:    s.config.BridgeVersion,

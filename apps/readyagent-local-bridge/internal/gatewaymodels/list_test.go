@@ -23,7 +23,7 @@ func TestListReadsDistinctModelIDsWithBearerKey(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(ids, []string{"gpt-5.6-luna", "gpt-5.5"}) {
 		t.Fatalf("List() = %v, %v", ids, err)
 	}
-	if _, err := List(context.Background(), server.Client(), server.URL+"/v1", "wrong"); !errors.Is(err, ErrUnavailable) {
+	if _, err := List(context.Background(), server.Client(), server.URL+"/v1", "wrong"); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("List() with a rejected key error = %v", err)
 	}
 	if _, err := List(context.Background(), server.Client(), "http://api.example/v1", "member-key"); !errors.Is(err, ErrUnavailable) {

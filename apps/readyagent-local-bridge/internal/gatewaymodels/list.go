@@ -152,7 +152,7 @@ func readPage(ctx context.Context, client *http.Client, endpoint, token string, 
 		return page, ErrUnavailable
 	}
 	defer response.Body.Close()
-	if claude && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		return page, ErrAccessDenied
 	}
 	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {

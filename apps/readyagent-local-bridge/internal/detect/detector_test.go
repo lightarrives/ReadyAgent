@@ -311,6 +311,17 @@ func TestDetectorPicksTheInstallationTheUserRuns(t *testing.T) {
 					t.Fatalf("%s probed %d times", path, count)
 				}
 			}
+			paths, err := detector.TrustedExecutables(context.Background(), TargetCodexCLI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantState == UIStateInstalledUnmanaged {
+				if len(paths) != 1 || paths[0] != tt.wantPath {
+					t.Fatalf("wrong catalog validator %v", paths)
+				}
+			} else if len(paths) > 0 {
+				t.Fatal("broken or unknown validator")
+			}
 			if tt.wantPath == "" {
 				return
 			}

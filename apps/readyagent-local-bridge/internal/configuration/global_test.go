@@ -313,7 +313,7 @@ func TestGlobalSwitchRefusesForeignReadyAgentTableAndRollsBackOnProbeFailure(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f2.manager.Execute(context.Background(), plan.PlanID); !errors.Is(err, ErrValidationFailed) {
+	if _, err := f2.manager.Execute(context.Background(), plan.PlanID); !errors.Is(err, ErrValidationFailed) || ValidationReason(err) != "CODEX_PROBE_FAILED" {
 		t.Fatalf("Execute() with failing probe error = %v", err)
 	}
 	if got := string(mustReadFile(t, f2.codexPath)); got != original {

@@ -45,6 +45,16 @@ func TestClassifyProbeKeepsTheRelayAnswer(t *testing.T) {
 			code:   "LCT-CODEX_CLI-GATEWAY-QUOTA_EXHAUSTED", detail: "HTTP 429 · Too Many Requests",
 		},
 		{
+			name: "codex permission", target: TargetCodexCLI,
+			output: "ERROR: unexpected status 403 Forbidden: access denied, url: https://relay.example/v1/responses\n",
+			code:   "LCT-CODEX_CLI-GATEWAY-MODEL_ACCESS_DENIED", detail: "HTTP 403 · access denied",
+		},
+		{
+			name: "claude permission", target: TargetClaudeCLI,
+			output: `{"is_error":true,"api_error_status":403,"result":"API Error: 403 access denied"}`,
+			code:   "LCT-CLAUDE_CLI-GATEWAY-MODEL_ACCESS_DENIED", detail: "HTTP 403 · access denied",
+		},
+		{
 			name: "codex 401", target: TargetCodexCLI,
 			output: "ERROR: unexpected status 401 Unauthorized: Invalid token (request id: 2026091512), url: https://api.airick.cn/v1/responses\n",
 			code:   "LCT-CODEX_CLI-AUTH-TOKEN_EXPIRED", detail: "HTTP 401 · Invalid token (request id: 2026091512)",

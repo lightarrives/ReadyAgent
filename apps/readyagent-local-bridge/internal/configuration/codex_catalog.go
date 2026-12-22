@@ -82,11 +82,35 @@ type codexCatalogExecutable struct {
 
 // codexCatalogResult is a freshly built catalog; Content is nil when disabled.
 type codexCatalogResult struct {
-	cached bool
+	cached  bool
+	failure validationFailure
 	// Provider catalogs are ordered with the selected default first.
 	Models  []string
 	Content []byte
 	Record  codexCatalogRecord
+}
+
+// Keep the validation contract for recovery, but only send fixed reasons to
+// diagnostics and RPC. CLI stderr and provider responses can contain secrets.
+type validationFailure string
+
+func (v validationFailure) Error() string { return string(v) }
+func (v validationFailure) Unwrap() error { return ErrValidationFailed }
+
+func ValidationReason(err error) string {
+	var failure validationFailure
+	if errors.As(err, &failure) {
+		return string(failure)
+	}
+	return ""
+}
+
+func (r codexCatalogResult) failed(ctx context.Context, reason validationFailure) codexCatalogResult {
+	if reason != "CATALOG_ACCESS_DENIED" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = "CATALOG_TIMEOUT"
+	}
+	r.failure = reason
+	return r
 }
 
 var errCodexCatalogDisabled = errors.New("configuration: codex model catalog disabled")
@@ -125,6 +149,10 @@ func (m *Manager) localCodexExecutables(ctx context.Context, fresh bool) ([]code
 		core := path
 		if strings.HasSuffix(strings.TrimRight(path, string(filepath.Separator)), ".app") {
 			core, _ = desktopCodexCore(path)
+		} else if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			// The trusted Windows MSIX package can precede its runnable
+			// copy. Only another real executable can validate in its place.
+			continue
 		}
 		if info, statErr := os.Stat(core); statErr == nil && info.Mode().IsRegular() && validateExecutable(core) == nil {
 			executable = codexCatalogExecutable{Path: core, Size: info.Size(), ModTime: info.ModTime().Unix()}
@@ -138,6 +166,9 @@ func (m *Manager) localCodexExecutables(ctx context.Context, fresh bool) ([]code
 		}
 		seen[key] = struct{}{}
 		result = append(result, executable)
+	}
+	if len(paths) > 0 && len(result) == 0 {
+		result = append(result, codexCatalogExecutable{})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
 	m.codexExecutablesCache = result
@@ -200,6 +231,16 @@ func (m *Manager) prebuildCodexCatalog(ctx context.Context, targetID, planType s
 
 var ErrCodexModelsUnavailable = errors.New("codex: no usable model catalog")
 
+// Preserve a specific catalog rejection across both refresh and reconciliation.
+func codexLaunchFailure(reason string) error {
+	switch reason {
+	case "CATALOG_ACCESS_DENIED", "CATALOG_NO_MODELS":
+		return errors.Join(ErrCodexModelsUnavailable, validationFailure(reason))
+	default:
+		return ErrCodexModelsUnavailable
+	}
+}
+
 type catalogChange struct {
 	status  string
 	addedAt int64
@@ -256,9 +297,10 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 	budget, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	record := previous.ModelCatalog
-	result := m.buildCodexCatalog(budget, targetID, profile, switching && record == nil)
-	if result.Record.Enabled || record == nil || !record.Enabled || previous.ProfileVersion != profile.Version ||
-		record.ProviderModels != profile.providerCatalog || ctx.Err() != nil {
+	reusable := record != nil && record.Enabled && previous.ProfileVersion == profile.Version && record.ProviderModels == profile.providerCatalog
+	result := m.buildCodexCatalog(budget, targetID, profile, switching && !reusable)
+	if result.Record.Enabled || !reusable || ctx.Err() != nil || result.failure == "CATALOG_ACCESS_DENIED" ||
+		(switching && result.failure == "CATALOG_NO_MODELS") {
 		return result
 	}
 	cached, err := m.snapshot(m.codexCatalogPath(), false)
@@ -295,36 +337,55 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profile GatewayProfile, allowConfigured bool) codexCatalogResult {
 	result := codexCatalogResult{}
 	if !m.codexCatalogEnabledFeature() || strings.TrimSpace(profile.Model) == "" {
-		return result
+		return result.failed(ctx, "CATALOG_NOT_CONFIGURED")
 	}
 	executables, ok := m.localCodexExecutables(ctx, true)
 	if !ok || len(executables) == 0 {
-		return result
+		return result.failed(ctx, "CATALOG_DISCOVERY_FAILED")
 	}
 	executables = append([]codexCatalogExecutable(nil), executables...)
 	result.Record.Validated = executables
 	for _, executable := range executables {
 		if executable.Path == "" {
-			return result
+			return result.failed(ctx, "CATALOG_RUNTIME_UNAVAILABLE")
 		}
 	}
-	listCtx, cancel := context.WithTimeout(ctx, codexCatalogCommandTimeout)
+	// Reserve time for local validation if discovery times out.
+	timeout := codexCatalogCommandTimeout
+	if profile.providerCatalog && len(profile.DesktopModels) > 0 {
+		timeout = 4 * time.Second
+	}
+	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	ids, err := m.gatewayModelIDs(listCtx, targetID, profile.BaseURL)
+	fetchTimeout := errors.Is(listCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 	cancel()
 	// Manual Responses endpoints may lack /models. Bootstrap from settings
 	// only on setup, never replace a working list on a temporary 404/405.
-	if allowConfigured && profile.providerCatalog && errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported) {
+	unsupported := errors.Is(err, gatewaymodels.ErrDiscoveryUnsupported)
+	temporary := errors.Is(err, gatewaymodels.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
+	if allowConfigured && profile.providerCatalog && (unsupported || (temporary && len(profile.DesktopModels) > 0)) && ctx.Err() == nil {
 		ids, err = profile.DesktopModels, nil
+		result.cached = true
 		if len(ids) == 0 {
 			ids = []string{profile.Model}
 		}
 	}
-	if err != nil || len(ids) == 0 {
+	switch {
+	case errors.Is(err, gatewaymodels.ErrAccessDenied):
+		return result.failed(ctx, "CATALOG_ACCESS_DENIED")
+	case errors.Is(err, gatewaymodels.ErrInvalid):
+		return result.failed(ctx, "CATALOG_RESPONSE_INVALID")
+	case fetchTimeout && err != nil:
+		result.failure = "CATALOG_FETCH_TIMEOUT"
 		return result
+	case err != nil:
+		return result.failed(ctx, "CATALOG_FETCH_FAILED")
+	case len(ids) == 0:
+		return result.failed(ctx, "CATALOG_NO_MODELS")
 	}
 	workspace, err := os.MkdirTemp("", "readyagent-codex-catalog-")
 	if err != nil {
-		return result
+		return result.failed(ctx, "CATALOG_TEMP_FAILED")
 	}
 	defer os.RemoveAll(workspace)
 
@@ -334,14 +395,20 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	} else {
 		content, err = m.bundledGatewayCatalog(ctx, workspace, executables, ids, profile)
 	}
-	if err != nil || len(content) > maxCodexCatalogBytes {
-		return result
+	if err != nil {
+		if reason, ok := err.(validationFailure); ok {
+			return result.failed(ctx, reason)
+		}
+		return result.failed(ctx, "CATALOG_NO_MODELS")
+	}
+	if len(content) > maxCodexCatalogBytes {
+		return result.failed(ctx, "CATALOG_TOO_LARGE")
 	}
 	defaultModel := profile.Model
 	if profile.providerCatalog {
 		models, err := decodeCodexCatalog(content)
 		if err != nil {
-			return result
+			return result.failed(ctx, "CATALOG_INVALID")
 		}
 		for _, entry := range models {
 			result.Models = append(result.Models, entry["slug"].(string))
@@ -350,11 +417,11 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	}
 	catalogFile := filepath.Join(workspace, "catalog.json")
 	if err := os.WriteFile(catalogFile, content, 0o600); err != nil {
-		return result
+		return result.failed(ctx, "CATALOG_TEMP_FAILED")
 	}
 	for _, executable := range executables {
 		if !m.codexParsesCatalog(ctx, workspace, executable.Path, catalogFile, defaultModel) {
-			return result
+			return result.failed(ctx, "CATALOG_PARSE_FAILED")
 		}
 	}
 	result.Content = content
@@ -369,7 +436,7 @@ func (m *Manager) bundledGatewayCatalog(ctx context.Context, workspace string, e
 	for index := range executables {
 		version, bundled, err := m.readBundledCodexCatalog(ctx, workspace, executables[index].Path)
 		if err != nil {
-			return nil, err
+			return nil, validationFailure("CATALOG_BUNDLED_FAILED")
 		}
 		executables[index].Version = version
 		catalogs = append(catalogs, versionedCodexCatalog{Version: version, Models: bundled})
@@ -398,6 +465,18 @@ func (m *Manager) runCodex(ctx context.Context, executable string, arguments []s
 	command.Stdout = output
 	command.Stderr = io.Discard
 	if err := command.Run(); err != nil || output.exceeded {
+		if m.traceProbe != nil {
+			stage := "catalog.parse"
+			if len(arguments) == 1 {
+				stage = "catalog.version"
+			} else if len(arguments) == 3 {
+				stage = "catalog.bundled"
+			}
+			if output.exceeded {
+				stage = "catalog.output_limit"
+			}
+			m.traceProbe(stage, executable, errors.Join(err, runCtx.Err()))
+		}
 		return nil, errCodexCatalogDisabled
 	}
 	return output.Bytes(), nil
@@ -689,7 +768,7 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 			return catalogChange{}, ErrPreconditionChanged
 		}
 		if !result.Record.Enabled {
-			return catalogChange{}, ErrCodexModelsUnavailable
+			return catalogChange{}, codexLaunchFailure(string(result.failure))
 		}
 	} else if profile.providerCatalog && !result.Record.Enabled {
 		return catalogChange{}, ErrValidationFailed

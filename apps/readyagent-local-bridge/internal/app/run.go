@@ -263,6 +263,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if config.Diagnostics != nil {
+		rpcConfig.Trace = config.Diagnostics.Trace
 		rpcConfig.DiagnosticsLatest = func(_ context.Context, targetID string) (any, error) {
 			return config.Diagnostics.Latest(targetID), nil
 		}
@@ -334,6 +335,9 @@ func configurationFailureCode(targetID string, err error) string {
 	case errors.Is(err, configuration.ErrRollbackFailed):
 		return prefix + "ROLLBACK_FAILED"
 	case errors.Is(err, configuration.ErrValidationFailed):
+		if reason := configuration.ValidationReason(err); reason != "" {
+			return prefix + reason
+		}
 		return prefix + "VALIDATION_FAILED"
 	case errors.Is(err, configuration.ErrPreconditionChanged):
 		return prefix + "PRECONDITION_CHANGED"
@@ -370,7 +374,12 @@ func launchErrorCode(targetID string, err error) string {
 		return prefix + "MODELS_NOT_CONFIGURED"
 	case errors.Is(err, configuration.ErrClaudeModelsEmpty):
 		return prefix + "NO_CLAUDE_MODELS"
-	case errors.Is(err, configuration.ErrClaudeModelsUnavailable), errors.Is(err, configuration.ErrCodexModelsUnavailable):
+	case errors.Is(err, configuration.ErrCodexModelsUnavailable):
+		if reason := configuration.ValidationReason(err); reason != "" {
+			return prefix + reason
+		}
+		return prefix + "MODEL_LIST_UNAVAILABLE"
+	case errors.Is(err, configuration.ErrClaudeModelsUnavailable):
 		return prefix + "MODEL_LIST_UNAVAILABLE"
 	case errors.Is(err, gatewaymodels.ErrAccessDenied):
 		return prefix + "MODEL_ACCESS_DENIED"

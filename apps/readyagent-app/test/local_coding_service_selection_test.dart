@@ -138,9 +138,11 @@ void main() {
   for (final status in [
     'retired-model',
     'no-match',
+    'list-forbidden',
     200,
     302,
     401,
+    403,
     404,
     429,
     500,
@@ -201,7 +203,7 @@ void main() {
                       ]
                     ]}));
                   } else {
-                    request.response.statusCode = 405;
+                    request.response.statusCode = status == 'list-forbidden' ? 403 : 405;
                   }
                   await request.response.close();
                   return;
@@ -231,7 +233,7 @@ void main() {
                   providerId: 'test',
                   store: store,
                   sessionFactory: factory);
-              if (status == 200 || status == 'retired-model') {
+              if (status == 200 || status == 500 || status == 'retired-model') {
                 expect(await result, store.provider.name);
                 final saved = factory.session.saved!;
                 expect(saved['url'], base);
@@ -256,10 +258,20 @@ void main() {
                     throwsA(isA<LocalCodingServiceSelectionException>().having(
                         (e) => e.message,
                         'reason',
-                        isNot(contains('fixture-key')))));
+                        isNot(contains('fixture-key'))).having(
+                        (e) => e.diagnosticCode, 'diagnostic code',
+                        switch (status) {
+                          'wrong-protocol' => 'LCT-CLAUDE_DESKTOP-GATEWAY-PROTOCOL_MISMATCH',
+                          'no-match' => 'LCT-CLAUDE_DESKTOP-CONFIG-NO_CLAUDE_MODELS',
+                          'list-forbidden' => 'LCT-CLAUDE_DESKTOP-CONFIG-MODEL_ACCESS_DENIED',
+                          403 => 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_ACCESS_DENIED',
+                          404 => 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_NOT_FOUND',
+                          _ => null,
+                        })));
                 expect(factory.session.saved, isNull);
               }
-              expect(calls, ['/tenant/v1/models', if (status != 'no-match') '/tenant/v1/messages']);
+              expect(calls, ['/tenant/v1/models',
+                if (status != 'no-match' && status != 'list-forbidden') '/tenant/v1/messages']);
             }, _LoopbackHttp()));
   }
 }

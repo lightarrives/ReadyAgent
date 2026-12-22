@@ -85,6 +85,11 @@ func TestCodexOpenRefreshesActiveProviderOnce(t *testing.T) {
 			config := string(mustReadFile(t, f.codexPath))
 			ids = nil
 			f.manager.catalogPlanBudget = 50 * time.Millisecond
+			failure = gatewaymodels.ErrAccessDenied
+			_, _, denied := f.manager.PrepareCodexDesktop(context.Background(), f.installs[target].InstallationID)
+			if !errors.Is(denied, ErrCodexModelsUnavailable) || ValidationReason(denied) != "CATALOG_ACCESS_DENIED" {
+				t.Fatalf("lost permission failure: %v", denied)
+			}
 			for _, failure = range []error{nil, gatewaymodels.ErrUnavailable, gatewaymodels.ErrDiscoveryUnsupported, context.DeadlineExceeded} {
 				open("cached", 1)
 				if string(mustReadFile(t, path)) != saved || string(mustReadFile(t, f.codexPath)) != config {

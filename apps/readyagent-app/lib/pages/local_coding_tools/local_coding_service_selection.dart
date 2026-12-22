@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
 import 'dart:convert';
 
@@ -7,6 +8,7 @@ import 'package:readyagent_client/pages/model_service/models/ai_provider_config.
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/pending_cli_switch.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_trace.dart';
 import 'package:readyagent_client/pages/model_service/models/ai_endpoint_type.dart';
 import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
 import 'package:readyagent_client/pages/model_service/services/model_modality_classifier.dart';
@@ -14,8 +16,9 @@ import 'package:readyagent_client/pages/model_service/services/model_service_sto
 import 'package:readyagent_client/pages/model_service/services/provider_model_fetcher.dart';
 
 class LocalCodingServiceSelectionException implements Exception {
-  const LocalCodingServiceSelectionException(this.message);
+  const LocalCodingServiceSelectionException(this.message, {this.diagnosticCode});
   final String message;
+  final String? diagnosticCode;
 }
 
 bool localCodingServiceAvailable(
@@ -141,8 +144,9 @@ Future<String> prepareLocalCodingService({
           classifyModelId(m.modelId) == ModelModality.text)
       .toList();
   if (models.isEmpty) {
-    throw const LocalCodingServiceSelectionException(
-        '该服务没有已启用的文本模型，请先在模型服务中配置');
+    throw LocalCodingServiceSelectionException(
+        '该服务没有已启用的文本模型',
+        diagnosticCode: 'LCT-${vendor.desktopTarget.id.toUpperCase()}-CONFIG-MODELS_NOT_CONFIGURED');
   }
   final apiKey = await store.getApiKey(providerId);
   if (apiKey == null || apiKey.trim().isEmpty) {
@@ -190,9 +194,11 @@ Future<String> prepareLocalCodingService({
     // A saved provider can still list retired models. On an automatic choice
     // prefer the same family, restricted to models the user already enabled.
     var desktopModels = localCodingDesktopModels(vendor, provider, model.modelId);
-    final discover = selection == null && (claude
-        ? claudeModels.isNotEmpty : provider.catalogId == 'beebridge');
+    // Codex discovery is performed by the Bridge with the active credential
+    // and the Responses base URL. Do not preflight it via Anthropic.
+    final discover = selection == null && claude && claudeModels.isNotEmpty;
     if (discover) {
+      LocalCodingTrace.current?.step('provider.models');
       final result = await const ProviderModelFetcher().fetch(
         endpointType: AiEndpointType.anthropicMessages,
         baseUrl: url,
@@ -200,12 +206,20 @@ Future<String> prepareLocalCodingService({
         customHeaders: {'Authorization': 'Bearer $apiKey'},
       ).timeout(const Duration(seconds: 4),
           onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
+      LocalCodingTrace.current?.step(result.ok ? 'models.ok' : 'models.${result.statusCode ?? "unavailable"}');
+      if (result.statusCode == 401 || result.statusCode == 403) {
+        throw LocalCodingServiceSelectionException(
+            '${provider.name} API Key 无效或无权读取模型（HTTP ${result.statusCode}）',
+            diagnosticCode: result.statusCode == 403
+                ? 'LCT-CLAUDE_DESKTOP-CONFIG-MODEL_ACCESS_DENIED' : null);
+      }
       if (result.ok) {
         final visible = result.models.map((m) => m.modelId).toSet();
         final available = candidates.where((m) => visible.contains(m.modelId));
         if (available.isEmpty) {
           throw LocalCodingServiceSelectionException(
-              '${provider.name} 当前密钥无法使用已启用的 ${claude ? 'Claude ' : ''}模型，请在「模型服务」刷新模型列表后重新选择');
+              '${provider.name} 当前密钥无法使用已启用的 Claude 模型',
+              diagnosticCode: 'LCT-CLAUDE_DESKTOP-CONFIG-NO_CLAUDE_MODELS');
         }
         if (!visible.contains(model.modelId)) {
           final family = RegExp(r'claude-(haiku|sonnet|opus|fable)', caseSensitive: false)
@@ -218,9 +232,10 @@ Future<String> prepareLocalCodingService({
     }
     final selected = model;
     if (probe) {
+      LocalCodingTrace.current?.step('provider.messages');
       await _checkMessages(provider.name, url, model.modelId, apiKey);
     }
-    if (probe || discover) {
+    {
       final current = (await store.loadProviders())
           .where((p) => p.id == providerId)
           .firstOrNull;
@@ -242,7 +257,14 @@ Future<String> prepareLocalCodingService({
         throw const LocalCodingServiceSelectionException('服务配置已变化，请重新检测');
       }
     }
-    final saved = await session.byokSettings(
+    // A save rotates the profile revision. Reuse the current revision only
+    // after the keychain confirms that the key and all public settings match.
+    final currentKey = await session.byokSettings(target: vendor.cliTarget, apiKey: apiKey);
+    final unchanged = currentKey['key_matches'] == true &&
+        currentKey['base_url'] == url && currentKey['model'] == model.modelId &&
+        currentKey['profile_version'] == previous['profile_version'] &&
+        listEquals(currentKey['desktop_models'] as List?, desktopModels);
+    final saved = unchanged ? currentKey : await session.byokSettings(
         target: vendor.cliTarget,
         save: true,
         baseUrl: url,
@@ -272,8 +294,10 @@ Future<void> _checkMessages(
     followRedirects: false,
     validateStatus: (_) => true,
   ));
-  Never fail(String reason) =>
-      throw LocalCodingServiceSelectionException('$name · $reason，未切换服务');
+  Never fail(String reason, {String? diagnosticCode}) =>
+      throw LocalCodingServiceSelectionException('$name · $reason，未切换服务',
+          diagnosticCode: diagnosticCode);
+  const mismatch = 'LCT-CLAUDE_DESKTOP-GATEWAY-PROTOCOL_MISMATCH';
   try {
     final response = await dio.post<String>(
       '$base/v1/messages',
@@ -290,6 +314,7 @@ Future<void> _checkMessages(
       },
     ).timeout(timeout);
     final code = response.statusCode;
+    LocalCodingTrace.current?.step('messages.$code');
     switch (code) {
       case 200:
         final body = jsonDecode(response.data ?? '');
@@ -298,29 +323,36 @@ Future<void> _checkMessages(
             body['content'] is List) {
           return;
         }
-        fail('返回格式不符合 Anthropic Messages 协议');
+        fail('返回格式不符合 Anthropic Messages 协议', diagnosticCode: mismatch);
       case 401:
+        fail('API Key 身份验证失败（HTTP 401）');
       case 403:
-        fail('API Key 无效或无权使用 $model（HTTP $code）');
+        fail('无权使用 $model（HTTP 403）',
+            diagnosticCode: 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_ACCESS_DENIED');
       case 402:
         fail('请检查账户余额或额度（HTTP 402）');
       case 404:
+        fail('找不到 /v1/messages 接口或模型 $model（HTTP 404）',
+            diagnosticCode: 'LCT-CLAUDE_DESKTOP-GATEWAY-MODEL_NOT_FOUND');
       case 405:
         fail('找不到 /v1/messages 接口或模型 $model（HTTP $code）');
       case 429:
         fail('请求受限，请检查额度或稍后重试');
       default:
+        if (code != null && code >= 500 && code < 600) return;
         fail('Claude 接口检测失败（HTTP $code），请检查服务地址和模型 $model');
     }
   } on FormatException {
-    fail('未返回有效的 Anthropic Messages 数据，请检查 API 地址');
+    fail('未返回有效的 Anthropic Messages 数据，请检查 API 地址', diagnosticCode: mismatch);
   } on TimeoutException {
-    fail('Claude 接口检测超时，请稍后重试');
+    // A temporary outage is reported by post-write verification. Never
+    // interpret a timeout as a successful connectivity check.
+    return;
   } on DioException catch (e) {
     if (e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout ||
         e.type == DioExceptionType.sendTimeout) {
-      fail('Claude 接口检测超时，请稍后重试');
+      return;
     }
     fail('无法连接 Claude 接口，请检查网络和 API 地址');
   } finally {

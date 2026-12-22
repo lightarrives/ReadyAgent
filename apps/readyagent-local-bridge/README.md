@@ -2,6 +2,21 @@
 
 F31 本地编程工具的确定性桌面伴生二进制。当前已实现 macOS 上的严格 stdio JSON-RPC、Codex CLI / Claude Code CLI 只读发现、设备身份与 Keychain 授权保存、短期凭据 helper、隔离配置、项目 bookmark、单次启动 ticket、原生 Terminal consumer，以及由 readyagent-app Xcode build phase 生成的 app-like nested helper 打包。
 
+## 本地开发工具故障排查
+
+切换服务时，先确认失败阶段。若只在连接检测时报错，配置可能已经生效。若写入后回读或本机探测失败，检查错误码和回滚结果，再决定是否重新切换。
+
+诊断文件放在当前用户目录，升级客户端时可以保留。macOS 和 Windows 沿用同一相对路径。
+
+- macOS 用 Finder 的「前往文件夹」打开 `~/Library/Application Support/com.lightarrives.readyagent/local-coding-tools/state/errors`。
+- Windows 用资源管理器地址栏打开 `%USERPROFILE%\Library\Application Support\com.lightarrives.readyagent\local-coding-tools\state\errors`。
+
+按故障时间找到 `client-*.json` 和 `bridge-*.json`。同一轮操作可以通过 `operationId` 关联。后台检测可能只有 Bridge 记录，开始通信前的错误可能只有客户端记录。上一级 `diagnostics.json` 用于界面读取各工具最近发生的问题，成功后可能清除。
+
+客户端记录本轮操作步骤和可用的异常栈位置。Bridge 记录阶段、错误码及可取得的工具版本、来源、脱敏路径、文件和父目录模式、探测失败信息及调用栈。Windows 文件模式不代表完整 ACL。诊断历史不写请求参数、原始响应、命令输出或密钥。分享前请核对记录，仅发送本次故障对应的文件。
+
+两类历史各保留最近 16 份，单份上限分别为 24 KiB 和 64 KiB，总计约 1.38 MiB。常规成功操作不生成历史文件，同一工具连续重复的相同检测错误 30 分钟内只记一次。
+
 ## 当前安全边界
 
 - 不监听端口，不常驻后台；

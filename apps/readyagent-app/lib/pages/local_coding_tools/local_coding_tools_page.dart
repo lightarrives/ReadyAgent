@@ -7,6 +7,7 @@ import '../../onboarding/usage_guide_button.dart';
 import 'package:readyagent_client/onboarding/task_guide_target.dart';
 import 'package:readyagent_client/config/app_config.dart';
 import 'local_coding_service_selection.dart';
+import 'local_coding_failure_dialog.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/workbuddy_service.dart';
 import 'package:readyagent_client/pages/model_service/providers/model_service_providers.dart';
 import 'package:readyagent_client/pages/model_service/widgets/add_provider_dialog.dart';
@@ -30,6 +31,7 @@ import 'package:readyagent_client/config/color_config.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/providers/local_coding_tools_provider.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_bridge_client.dart';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_trace.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 import 'package:readyagent_ui/widgets/ui_content_dialog.dart';
 import 'package:readyagent_ui/widgets/ui_dialog.dart';
@@ -70,7 +72,7 @@ class LocalCodingToolsPage extends ConsumerStatefulWidget {
 
 Future<bool> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
     {LocalCodingVendor? only, bool desktopPreviouslyInstalled = false,
-    bool restoreHost = true}) async {
+    bool restoreHost = true, bool restoreCli = true}) async {
   var ok = true;
   final managed = await LocalCodingToolsNotifier.installedPairs();
   for (final vendor in only == null ? LocalCodingVendor.profileVendors : [only]) {
@@ -83,7 +85,7 @@ Future<bool> _restoreDetectedTools(WidgetRef ref, LocalCodingToolsPageData data,
     final desktopMissing = desktop.uiState == LocalCodingToolUiState.notInstalled ||
         desktop.uiState == LocalCodingToolUiState.repairable;
     final restore = (desktop.installedVersion.isNotEmpty || managed.contains(vendor) ||
-        desktopPreviouslyInstalled) && (desktopMissing || cliMissing);
+        desktopPreviouslyInstalled) && (desktopMissing || (restoreCli && cliMissing));
     try {
       if (restore && cli != null && !cli.resultUnreadable) {
         await ref.read(ensureEmployeeToolsProvider)(vendor.name);
@@ -1064,6 +1066,9 @@ class _CardFacts {
         }
         return const _Fact('无法连接', _DotColor.error);
       case _RowState.unsupported:
+        if (_installedRows.any((row) => row.tool.errorCode.endsWith('-DETECT-BUNDLED_LAUNCHER'))) {
+          return const _Fact('CLI 指向桌面端', _DotColor.warning);
+        }
         if (_installedRows.any((row) => row.tool.errorCode.endsWith('-DETECT-UNTRUSTED_PATH'))) {
           return const _Fact('安装路径未通过校验', _DotColor.warning);
         }
@@ -1646,6 +1651,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     final status = cli == null ? '未检测' : switch (cli.state) {
       _RowState.processing => '处理中',
       _RowState.notInstalled => '未安装',
+      _RowState.unsupported when cli.tool.errorCode.endsWith('-DETECT-BUNDLED_LAUNCHER') =>
+        '指向桌面端',
       _RowState.unsupported when cli.tool.errorCode.endsWith('-DETECT-UNTRUSTED_PATH') =>
         '安装路径未通过校验',
       _RowState.unsupported => cli.tool.resultUnreadable ? '检测异常' : '暂不支持',
@@ -1702,7 +1709,94 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       ? 'Codex（ChatGPT）'
       : vendor.displayName;
 
-  Future<void> _openApp(BuildContext context, LocalCodingTarget target) async {
+  String _currentServiceName() {
+    final label = _CardFacts(rows: rows, cardState: widget.cardState).service().value;
+    if (!label.startsWith('自定义模型 API')) return label;
+    final catalog = ref.read(modelCatalogProvider).value;
+    final revision = snapshot.expectedProfileVersions[vendor.cliTarget] ?? '';
+    final info = ref.read(_toolServiceInfoProvider(
+        (vendor: vendor, revision: revision, factory: widget.apiSettingsSessionFactory))).value;
+    if (info == null || catalog == null) return label;
+    return matchLocalCodingModelProvider(vendor, revision, info, catalog,
+        ref.read(modelProvidersProvider).value ?? const [])?.name ?? label;
+  }
+
+  void _reportToolFailure(Object? error, String provider, StackTrace stack,
+      {bool opening = false, bool verifiedWrite = false, bool restoring = false}) {
+    final trace = LocalCodingTrace.current;
+    final code = switch (error) {
+      LocalCodingToolsException e => e.code,
+      LocalCodingBridgeException e => e.code,
+      _ => opening ? 'open_failed' : verifiedWrite ? 'verify_failed' : 'switch_failed',
+    };
+    trace?.fail(code, stack);
+    final reason = code.split('-').last;
+    final message = error == null ? '切换未完成，请稍后重试' : _userMessage(error);
+    final actionable = const {
+      'TOKEN_EXPIRED', 'QUOTA_EXHAUSTED', 'TARGET_IN_USE',
+      'CATALOG_FETCH_TIMEOUT',
+      'FILE_IN_USE', 'COMPONENT_IN_USE', 'BUSY', 'AUTHORIZATION_TIMEOUT',
+      'SYSTEM_CANCELLED', 'AUTHORIZATION_CANCELLED', 'CANCELLED',
+      'QUIT_FAILED', 'VERSION_TOO_OLD', 'shared_config_too_old',
+    }.contains(reason);
+    if (trace == null || actionable || !LocalCodingVendor.profileVendors.contains(vendor)) {
+      BotToast.showText(text: verifiedWrite ? '已切换至$provider，连接检测未通过。$message' : message);
+      return;
+    }
+    final stage = switch (reason) {
+      'MODEL_ACCESS_DENIED' || 'CATALOG_ACCESS_DENIED' || 'MODEL_DENIED' => '校验模型权限',
+      'NO_CLAUDE_MODELS' || 'CATALOG_NO_MODELS' || 'MODELS_NOT_CONFIGURED' ||
+      'CATALOG_NOT_CONFIGURED' || 'INVALID_MODELS' || 'MODEL_NOT_FOUND' => '匹配可用模型',
+      'CATALOG_PARSE_FAILED' || 'CATALOG_INVALID' || 'CATALOG_TOO_LARGE' ||
+      'CATALOG_RESPONSE_INVALID' => '校验模型列表',
+      'CATALOG_DISCOVERY_FAILED' || 'CATALOG_RUNTIME_UNAVAILABLE' ||
+      'UNTRUSTED_PATH' || 'BUNDLED_LAUNCHER' || 'INSTALLATION_CHANGED' => '检测安装路径',
+      'CATALOG_BUNDLED_FAILED' => '读取内置模型列表',
+      'READBACK_FAILED' || 'CODEX_PROBE_FAILED' || 'VALIDATION_FAILED' => '校验本地配置',
+      'PARSE_FAILED' => '读取本地配置',
+      'ROLLBACK_FAILED' => '恢复原配置',
+      'UNSAFE_PATH' => '校验配置目录',
+      'PROTOCOL_MISMATCH' => '校验模型服务响应',
+      _ when reason.startsWith('CATALOG_') || reason == 'MODEL_LIST_UNAVAILABLE' => '获取模型列表',
+      _ when code.contains('-INSTALL-') => '安装组件',
+      _ when verifiedWrite => '检测服务连接',
+      _ when restoring => '恢复官方配置',
+      _ when opening => '打开桌面端',
+      _ => '写入本地配置',
+    };
+    final app = vendor.displayName;
+    final description = switch(reason) {
+      'MODEL_ACCESS_DENIED' || 'CATALOG_ACCESS_DENIED' =>
+        '模型服务拒绝了访问请求，需要核实当前密钥的授权范围。',
+      'MODEL_DENIED' => '当前模型不可用，可能未开放访问权限或已下架。',
+      'NO_CLAUDE_MODELS' || 'CATALOG_NO_MODELS' || 'MODELS_NOT_CONFIGURED' ||
+      'CATALOG_NOT_CONFIGURED' => '当前服务没有与 $app 匹配的可用模型。',
+      'MODEL_NOT_FOUND' => '模型服务未找到请求的接口或模型（HTTP 404）。',
+      'CATALOG_PARSE_FAILED' => 'Codex 无法加载新的模型列表，原有配置已保留。',
+      'CATALOG_RESPONSE_INVALID' => '模型服务返回的列表格式异常，$app 无法读取。',
+      'WRITE_FAILED' || 'CONFIG_WRITE_FAILED' => '$app 无法写入模型服务配置。',
+      'UNTRUSTED_PATH' || 'BUNDLED_LAUNCHER' => '$app 的安装路径未通过校验。',
+      'UNSAFE_PATH' => '配置目录的权限或链接未通过安全校验。',
+      'VALIDATION_FAILED' => '$app 的本地配置未通过校验。',
+      'ROLLBACK_FAILED' => '配置写入失败，原有配置也未能恢复。',
+      'READBACK_FAILED' => '写入后未能读回预期的配置。',
+      'UNREACHABLE' => '无法连接当前模型服务，请检查 API 地址和网络。',
+      _ => message,
+    };
+    // The action may finish while the user is reading the dialog. Keep the
+    // original trace, not another vendor's most recent diagnostic.
+    unawaited(showDialog<void>(context: context, builder: (_) => LocalCodingFailureDialog(
+      title: opening ? '$app 桌面端打开失败' : restoring ? '$app 官方配置恢复失败' :
+          verifiedWrite ? '$app 服务连接检测失败' : '$app 模型服务切换失败',
+      message: verifiedWrite ? '已切换至$provider。$description' : description,
+      provider: provider, stage: stage, code: code, trace: trace,
+    )));
+  }
+
+  Future<void> _openApp(BuildContext context, LocalCodingTarget target) =>
+      LocalCodingTrace.run('open', vendor.name, () => _openDesktop(context, target));
+
+  Future<void> _openDesktop(BuildContext context, LocalCodingTarget target) async {
     if (_openingDesktop) return;
     setState(() {
       _openingDesktop = true;
@@ -1712,7 +1806,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       if (!await _upgradeBeforeAction(context, ref, vendor) || !context.mounted) return;
       final data = ref.read(localCodingToolsProvider).value;
       if (data == null || !await _restoreDetectedTools(ref, data, only: vendor,
-          desktopPreviouslyInstalled: true)) {
+          desktopPreviouslyInstalled: true, restoreCli: false)) {
         return;
       }
       while (context.mounted) {
@@ -1737,16 +1831,15 @@ class _CardBodyState extends ConsumerState<_CardBody> {
           return;
         } on LocalCodingToolsException catch (error) {
           if (!context.mounted) return;
-          if (!error.code.startsWith('LCT-CLAUDE_DESKTOP-LAUNCH-') ||
-              !{'NO_CLAUDE_MODELS', 'MODEL_LIST_UNAVAILABLE', 'MODEL_ACCESS_DENIED', 'MODEL_SETUP_CHANGED', 'MODELS_NOT_CONFIGURED'}
-                  .contains(error.code.split('-').last)) {
+          if (error.code != 'LCT-CLAUDE_DESKTOP-LAUNCH-MODEL_LIST_UNAVAILABLE') {
             rethrow;
           }
+          LocalCodingTrace.current?.fail(error.code, StackTrace.current);
           if (!await _showClaudeLaunchIssue(context, error)) return;
         }
       }
-    } catch (error) {
-      if (context.mounted) BotToast.showText(text: _userMessage(error));
+    } catch (error, stack) {
+      if (context.mounted) _reportToolFailure(error, _currentServiceName(), stack, opening: true);
     } finally {
       if (mounted) setState(() => _openingDesktop = false);
     }
@@ -1760,7 +1853,6 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         (vendor: vendor, revision: revision, factory: widget.apiSettingsSessionFactory))).value;
     final current = catalog != null && info != null
         ? matchLocalCodingModelProvider(vendor, revision, info, catalog, providers) : null;
-    final retryable = error.code.endsWith('MODEL_LIST_UNAVAILABLE');
     final action = await showDialog<String>(
       context: context,
       builder: (dialog) => UiContentDialog(
@@ -1787,7 +1879,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
               TextButton(onPressed: () => Navigator.pop(dialog, 'manage'),
                 child: Text(current?.catalogId == 'beebridge' ? '管理蜂桥连接' : '管理模型服务')),
-              if (retryable) FilledButton(onPressed: () => Navigator.pop(dialog, 'retry'), child: const Text('重试')),
+              FilledButton(onPressed: () => Navigator.pop(dialog, 'retry'), child: const Text('重试')),
             ]),
           ]),
         ),
@@ -1865,7 +1957,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     await _duringServiceSwitch(() async {
       final error = await notifier.restoreTargets(targets);
       if (!mounted) return;
-      if (error != null) BotToast.showText(text: _userMessage(error));
+      if (error != null) _reportToolFailure(error, '官方服务', StackTrace.current, restoring: true);
       final restored = error == null &&
           ref.read(localCodingToolsProvider).value?.batchFor(vendor)?.allSucceeded == true;
       if (restored) {
@@ -1882,7 +1974,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     if (loading.state.contains(switchingVendor)) return;
     loading.state = {...loading.state, switchingVendor};
     try {
-      await ModelServiceUsage.change('engine:${switchingVendor.name}', action);
+      await LocalCodingTrace.run('switch', switchingVendor.name,
+          () => ModelServiceUsage.change('engine:${switchingVendor.name}', action));
     } on ModelServiceBusy catch (error) {
       BotToast.showText(text: error.message);
     } finally {
@@ -1974,11 +2067,14 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       }
     } else if (value.startsWith('provider:')) {
       final notifier = ref.read(localCodingToolsProvider.notifier);
+      final providerId = value.substring('provider:'.length);
+      final providerName = _selectedProviderName(ref, providerId);
+      if (providerName == null) return;
       await _duringServiceSwitch(() async {
       try {
         var latest = await notifier.inspectForToolAction();
         if (!mounted || !await _restoreDetectedTools(ref, latest, only: vendor,
-            restoreHost: false) || !mounted) {
+            restoreHost: false, restoreCli: false) || !mounted) {
           return;
         }
         latest = ref.read(localCodingToolsProvider).requireValue;
@@ -1987,9 +2083,28 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             if (latest.snapshot.hasTarget(target))
               _VendorCard._rowView(latest, target, latest.batchFor(vendor)),
         ].where((r) => r.installed).toList();
+        // An independent broken CLI is repaired on detection, outside of
+        // desktop switching. Never execute or adopt an untrusted launcher.
+        if (installed.any((r) => r.target.isDesktop && r.tool.supportsEnable)) {
+          installed.removeWhere((r) => r.target.isCli &&
+              !r.config.policyConflict && !r.config.pathUnsafe &&
+              !r.tool.versionTooOld &&
+              (r.tool.uiState == LocalCodingToolUiState.unsupported ||
+                  r.tool.uiState == LocalCodingToolUiState.repairable));
+        }
         final blocked = installed.where((r) => r.config.pathUnsafe || r.state == _RowState.unsupported ||
             !(r.tool.supportsEnable || r.tool.canUpgrade || r.tool.canAdopt));
         if (blocked.isNotEmpty) {
+          final row = blocked.first;
+          final code = row.config.pathUnsafe
+              ? 'LCT-${row.target.id.toUpperCase()}-CONFIG-UNSAFE_PATH'
+              : row.tool.errorCode;
+          if (row.config.pathUnsafe || code.endsWith('-UNTRUSTED_PATH') ||
+              code.endsWith('-BUNDLED_LAUNCHER')) {
+            _reportToolFailure(LocalCodingToolsException(code, _rowHint(row) ?? '路径校验失败'),
+                providerName, StackTrace.current);
+            return;
+          }
           BotToast.showText(text: _rowHint(blocked.first) ?? '${localCodingTargetName(blocked.first.target)} 暂不支持切换模型服务');
           return;
         }
@@ -2008,15 +2123,13 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         }
         final plans = {for (final r in configurable)
           r.target: notifier.connectPlanFor(r.target, forceConfig: true)};
-        final providerId = value.substring('provider:'.length);
+        LocalCodingTrace.current?.step('prepare_provider');
         if (plans.values.any((p) => p.changesProgram)) {
           final updates = [
             for (final row in configurable)
               if (plans[row.target]!.changesProgram && row.tool.upgradeVersion.isNotEmpty)
                 row.tool,
           ];
-          final providerName = _selectedProviderName(ref, providerId);
-          if (providerName == null) return;
           final ok = await showDialog<bool>(context: context,
               builder: (_) => updates.isEmpty
                   ? _ConnectConfirmDialog(vendor: vendor, plans: plans)
@@ -2054,20 +2167,31 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         if (!mounted) return;
         ref.invalidate(_toolServiceInfoProvider);
         final batch = ref.read(localCodingToolsProvider).value?.batchFor(vendor);
-        if (error != null) {
-          BotToast.showText(text: _userMessage(error));
-        } else if (batch?.allSucceeded != true) {
-          BotToast.showText(text: '切换未完成，请稍后重试');
-        }
         final verificationFailed = configurable.any((row) {
           final compound = ref.read(localCodingToolsProvider).value?.compoundFor(row.target);
           return compound?.failed == true && compound?.phase == LocalCodingCompoundPhase.verify;
         });
+        final onlyVerificationFailed = verificationFailed && configurable.every((row) {
+          final item = batch?.itemFor(row.target);
+          final compound = ref.read(localCodingToolsProvider).value?.compoundFor(row.target);
+          return item?.status == LocalCodingBatchItemStatus.succeeded ||
+              (compound?.failed == true && compound?.phase == LocalCodingCompoundPhase.verify);
+        });
+        if (error != null || batch?.allSucceeded != true) {
+          if (batch?.items.values.any((item) => item.status == LocalCodingBatchItemStatus.cancelled) != true) {
+            _reportToolFailure(error, name, StackTrace.current, verifiedWrite: onlyVerificationFailed);
+          }
+        }
         if (!verificationFailed) notifier.dismissBatch(vendor);
-      } on LocalCodingServiceSelectionException catch (error) {
+      } on LocalCodingServiceSelectionException catch (error, stack) {
+        if (error.diagnosticCode case final code?) {
+          if (mounted) _reportToolFailure(LocalCodingToolsException(code, error.message), providerName, stack);
+          return;
+        }
+        LocalCodingTrace.current?.fail('provider_selection', stack);
         if (mounted) BotToast.showText(text: error.message);
-      } catch (_) {
-        if (mounted) BotToast.showText(text: '切换失败，请检查模型服务和本地配置目录权限后重试');
+      } catch (error, stack) {
+        if (mounted) _reportToolFailure(error, providerName, stack);
       }
       });
     }
@@ -2209,6 +2333,9 @@ String? _rowHint(_RowView row) {
       final version = row.tool.hostComponent?.version ?? '';
       return '$name 需要补装 Claude Code 运行组件${version.isEmpty ? '' : '（$version）'}。';
     case _RowState.unsupported:
+      if (row.tool.errorCode.endsWith('-DETECT-BUNDLED_LAUNCHER')) {
+        return _bundledLauncherHint;
+      }
       if (row.tool.resultUnreadable) {
         return '$name 检测异常：ReadyAgent 没能读懂这一项的检测结果，点击「查看原因」了解详情；不影响你在终端或应用里照常使用。';
       }
@@ -4892,6 +5019,9 @@ class _ErrorState extends StatelessWidget {
   }
 }
 
+const _bundledLauncherHint =
+    'codex 命令指向桌面端内置脚本，未找到可用的独立 Codex CLI。请检查独立 CLI 的安装和 PATH 顺序后重新检测。';
+
 class _UnsupportedReasonDialog extends StatelessWidget {
   const _UnsupportedReasonDialog({
     required this.rawCode,
@@ -4952,6 +5082,8 @@ class _UnsupportedReasonDialog extends StatelessWidget {
 
   static String _explanationFor(String code, String openLabel) {
     switch (code) {
+      case 'DETECT-BUNDLED_LAUNCHER':
+        return _bundledLauncherHint;
       case 'DETECT-UNTRUSTED_PATH':
         return 'ReadyAgent 只接入来自官方发布渠道的安装。当前安装所在位置或签名无法通过来源校验，为了不覆盖你可能自行编译或替换过的程序，ReadyAgent 不做任何改动。';
       case 'DETECT-VERSION_UNKNOWN':

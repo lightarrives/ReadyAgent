@@ -194,6 +194,14 @@ var claudeRegionKeys = []string{"apiKeyHelper", "env.ANTHROPIC_BASE_URL", "env.A
 // claudeRegionKeysModel is the schema 2 region.
 var claudeRegionKeysModel = []string{"apiKeyHelper", "model", "env.ANTHROPIC_BASE_URL", "env.ANTHROPIC_AUTH_TOKEN", "env.ANTHROPIC_API_KEY"}
 
+// DiagnosticPath returns a local-only path for permission inspection.
+func (m *Manager) DiagnosticPath(targetID string) string {
+	if !validTarget(targetID) {
+		return ""
+	}
+	return m.globalConfigPath(targetID)
+}
+
 func (m *Manager) globalConfigPath(targetID string) string {
 	switch globalFamily(targetID) {
 	case familyCodex:
@@ -887,7 +895,10 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		catalogBefore := fileSnapshot{}
 		if globalFamily(targetID) == familyCodex && profile.providerCatalog &&
 			(prebuiltCatalog == nil || !prebuiltCatalog.Record.Enabled) {
-			return Plan{}, ErrValidationFailed
+			if prebuiltCatalog != nil && prebuiltCatalog.failure != "" {
+				return Plan{}, prebuiltCatalog.failure
+			}
+			return Plan{}, validationFailure("CATALOG_NOT_CONFIGURED")
 		}
 		if globalFamily(targetID) == familyCodex && m.codexCatalogEnabledFeature() {
 			result := codexCatalogResult{}
@@ -1104,26 +1115,36 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (st
 			}
 			catalogApplied = snapshotForContent(plan.CodexCatalog.Content, 0o600)
 		}
-		rollbackCatalog := func() {
+		rollbackCatalog := func() error {
 			if catalogApplied.Exists {
-				_ = m.restoreSnapshotCAS(m.codexCatalogPath(), catalogApplied, plan.CatalogBefore)
+				return m.restoreSnapshotCAS(m.codexCatalogPath(), catalogApplied, plan.CatalogBefore)
 			}
+			return nil
 		}
 		if err := m.atomicWriteCAS(plan.ConfigPath, plan.Desired, fileModeOr(plan.ConfigBefore, 0o600), plan.ConfigBefore); err != nil {
-			rollbackCatalog()
+			if rollbackCatalog() != nil {
+				return Status{}, errors.Join(err, ErrRollbackFailed)
+			}
 			return Status{}, err
 		}
 		written, err := m.snapshot(plan.ConfigPath, false)
 		if err != nil || !written.Exists || !bytes.Equal(written.Bytes, plan.Desired) {
-			_ = m.restoreSnapshotCAS(plan.ConfigPath, snapshotForContent(plan.Desired, fileModeOr(plan.ConfigBefore, 0o600)), plan.ConfigBefore)
-			rollbackCatalog()
-			return Status{}, ErrValidationFailed
+			rollbackErr := m.restoreSnapshotCAS(plan.ConfigPath, snapshotForContent(plan.Desired, fileModeOr(plan.ConfigBefore, 0o600)), plan.ConfigBefore)
+			if rollbackCatalog() != nil || rollbackErr != nil {
+				return Status{}, errors.Join(ErrValidationFailed, ErrRollbackFailed)
+			}
+			return Status{}, validationFailure("READBACK_FAILED")
 		}
 		if err := m.probeGlobal(ctx, installation); err != nil {
 			if rollbackErr := m.restoreSnapshotCAS(plan.ConfigPath, written, plan.ConfigBefore); rollbackErr != nil {
 				return Status{}, errors.Join(ErrValidationFailed, ErrRollbackFailed)
 			}
-			rollbackCatalog()
+			if rollbackCatalog() != nil {
+				return Status{}, errors.Join(ErrValidationFailed, ErrRollbackFailed)
+			}
+			if globalFamily(targetID) == familyCodex {
+				return Status{}, validationFailure("CODEX_PROBE_FAILED")
+			}
 			return Status{}, ErrValidationFailed
 		}
 		if plan.CodexCatalog != nil && plan.CodexCatalog.Content == nil && plan.CatalogBefore.Exists {

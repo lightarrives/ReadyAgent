@@ -189,13 +189,15 @@ func main() {
 		HomeDir: homeDir, GatewayURLs: gatewayURLs, Lookup: nodeLookup,
 	})
 	modelListClient := credential.NewSecureHTTPClient()
+	recorder := diagnostics.NewPersistentRecorder(bridgeVersion, nil, diagnostics.DefaultPath(homeDir))
+	detector.Observe = recorder.Installation
 	configurations, err := configuration.NewManager(configuration.ManagerConfig{
+		TraceProbe:         recorder.Probe,
 		HomeDir:            homeDir,
 		AllowEmptyProfiles: community != nil,
 		HelperExecutable:   helperExecutable,
 		NodeLookup:         nodeLookup,
-		// The Codex model catalog (contract §2.7.2 "模型选择"): every trusted
-		// Codex sharing ~/.codex/config.toml, and the relay group's model ids.
+		// Validate the shared catalog with the active CLI and desktop core.
 		CodexExecutables: func(ctx context.Context) ([]string, error) {
 			var paths []string
 			for _, target := range []string{configuration.TargetCodexCLI, configuration.TargetCodexDesktop} {
@@ -231,6 +233,7 @@ func main() {
 			if resolveErr != nil {
 				return configuration.Installation{}, configuration.ErrInstallationChanged
 			}
+			recorder.Installation(targetID, string(resolved.Source), resolved.RealPath, resolved.Version)
 			return configuration.Installation{
 				TargetID: resolved.TargetID, InstallationID: resolved.InstallationID,
 				Executable: resolved.RealPath, Version: resolved.Version,
@@ -325,7 +328,7 @@ func main() {
 	}
 	// Persistent so the failure an operation records survives into the next
 	// Bridge process the App starts to read it.
-	recorder := diagnostics.NewPersistentRecorder(bridgeVersion, nil, diagnostics.DefaultPath(homeDir))
+	recorder.ConfigPath = configurations.DiagnosticPath
 	operations := operation.NewRegistry(operation.WithObserver(recorder.Observe))
 	catalogKeys := catalog.PublicKeys
 	catalogPath := catalog.DefaultPath(homeDir)

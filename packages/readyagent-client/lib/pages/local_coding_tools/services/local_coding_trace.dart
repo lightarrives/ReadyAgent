@@ -1,0 +1,170 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+/// One UI action may use multiple short-lived Bridge processes. The operation
+/// id joins their private reports. Never put RPC payloads or error text here.
+class LocalCodingTrace {
+  LocalCodingTrace._(this.action, this.vendor, this._testDirectory);
+
+  final String action;
+  final String vendor;
+  final Directory? _testDirectory;
+  final String id = List.generate(
+      12, (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  static final _random = Random.secure();
+  static final _zoneKey = Object();
+  static LocalCodingTrace? get current =>
+      Zone.current[_zoneKey] as LocalCodingTrace?;
+  static final _safeLabel = RegExp(r'^[a-zA-Z0-9_.-]{1,80}$');
+  static final _safeVersion = RegExp(r'^\d+(\.\d+){1,4}([+-]\d+)?$');
+  static final _file = RegExp(r'^client-\d+-[a-f0-9]{24}\.json$');
+  final _steps = <String>[];
+  final _timer = Stopwatch()..start();
+  String? _app;
+  List<String>? _origin;
+  String? _failure;
+  DateTime? _failedAt;
+
+  static Future<void> run(
+      String action, String vendor, Future<void> Function() body,
+      {Directory? testDirectory}) async {
+    final trace = LocalCodingTrace._(action, vendor, testDirectory);
+    try {
+      await runZoned(body, zoneValues: {_zoneKey: trace});
+    } catch (e, stack) {
+      trace.fail('unhandled', stack);
+      rethrow;
+    } finally {
+      if (trace._failure != null) await trace._save();
+    }
+  }
+
+  void step(String name, {String? version}) {
+    if (version != null && _safeVersion.hasMatch(version)) _app = version;
+    if (!_safeLabel.hasMatch(name)) return;
+    if (_steps.isNotEmpty && _steps.last.endsWith(' $name')) return;
+    if (_steps.length == 96) _steps.removeAt(0);
+    _steps.add('${_timer.elapsedMilliseconds}ms $name');
+  }
+
+  void fail(String code, StackTrace stack) {
+    if (!_safeLabel.hasMatch(code)) code = 'unknown';
+    step(code);
+    _failure ??= code;
+    _failedAt ??= DateTime.now().toUtc();
+    // Keep source locations only. No file:// prefix, arguments or exception
+    // body, even for a malformed response from a provider.
+    _origin ??=
+        RegExp(r'[a-zA-Z0-9_]+\.dart:\d+(?::\d+)?|#[0-9]+\s+abs\s+[a-fA-F0-9]+')
+            .allMatches(stack.toString())
+            .take(48)
+            .map((m) => m[0]!)
+            .toList();
+  }
+
+  Directory? get _directory {
+    if (_testDirectory != null) return _testDirectory;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return null;
+    }
+    final home =
+        Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+    if (home == null || !Directory(home).isAbsolute) return null;
+    return Directory([
+      home,
+      'Library',
+      'Application Support',
+      'com.lightarrives.readyagent',
+      'local-coding-tools',
+      'state',
+      'errors'
+    ].join(Platform.pathSeparator));
+  }
+
+  Map<String, Object?> get _report => {
+        'time': _failedAt?.toIso8601String(),
+        'operationId': id,
+        'os': Platform.operatingSystem,
+        'app': _app,
+        'action': action,
+        'vendor': vendor,
+        'code': _failure,
+        'steps': _steps,
+        'stack': _origin,
+      };
+
+  /// The current action may still be unwinding when the dialog opens.
+  /// Use its in-memory report and only the Bridge records with the same id.
+  Future<List<int>> exportReport() async {
+    final reports = <Map<String, dynamic>>[];
+    final dir = _directory;
+    final bridgeFile = RegExp(r'^bridge-\d+-\d+\.json$');
+    if (dir != null &&
+        await FileSystemEntity.type(dir.path, followLinks: false) ==
+            FileSystemEntityType.directory) {
+      await for (final file in dir.list(followLinks: false)) {
+        if (file is! File || !bridgeFile.hasMatch(file.uri.pathSegments.last)) {
+          continue;
+        }
+        try {
+          if (await file.length() > 64 * 1024) continue;
+          final data = jsonDecode(await file.readAsString());
+          if (data is Map<String, dynamic> && data['operationId'] == id) {
+            reports.add(data);
+            if (reports.length == 16) break;
+          }
+        } on FormatException {
+          continue;
+        } on FileSystemException {
+          // A concurrent retention sweep can remove a record.
+          continue;
+        }
+      }
+    }
+    reports
+        .sort((a, b) => a['time'].toString().compareTo(b['time'].toString()));
+    return utf8.encode(const JsonEncoder.withIndent('  ').convert({
+      'client': _report,
+      'bridge': reports,
+    }));
+  }
+
+  Future<void> _save() async {
+    final dir = _directory;
+    if (dir == null) return;
+    try {
+      await dir.create(recursive: true);
+      if (await FileSystemEntity.type(dir.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return;
+      }
+      final now = _failedAt!;
+      final bytes =
+          utf8.encode(const JsonEncoder.withIndent('  ').convert(_report));
+      if (bytes.length > 24 * 1024) return;
+      final file = File.fromUri(
+          dir.uri.resolve('client-${now.microsecondsSinceEpoch}-$id.json'));
+      await file.create(exclusive: true);
+      if (Platform.isMacOS) {
+        final mode = await Process.run('/bin/chmod', ['600', file.path]);
+        if (mode.exitCode != 0) {
+          await file.delete();
+          return;
+        }
+      }
+      await file.writeAsBytes(bytes, flush: true);
+      final files = await dir
+          .list(followLinks: false)
+          .where((f) => f is File && _file.hasMatch(f.uri.pathSegments.last))
+          .toList();
+      files.sort((a, b) => b.path.compareTo(a.path));
+      for (final old in files.skip(16)) {
+        await old.delete();
+      }
+    } on IOException {
+      // Diagnostics must not mask the original failure.
+    }
+  }
+}

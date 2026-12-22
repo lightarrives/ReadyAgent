@@ -307,6 +307,37 @@ func mustSymlink(t *testing.T, target, link string) {
 	}
 }
 
+func TestCodexBundledLauncherIsExplainedWithoutExecutingIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS launcher")
+	}
+	d := NewMacOSDiscoverer(t.TempDir())
+	d.SystemCandidates = nil
+	wrapper := filepath.Join(d.UserApplicationsDir, "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex")
+	mustWriteExecutable(t, wrapper, "#!/bin/sh\nexit 1\n")
+	link := filepath.Join(d.HomeDir, ".local", "bin", "codex")
+	mustSymlink(t, wrapper, link)
+	d.LookPath = func(string) (string, error) { return link, nil }
+	detector, err := NewDetector(d.Discover, func(_ context.Context, _ string, c Candidate) (string, error) {
+		if c.RealPath == wrapper {
+			t.Fatal("executed private launcher")
+		}
+		return "0.177.3", nil
+	}, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := detector.Detect(context.Background(), TargetCodexCLI)
+	if err != nil || state.ErrorCode != "LCT-CODEX_CLI-DETECT-BUNDLED_LAUNCHER" || state.UIState != UIStateUnsupported {
+		t.Fatalf("wrong launcher diagnostic: %+v, %v", state, err)
+	}
+	standalone := filepath.Join(d.HomeDir, ".codex", "packages", "standalone", "0.177.3", "bin", "codex")
+	mustWriteExecutable(t, standalone, "stub")
+	if state, err = detector.Detect(context.Background(), TargetCodexCLI); err != nil || state.InstallSource != SourceOfficial || state.ErrorCode != "" {
+		t.Fatalf("trusted CLI blocked by wrapper: %+v, %v", state, err)
+	}
+}
+
 func TestDesktopBundledCodexDoesNotBlockStandaloneInstall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("macOS bundle layout")

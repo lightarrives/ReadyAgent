@@ -230,7 +230,8 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 		}
 	}
 	failure = gatewaymodels.ErrUnavailable
-	expect(ErrClaudeModelsUnavailable)
+	expect(nil)
+	assertModels(profile.Model, "claude-old")
 	failure = gatewaymodels.ErrDiscoveryUnsupported
 	expect(nil)
 	assertModels(profile.Model, "claude-old")
@@ -240,8 +241,13 @@ func TestRefreshClaudeDesktopModelsUsesLastSuccessfulCatalog(t *testing.T) {
 	failure = gatewaymodels.ErrUnavailable
 	expect(nil)
 	assertModels(profile.Model, "claude-new")
+	failure = gatewaymodels.ErrDiscoveryUnsupported
+	expect(nil)
+	assertModels(profile.Model, "claude-new")
 	failure = gatewaymodels.ErrAccessDenied
 	expect(gatewaymodels.ErrAccessDenied)
+	failure = gatewaymodels.ErrDiscoveryUnsupported
+	expect(ErrClaudeModelsUnavailable)
 	failure = nil
 	response = []string{}
 	expect(ErrClaudeModelsEmpty)
@@ -282,7 +288,7 @@ func TestClaudeRestartOnlyForNewlyAppliedModels(t *testing.T) {
 	check(nil, gatewaymodels.ErrUnavailable, "cached", nil)
 	check([]string{"claude-latest", "claude-new"}, nil, "added", nil)
 	check([]string{"claude-latest", "claude-new"}, nil, "", nil)
-	check(nil, gatewaymodels.ErrDiscoveryUnsupported, "", nil)
+	check(nil, gatewaymodels.ErrDiscoveryUnsupported, "cached", nil)
 	check(nil, gatewaymodels.ErrAccessDenied, "", gatewaymodels.ErrAccessDenied)
 	check(nil, nil, "", ErrClaudeModelsEmpty)
 	f.restore(t, target)
