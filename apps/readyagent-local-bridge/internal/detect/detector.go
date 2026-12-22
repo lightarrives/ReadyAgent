@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/catalog"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/claudecode"
@@ -109,6 +110,46 @@ type ResolvedInstallation struct {
 type DiscoverFunc func(context.Context, string) ([]Candidate, error)
 type ProbeFunc func(context.Context, string, Candidate) (string, error)
 
+type codexProbe struct {
+	path, version string
+	info          os.FileInfo
+	at            time.Time
+}
+
+// Only share successful standalone CLI probes within one short-lived bridge
+// session. Always rediscover installations and probe again at write/launch.
+func (d *Detector) RecentCodexVersion(path string) string {
+	last := d.lastCodex.Load()
+	if last == nil || last.path != path || time.Since(last.at) > 3*time.Second {
+		return ""
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !os.SameFile(last.info, info) || info.Mode() != last.info.Mode() ||
+		info.Size() != last.info.Size() || !info.ModTime().Equal(last.info.ModTime()) ||
+		!CodexLayoutComplete(path) {
+		return ""
+	}
+	return last.version
+}
+
+func (d *Detector) probeCandidate(ctx context.Context, target string, c Candidate) (string, error) {
+	if target != TargetCodexCLI || c.Source != SourceOfficial {
+		return d.probe(ctx, target, c)
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if version := d.RecentCodexVersion(c.RealPath); version != "" {
+		return version, nil
+	}
+	info, statErr := os.Lstat(c.RealPath)
+	version, err := d.probe(ctx, target, c)
+	if err == nil && statErr == nil && info.Mode().IsRegular() && version != "" {
+		d.lastCodex.Store(&codexProbe{c.RealPath, version, info, time.Now()})
+	}
+	return version, err
+}
+
 type Detector struct {
 	// Observe is local only. Paths must not be included in RPC results.
 	Observe    func(target, source, path, version string)
@@ -119,6 +160,7 @@ type Detector struct {
 	thirdParty ThirdPartyInferenceFunc
 	idKey      []byte
 	generation atomic.Uint64
+	lastCodex  atomic.Pointer[codexProbe]
 }
 
 // LoginShellLookup is shared by discovery, adoption and verification so a
@@ -279,7 +321,7 @@ func (d *Detector) pick(ctx context.Context, targetID string, candidates []Candi
 	done := make([]bool, len(trusted))
 	probeAt := func(index int) probedCandidate {
 		if !done[index] {
-			version, err := d.probe(ctx, targetID, trusted[index])
+			version, err := d.probeCandidate(ctx, targetID, trusted[index])
 			probed[index] = probedCandidate{candidate: trusted[index], version: version, err: err}
 			done[index] = true
 		}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +66,7 @@ type VerifyManager interface {
 }
 
 type Config struct {
+	PickerModels   func(target, revision, baseURL string) []string
 	WorkBuddy      rpc.WorkBuddyFunc
 	Community      *credential.CommunityManager
 	BridgeVersion  string
@@ -148,7 +150,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if config.Community != nil {
 		rpcConfig.WorkBuddy = config.WorkBuddy
 		rpcConfig.BYOKSettings = func(ctx context.Context, params credential.BYOKSettings) (any, error) {
-			return config.Community.Settings(ctx, params)
+			info, err := config.Community.Settings(ctx, params)
+			if err == nil && !params.Save && info.KeyMatches != nil && *info.KeyMatches && config.PickerModels != nil {
+				ids := config.PickerModels(params.TargetID, info.ProfileVersion, info.BaseURL)
+				// Omit a large list instead of truncating it or breaking the RPC.
+				if raw, e := json.Marshal(ids); e == nil && len(raw) < rpc.MaxFrameBytes/2 {
+					info.DiscoveredModels = ids
+				}
+			}
+			return info, err
 		}
 	}
 	if config.Credentials != nil {

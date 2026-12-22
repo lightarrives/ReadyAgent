@@ -865,6 +865,29 @@ void main() {
   });
 
   for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 连续切换立即返回，慢刷新结束后只补刷最新选择，不触发推理', () async {
+      final gate = Completer<void>();
+      final svc = _RecordingOperations()
+        ..snapshot = _installedOfficialSnapshot()
+        ..modelRefresh = gate.future;
+      final container = _container(svc);
+      await container.read(localCodingToolsProvider.future);
+      final notifier = container.read(localCodingToolsProvider.notifier);
+      final targets = [vendor.cliTarget, vendor.desktopTarget];
+      for (final name in ['BeeBridge', 'Other', 'Latest']) {
+        svc.snapshot = _installedOfficialSnapshot(switched: targets.toSet());
+        expect(await notifier.applyServiceSelection(targets, name: name,
+            insufficientBalance: false).timeout(const Duration(seconds: 1)), isNull);
+        notifier.dismissBatch(vendor);
+      }
+      expect(svc.modelRefreshes, 1);
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(svc.modelRefreshes, 2);
+      expect(svc.startVerifyCalls, 0);
+      expect(svc.openAppCalls, 0);
+    });
+
     test('${vendor.name} 官方、第三方间切换和恢复只改对应配置，不自动探测', () async {
       final svc = _RecordingOperations()..snapshot = _installedOfficialSnapshot();
       final container = _container(svc);
@@ -1123,12 +1146,13 @@ class _RecordingOperations implements LocalCodingToolsOperations {
   Future<void>? modelRefresh;
 
   @override
-  Future<void> refreshDesktopModels(
+  Future<String?> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
   }) async {
     modelRefreshes++;
     await modelRefresh;
+    return null;
   }
 
   @override

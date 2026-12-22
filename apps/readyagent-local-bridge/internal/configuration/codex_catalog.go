@@ -157,7 +157,7 @@ func (m *Manager) localCodexExecutables(ctx context.Context, fresh bool) ([]code
 			continue
 		}
 		if info, statErr := os.Stat(core); statErr == nil && info.Mode().IsRegular() && validateExecutable(core) == nil {
-			executable = codexCatalogExecutable{Path: core, Size: info.Size(), ModTime: info.ModTime().Unix()}
+			executable = codexCatalogExecutable{Path: core, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 		}
 		key := executable.Path
 		if key == "" {
@@ -215,7 +215,7 @@ func sameCodexCatalogRecord(left *codexCatalogRecord, right codexCatalogRecord) 
 // before the manager lock is taken and within codexCatalogPlanBudget. It
 // returns nil when the plan is not a Codex switch or cannot be authorized
 // (planGlobalLocked then fails on its own checks).
-func (m *Manager) prebuildCodexCatalog(ctx context.Context, targetID, planType string, previous globalManifest) *codexCatalogResult {
+func (m *Manager) prebuildCodexCatalog(ctx context.Context, targetID, planType string, previous globalManifest, reconcile bool) *codexCatalogResult {
 	if planType != PlanTypeSwitchGlobal || !validTarget(targetID) || globalFamily(targetID) != familyCodex || !m.codexCatalogEnabledFeature() {
 		return nil
 	}
@@ -226,6 +226,14 @@ func (m *Manager) prebuildCodexCatalog(ctx context.Context, targetID, planType s
 	profile, ok := m.profiles[authorization.Environment][profileTarget(targetID)]
 	if !ok || profile.Version != authorization.ProfileVersion {
 		return nil
+	}
+	// A menu selection has already checked the key locally. Bootstrap from
+	// the active catalog or a previously validated discovery for that exact
+	// credential revision. The client queues launch.refresh_models after commit.
+	// Reconciliation and launch still perform live discovery.
+	if !reconcile && profile.providerCatalog && (len(profile.DesktopModels) > 0 || strings.HasPrefix(profile.Version, "byok-")) {
+		result := m.switchCatalog(ctx, profile, previous)
+		return &result
 	}
 	result := m.loadCodexCatalog(ctx, targetID, profile, previous, true)
 	return &result
@@ -303,7 +311,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 	defer cancel()
 	record := previous.ModelCatalog
 	reusable := record != nil && record.Enabled && previous.ProfileVersion == profile.Version && record.ProviderModels == profile.providerCatalog
-	result := m.buildCodexCatalog(budget, targetID, profile, switching, switching && !reusable)
+	result := m.buildCodexCatalog(budget, targetID, profile, switching && !reusable)
 	if result.Record.Enabled || !reusable || ctx.Err() != nil || result.failure == "CATALOG_ACCESS_DENIED" ||
 		(switching && result.failure == "CATALOG_NO_MODELS") {
 		return result
@@ -339,7 +347,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 // buildCodexCatalog lists the relay's models, merges the local catalogs and
 // validates the result with every local Codex. It never fails the caller: a
 // catalog that cannot be built or validated is simply disabled.
-func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profile GatewayProfile, switching, allowConfigured bool) codexCatalogResult {
+func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profile GatewayProfile, allowConfigured bool) codexCatalogResult {
 	result := codexCatalogResult{}
 	if !m.codexCatalogEnabledFeature() || strings.TrimSpace(profile.Model) == "" {
 		return result.failed(ctx, "CATALOG_NOT_CONFIGURED")
@@ -355,16 +363,8 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 			return result.failed(ctx, "CATALOG_RUNTIME_UNAVAILABLE")
 		}
 	}
-	// Reserve time for local validation if discovery times out.
+	// Foreground selections with local settings never reach this path.
 	timeout := codexCatalogCommandTimeout
-	if profile.providerCatalog && len(profile.DesktopModels) > 0 {
-		timeout = 4 * time.Second
-	}
-	if switching && profile.providerCatalog {
-		// Only bound remote discovery. Launch and scheduled refreshes keep
-		// the full window; local executable validation has its own budget.
-		timeout = 550 * time.Millisecond
-	}
 	listCtx, cancel := context.WithTimeout(ctx, timeout)
 	ids, err := m.gatewayModelIDs(listCtx, targetID, profile.BaseURL)
 	fetchTimeout := errors.Is(listCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
@@ -394,6 +394,11 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	case len(ids) == 0:
 		return result.failed(ctx, "CATALOG_NO_MODELS")
 	}
+	return m.renderCatalog(ctx, profile, ids, result)
+}
+
+func (m *Manager) renderCatalog(ctx context.Context, profile GatewayProfile, ids []string, result codexCatalogResult) codexCatalogResult {
+	executables := result.Record.Validated
 	workspace, err := os.MkdirTemp("", "readyagent-codex-catalog-")
 	if err != nil {
 		return result.failed(ctx, "CATALOG_TEMP_FAILED")
@@ -525,11 +530,17 @@ func (m *Manager) readBundledCodexCatalog(ctx context.Context, workspace, execut
 	if err != nil {
 		return "", nil, err
 	}
-	versionOutput, err := m.runCodex(ctx, executable, []string{"--version"}, home)
-	if err != nil {
-		return "", nil, err
+	var version string
+	if m.recentCodexVersion != nil {
+		version = codexVersionFromOutput([]byte(m.recentCodexVersion(executable)))
 	}
-	version := codexVersionFromOutput(versionOutput)
+	if version == "" {
+		versionOutput, err := m.runCodex(ctx, executable, []string{"--version"}, home)
+		if err != nil {
+			return "", nil, err
+		}
+		version = codexVersionFromOutput(versionOutput)
+	}
 	if version == "" {
 		return "", nil, errCodexCatalogDisabled
 	}
@@ -791,13 +802,17 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 	if err != nil {
 		return catalogChange{}, err
 	}
+	observedCatalog, err := m.snapshot(m.codexCatalogPath(), false)
+	if err != nil {
+		return catalogChange{}, err
+	}
 	// Built without the lock: it runs every local Codex and asks the gateway.
 	var previous globalManifest
 	if launching {
 		previous, _ = decodeGlobalManifest(targetID, observedState.Bytes)
 	}
 	result := m.loadCodexCatalog(ctx, targetID, profile, previous, false)
-	if launching {
+	if launching || profile.providerCatalog {
 		// The key may have changed while the request was in flight. Neither
 		// the response nor a fallback for the old revision is safe to use.
 		auth, err := m.resolveAuthorization(ctx, targetID)
@@ -805,10 +820,11 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 			return catalogChange{}, ErrPreconditionChanged
 		}
 		if !result.Record.Enabled {
+			if !launching {
+				return catalogChange{}, ErrValidationFailed
+			}
 			return catalogChange{}, codexLaunchFailure(string(result.failure))
 		}
-	} else if profile.providerCatalog && !result.Record.Enabled {
-		return catalogChange{}, ErrValidationFailed
 	}
 
 	m.mu.Lock()
@@ -832,6 +848,9 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 	catalogBefore, err := m.snapshot(m.codexCatalogPath(), false)
 	if err != nil {
 		return catalogChange{}, err
+	}
+	if !sameSnapshot(observedCatalog, catalogBefore) {
+		return catalogChange{}, ErrPreconditionChanged
 	}
 	if result.cached {
 		if !catalogBefore.Exists || catalogBefore.SHA256 != result.Record.SHA256 || codexCatalogLineValue(config.Bytes) != catalogPath {
@@ -860,33 +879,57 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 			result.Record.PendingAddedAt = item.ModelCatalog.PendingAddedAt
 		}
 	}
+	save := func() {
+		if profile.providerCatalog && result.Record.Enabled {
+			m.savePicker(TargetCodexDesktop, profile, result.Content, &result.Record, nil)
+		}
+	}
 	if unchanged && !(launching && change.status == "added") {
+		save()
 		return catalogChange{}, nil
+	}
+	// A concurrent selection can invalidate any of the three CAS writes.
+	// Undo only our own bytes, never a subsequent edit or a new provider.
+	wroteCatalog, wroteConfig := false, false
+	rollback := func(cause error) (catalogChange, error) {
+		if wroteConfig && m.restoreSnapshotCAS(configPath, snapshotForContent(desired, fileModeOr(config, 0o600)), config) != nil {
+			cause = errors.Join(cause, ErrRollbackFailed)
+		}
+		if wroteCatalog && m.restoreSnapshotCAS(m.codexCatalogPath(), snapshotForContent(result.Content, 0o600), catalogBefore) != nil {
+			cause = errors.Join(cause, ErrRollbackFailed)
+		}
+		return catalogChange{}, cause
 	}
 	if !unchanged && result.Content != nil {
 		if err := m.atomicWriteCAS(m.codexCatalogPath(), result.Content, 0o600, catalogBefore); err != nil {
 			return catalogChange{}, err
 		}
+		wroteCatalog = true
 	}
 	if !bytes.Equal(desired, config.Bytes) {
 		if err := m.atomicWriteCAS(configPath, desired, fileModeOr(config, 0o600), config); err != nil {
-			return catalogChange{}, err
+			return rollback(err)
 		}
+		wroteConfig = true
 		if item.AppliedSHA256 == config.SHA256 {
 			// Still the file the switch wrote, apart from our own line.
 			item.AppliedSHA256 = digest(desired)
 		}
 	}
-	if result.Content == nil && catalogBefore.Exists {
-		_ = m.removeSnapshotCAS(m.codexCatalogPath(), catalogBefore)
-	}
 	record := result.Record
 	item.ModelCatalog = &record
 	encoded, err := json.Marshal(item)
 	if err != nil {
-		return catalogChange{}, ErrInvalidInput
+		return rollback(ErrInvalidInput)
 	}
-	return change, m.atomicWriteCAS(manifestPath, append(encoded, '\n'), 0o600, state)
+	if err = m.atomicWriteCAS(manifestPath, append(encoded, '\n'), 0o600, state); err != nil {
+		return rollback(err)
+	}
+	if result.Content == nil && catalogBefore.Exists {
+		_ = m.removeSnapshotCAS(m.codexCatalogPath(), catalogBefore)
+	}
+	save()
+	return change, nil
 }
 
 // refreshableCodexConfig checks that a Codex configuration is switched and

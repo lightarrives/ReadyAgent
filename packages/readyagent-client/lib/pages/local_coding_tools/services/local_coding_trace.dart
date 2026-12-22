@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:math';
 
@@ -37,6 +38,11 @@ class LocalCodingTrace {
       trace.fail('unhandled', stack);
       rethrow;
     } finally {
+      if (action == 'switch' && _safeLabel.hasMatch(vendor) &&
+          const bool.fromEnvironment('READYAGENT_SWITCH_TIMINGS')) {
+        trace.step('foreground.done');
+        developer.log('$vendor ${trace._steps.join(' | ')}', name: 'ReadyAgent.switch');
+      }
       if (trace._failure != null) await trace._save();
     }
   }

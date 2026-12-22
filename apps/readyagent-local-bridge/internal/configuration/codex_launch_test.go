@@ -165,11 +165,15 @@ func TestCodexSwitchWithEmptyWalletUsesConfiguredModels(t *testing.T) {
 	}
 	ctx := context.Background()
 	plan, err := f.manager.PlanWithType(ctx, target, f.installs[target].InstallationID, PlanTypeSwitchGlobal)
-	if err != nil || !plan.InsufficientBalance {
+	if err != nil || plan.InsufficientBalance {
 		t.Fatalf("plan: %+v %v", plan, err)
 	}
 	if _, err := f.manager.Execute(ctx, plan.PlanID); err != nil {
 		t.Fatal(err)
+	}
+	status, _, err := f.manager.PrepareCodexDesktop(ctx, f.installs[target].InstallationID)
+	if err != nil || status != "insufficient_balance" {
+		t.Fatalf("background balance = %q, %v", status, err)
 	}
 	models, err := decodeCodexCatalog(mustReadFile(t, f.manager.codexCatalogPath()))
 	if err != nil || len(models) != 2 || models[0]["slug"] != "local-model" {

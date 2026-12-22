@@ -3572,12 +3572,13 @@ class _FakeOperations implements LocalCodingToolsOperations {
   Future<void> Function(LocalCodingTarget, Future<bool> Function())? onModelRefresh;
 
   @override
-  Future<void> refreshDesktopModels(
+  Future<String?> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
   }) async {
     modelRefreshes.add(target);
     await onModelRefresh?.call(target, confirmDesktopRestart);
+    return null;
   }
 
   @override

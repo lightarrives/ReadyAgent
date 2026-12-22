@@ -197,7 +197,9 @@ Future<String> prepareLocalCodingService({
     var desktopModels = localCodingDesktopModels(vendor, provider, model.modelId);
     // Codex discovery is performed by the Bridge with the active credential
     // and the Responses base URL. Do not preflight it via Anthropic.
-    final discover = selection == null && claude && claudeModels.isNotEmpty;
+    // Only inferred Anthropic endpoints need a compatibility preflight.
+    // Declared routes use the post-commit refresh with the saved revision.
+    final discover = selection == null && probe && claudeModels.isNotEmpty;
     if (discover) {
       LocalCodingTrace.current?.step('provider.models');
       final result = await const ProviderModelFetcher().fetch(

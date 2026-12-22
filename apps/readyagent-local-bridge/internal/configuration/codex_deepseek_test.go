@@ -84,6 +84,14 @@ func TestCodexPickerTracksSelectedProviderAndKey(t *testing.T) {
 		f.manager.profiles[EnvironmentProd][TargetCodexCLI] = profile
 		ids = available
 		f.switchTo(t, TargetCodexCLI)
+		// Before discovery, only this revision's selected model may appear.
+		rows, err := decodeCodexCatalog(mustReadFile(t, f.manager.codexCatalogPath()))
+		if err != nil || len(rows) != 1 || rows[0]["slug"] != profile.Model {
+			t.Fatal("bootstrap picker retained the previous provider or key")
+		}
+		if err := f.manager.RefreshGlobalModelCatalog(ctx, TargetCodexCLI); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertPicker := func(want ...string) {
 		t.Helper()
@@ -112,7 +120,7 @@ func TestCodexPickerTracksSelectedProviderAndKey(t *testing.T) {
 	}
 	assertPicker("fresh-model")
 	ids = nil
-	if _, err := f.manager.PlanWithType(ctx, TargetCodexCLI, "codex-install", PlanTypeSwitchGlobal); !errors.Is(err, ErrValidationFailed) {
+	if err := f.manager.RefreshGlobalModelCatalog(ctx, TargetCodexCLI); !errors.Is(err, ErrValidationFailed) {
 		t.Fatalf("unavailable catalog: %v", err)
 	}
 	assertPicker("fresh-model")

@@ -883,7 +883,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   // Continue the confirmed transaction even if its originating page is gone.
   // A session reset, unlike navigation, must stop further writes.
   Future<Object?> applyServiceSelection(List<LocalCodingTarget> targets,
-      {required String name, required bool insufficientBalance}) async {
+      {required String name, required bool insufficientBalance,
+      Future<bool> Function()? confirmDesktopRestart}) async {
     if (!ref.mounted || state.value == null || targets.isEmpty) {
       throw const LocalCodingToolsException('switch_expired', '工作区已关闭');
     }
@@ -892,10 +893,19 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       throw const LocalCodingToolsException('switch_busy', '当前工具正在执行其他操作');
     }
     final error = await connectTargets(targets, forceConfig: true, successTitle: '已切换为 $name');
-    if (ref.mounted && insufficientBalance && error == null &&
+    if (ref.mounted && error == null &&
         state.value?.batchFor(vendor)?.allSucceeded == true) {
-      ref.read(localCodingBalanceWarningProvider(vendor).notifier).state =
-          state.value?.snapshot.expectedProfileVersions[vendor.cliTarget];
+      if (insufficientBalance) {
+        ref.read(localCodingBalanceWarningProvider(vendor).notifier).state =
+            state.value?.snapshot.expectedProfileVersions[vendor.cliTarget];
+      }
+      // The writer has committed. Discovery belongs to a fresh bridge process
+      // with the new credential, never to the foreground switch transaction.
+      unawaited(refreshDesktopModels(vendor.desktopTarget, afterSwitch: true,
+          confirmDesktopRestart: confirmDesktopRestart ?? () async => false)
+          .catchError((Object _) {
+        // Preserve the locally validated picker. Launch and the timer retry.
+      }));
     }
     return error;
   }
@@ -1400,6 +1410,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   /// 进度弹框按形态显示"恢复原有配置 / 检测软件状态";全部成功后横幅提示。
   Future<Object?> restoreTargets(List<LocalCodingTarget> targets) async {
     if (state.isLoading || targets.isEmpty) return null;
+    final desktop = targets.first.vendor.desktopTarget;
+    _switchGeneration[desktop] = (_switchGeneration[desktop] ?? 0) + 1;
     return _runBatch(
       LocalCodingBatchKind.restore,
       targets,
@@ -1684,11 +1696,28 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   final _refreshingModels = <LocalCodingTarget, Future<void>>{};
   final _opening = <LocalCodingTarget>{};
 
+  final _switchGeneration = <LocalCodingTarget, int>{};
+
   Future<void> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
+    bool afterSwitch = false,
   }) async {
     final vendor = target.vendor;
+    if (afterSwitch) {
+      _switchGeneration[target] = (_switchGeneration[target] ?? 0) + 1;
+    }
+    final generation = _switchGeneration[target];
+    final revision = state.value?.snapshot.expectedProfileVersions[target];
+    bool current() => ref.mounted && _switchGeneration[target] == generation &&
+        state.value?.snapshot.expectedProfileVersions[target] == revision;
+    final pending = _refreshingModels[target];
+    if (afterSwitch && pending != null) {
+      // An earlier lookup (including the startup timer) must not swallow a
+      // new selection. Of several waiters only the newest one may run.
+      try { await pending; } catch (_) {}
+      if (!current()) return;
+    }
     if (!LocalCodingVendor.profileVendors.contains(vendor) || !target.isDesktop ||
         _opening.contains(target) || _refreshingModels.containsKey(target) ||
         state.value?.hasRunningBatch(vendor) == true ||
@@ -1696,8 +1725,14 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
       return;
     }
     final refresh = _service.refreshDesktopModels(
-      target, confirmDesktopRestart: confirmDesktopRestart,
-    );
+      target, confirmDesktopRestart: () async =>
+          current() && await confirmDesktopRestart() && current(),
+    ).then((status) {
+      if (!current() || revision == null) return;
+      if (status == 'insufficient_balance') {
+        ref.read(localCodingBalanceWarningProvider(vendor).notifier).state = revision;
+      }
+    });
     _refreshingModels[target] = refresh;
     try {
       await refresh;

@@ -42,6 +42,15 @@ class _BeeSession extends FakeSession {
 
 class _LoopbackHttp extends HttpOverrides {}
 
+class _NoForegroundHttp extends HttpOverrides {
+  int clients = 0;
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    clients++;
+    throw StateError('unexpected HTTP during selection');
+  }
+}
+
 class _Store extends ModelServiceStore {
   AiProviderConfig provider = const AiProviderConfig(
     id: 'test',
@@ -85,6 +94,26 @@ void main() {
     expect(applied, isEmpty);
     expect(factory.session.saved, isNull);
   });
+  for (final vendor in LocalCodingVendor.profileVendors) {
+    test('${vendor.name} 蜂桥切换前台只处理本地设置，不访问模型或推理接口', () async {
+      final store = _Store()..provider = const AiProviderConfig(
+        id: 'bee', catalogId: 'beebridge', name: '蜂桥', enabled: true,
+        keyVerified: true, baseUrl: 'https://api.beeaicloud.com/v1',
+        models: [
+          AiModelConfig(id: 'g', modelId: 'gpt-test', displayName: 'GPT'),
+          AiModelConfig(id: 'c', modelId: 'claude-opus', displayName: 'Opus'),
+        ],
+      );
+      final http = _NoForegroundHttp();
+      final factory = FakeFactory();
+      await HttpOverrides.runWithHttpOverrides(
+        () => prepareLocalCodingService(vendor: vendor, providerId: 'bee',
+            store: store, sessionFactory: factory), http);
+      expect(http.clients, 0);
+      expect(factory.session.saved!['desktop_models'],
+          vendor == LocalCodingVendor.codex ? ['gpt-test', 'claude-opus'] : ['claude-opus']);
+    });
+  }
   for (final existing in [false, true]) {
     test('自动选择模型：保留已有模型=$existing', () async {
       final factory = FakeFactory();

@@ -28,12 +28,13 @@ type BYOKSettings struct {
 	Delete           bool     `json:"delete,omitempty"`
 }
 type BYOKInfo struct {
-	KeyMatches     *bool    `json:"key_matches,omitempty"`
-	DesktopModels  []string `json:"desktop_models,omitempty"`
-	ProfileVersion string   `json:"profile_version"`
-	BaseURL        string   `json:"base_url"`
-	Model          string   `json:"model"`
-	KeyConfigured  bool     `json:"key_configured"`
+	DiscoveredModels []string `json:"discovered_models,omitempty"`
+	KeyMatches       *bool    `json:"key_matches,omitempty"`
+	DesktopModels    []string `json:"desktop_models,omitempty"`
+	ProfileVersion   string   `json:"profile_version"`
+	BaseURL          string   `json:"base_url"`
+	Model            string   `json:"model"`
+	KeyConfigured    bool     `json:"key_configured"`
 }
 
 // CommunityManager uses separate secure items from platform device credentials.

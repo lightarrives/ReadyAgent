@@ -409,7 +409,7 @@ abstract interface class LocalCodingToolsOperations {
   // CC Switch 式全局切换(切换为自定义模型 API / 恢复官方配置)与「打开应用」。
   Future<LocalCodingToolsSnapshot> switchToReadyAgent(LocalCodingTarget target);
   Future<LocalCodingToolsSnapshot> restoreOfficial(LocalCodingTarget target);
-  Future<void> refreshDesktopModels(
+  Future<String?> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
   });
@@ -1946,29 +1946,29 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
   // Never fall back to launch.execute for a scheduled check. Older bridges
   // lack the refresh-only operation and must leave the desktop untouched.
   @override
-  Future<void> refreshDesktopModels(
+  Future<String?> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
   }) async {
     if (!target.isDesktop ||
         !LocalCodingVendor.profileVendors.contains(target.vendor)) {
-      return;
+      return null;
     }
     final session = await _bridgeFactory.open();
     try {
-      if (!session.supportedMethods.contains('launch.refresh_models')) return;
+      if (!session.supportedMethods.contains('launch.refresh_models')) return null;
       final installation = await session.detect(target);
       if (installation.installationId.isEmpty ||
           !installation.supportsEnable ||
           (installation.uiState != LocalCodingToolUiState.ready &&
               installation.uiState != LocalCodingToolUiState.configuredUnverified &&
               installation.uiState != LocalCodingToolUiState.installedUnmanaged)) {
-        return;
+        return null;
       }
       final config = await session.configurationStatus(target);
       if (!config.globalSwitched || !config.switchedToReadyAgent ||
           config.globalDrifted || config.pathUnsafe || config.policyConflict) {
-        return;
+        return null;
       }
       if (_communityConfiguration) await _requireCommunitySettings(session, target);
       final plan = await session.planLaunch(
@@ -1976,15 +1976,16 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
         installationId: installation.installationId,
         mode: LocalCodingLaunchMode.official,
       );
-      if (plan.target != target) return;
+      if (plan.target != target) return null;
       final result = await session.refreshDesktopModels(plan.launchPlanId);
-      if (result.target != target || result.state != 'restart_available' ||
+      if (result.target != target) return null;
+      if (result.state != 'restart_available' ||
           result.modelCatalogStatus != 'added' || result.resumePlanId.isEmpty) {
-        return;
+        return result.modelCatalogStatus;
       }
       // The new catalog is already on disk. Declining discards the one-use
       // plan, so the same additions won't be announced on the next check.
-      if (!await confirmDesktopRestart()) return;
+      if (!await confirmDesktopRestart()) return null;
       final restarted = await session.executeLaunch(
         result.resumePlanId, restartDesktop: true,
       );
@@ -1993,6 +1994,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
           'launch_result_invalid', '无法确认重启结果，请手动重新打开桌面端',
         );
       }
+      return result.modelCatalogStatus;
     } finally {
       await session.close();
     }

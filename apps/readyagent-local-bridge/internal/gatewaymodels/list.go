@@ -81,7 +81,10 @@ func listAvailable(ctx context.Context, client *http.Client, baseURL, token stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	if claude && !strings.HasSuffix(base.Path, "/v1") {
+	// Match ProviderModelFetcher for a bare origin. Some legacy relays
+	// implement only /models, so retry that route only on a missing endpoint.
+	bare := !claude && base.Path == ""
+	if bare || claude && !strings.HasSuffix(base.Path, "/v1") {
 		base.Path += "/v1"
 	}
 	base.Path += "/models"
@@ -90,6 +93,10 @@ func listAvailable(ctx context.Context, client *http.Client, baseURL, token stri
 	ids := []string{}
 	for page := 0; page < 100; page++ {
 		body, err := readPage(ctx, client, base.String(), token, claude)
+		if bare && page == 0 && errors.Is(err, ErrDiscoveryUnsupported) {
+			base.Path = "/models"
+			body, err = readPage(ctx, client, base.String(), token, false)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -147,12 +147,20 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 	if !ok || profile.Version != status.ProfileVersion || profile.Version != auth.ProfileVersion || status.CurrentService != ServiceReadyAgent {
 		return "", 0, ErrClaudeModelSetup
 	}
+	before, err := m.snapshot(m.globalManifestPath(target), false)
+	if err != nil {
+		return "", 0, ErrClaudeModelSetup
+	}
 	models, fetchErr := fetch(ctx, profile)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	state, err := m.snapshot(m.globalManifestPath(target), false)
 	if err != nil {
 		return "", 0, ErrClaudeModelSetup
+	}
+	current, authErr := m.resolveAuthorization(ctx, target)
+	if authErr != nil || current != auth || !sameSnapshot(before, state) {
+		return "", 0, ErrPreconditionChanged
 	}
 	recorded, ok := decodeGlobalManifest(target, state.Bytes)
 	if !ok || recorded.ProfileVersion != profile.Version {
@@ -229,6 +237,9 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 		if _, err := m.executeGlobalLocked(ctx, pending); err != nil {
 			return "", 0, ErrClaudeModelSetup
 		}
+	}
+	if fetchErr == nil || errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
+		m.savePicker(target, profile, nil, nil, models)
 	}
 	if errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
 		return "", 0, gatewaymodels.ErrAccessDenied

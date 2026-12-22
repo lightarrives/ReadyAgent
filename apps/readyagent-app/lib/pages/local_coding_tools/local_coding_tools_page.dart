@@ -2204,7 +2204,11 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             sessionFactory: factory ?? ProcessLocalCodingBridgeSessionFactory(),
             applySelection: (name) async {
               final run = notifier.applyServiceSelection(targets,
-                  name: name, insufficientBalance: insufficientBalance);
+                  name: name, insufficientBalance: insufficientBalance,
+                  confirmDesktopRestart: () async {
+                    if (!mounted || ref.read(_serviceSwitchesProvider).contains(selectedVendor)) return false;
+                    return _confirmDesktopRestart(context, selectedVendor);
+                  });
               if (changesProgram && mounted) dialog = _showBatchDialog(context, selectedVendor);
               error = await run;
               batch = container.read(localCodingToolsProvider).value?.batchFor(selectedVendor);

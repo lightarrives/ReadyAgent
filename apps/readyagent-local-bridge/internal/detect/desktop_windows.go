@@ -65,7 +65,7 @@ func (d *WindowsDiscoverer) discoverPackages(targetID string) ([]Candidate, erro
 	if _, ok := desktopPackages[targetID]; !ok {
 		return nil, ErrUnsupportedTarget
 	}
-	names, roots, err := enumeratePackageRepository()
+	names, roots, err := enumeratePackageRepository(targetID)
 	if err != nil {
 		if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
 			return nil, nil
@@ -107,9 +107,8 @@ func windowsAppsDir() string {
 	return filepath.Join(root, "WindowsApps")
 }
 
-// enumeratePackageRepository returns every registered package full name and
-// its PackageRootFolder value.
-func enumeratePackageRepository() ([]string, []string, error) {
+// Read PackageRootFolder only for the requested publisher and product.
+func enumeratePackageRepository(targetID string) ([]string, []string, error) {
 	path, err := syscall.UTF16PtrFromString(packageRepositoryKey)
 	if err != nil {
 		return nil, nil, err
@@ -131,6 +130,10 @@ func enumeratePackageRepository() ([]string, []string, error) {
 			return nil, nil, err
 		}
 		name := syscall.UTF16ToString(buffer[:length])
+		full, ok := appx.ParseFullName(name)
+		if !ok || !packageMatches(targetID, full) {
+			continue
+		}
 		names = append(names, name)
 		roots = append(roots, packageRootFolder(key, name))
 	}

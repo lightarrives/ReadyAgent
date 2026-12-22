@@ -124,14 +124,17 @@ class EmployeeModelCatalog {
         final target = vendor.cliTarget;
         final check = await session.byokSettings(target: target, apiKey: key);
         if (check['profile_version'] != revision ||
-            check['key_matches'] == false) {
+            check['key_matches'] != true) {
           throw const LocalModelException('蜂桥密钥已更改，请打开本地开发工具自动同步');
         }
         // Only a complete response may replace this profile's last good list.
         // Opening the menu refreshes it; ordinary sends reuse the same result.
         final saved = _visible[vendor];
         final cached = saved?.revision == revision ? saved : null;
+        // A complete desktop refresh survives restore and app restart. Never
+        // fall straight back to an old Claude-only selection on a slow GET.
         available = cached?.ids ??
+            (check['discovered_models'] as List?)?.whereType<String>().toSet() ??
             (info['desktop_models'] as List?)?.whereType<String>().toSet();
         if (refresh ||
             cached == null ||
@@ -146,6 +149,10 @@ class EmployeeModelCatalog {
             customHeaders: {'Authorization': 'Bearer $key'},
           ).timeout(const Duration(seconds: 4),
               onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
+          final active = await session.byokSettings(target: target);
+          if (active['profile_version'] != revision || active['base_url'] != base) {
+            throw const LocalModelException('模型服务已切换，请重新选择模型');
+          }
           if (result.ok) {
             available = result.models.map((m) => m.modelId).toSet();
             _visible[vendor] =

@@ -138,3 +138,26 @@ func TestModelListsDistinguishBalanceFromPermissions(t *testing.T) {
 		server.Close()
 	}
 }
+
+func TestBareOriginMatchesEmployeeRouteAndFallsBackOnlyOnMissingPath(t *testing.T) {
+	for _, status := range []int{200, 404, 401} {
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.Method+" "+r.URL.Path)
+			if r.URL.Path == "/v1/models" && status != 200 {
+				w.WriteHeader(status)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-one"}]}`))
+		}))
+		_, err := List(context.Background(), server.Client(), server.URL, "test")
+		server.Close()
+		want := []string{"GET /v1/models"}
+		if status == 404 {
+			want = append(want, "GET /models")
+		}
+		if !reflect.DeepEqual(paths, want) || (status == 401) != errors.Is(err, ErrAccessDenied) || (status != 401 && err != nil) {
+			t.Fatalf("status %d: %v %v", status, paths, err)
+		}
+	}
+}

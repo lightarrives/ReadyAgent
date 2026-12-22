@@ -90,7 +90,8 @@ func TestCodexProviderBootstrapAndDenied(t *testing.T) {
 		t.Fatal("configured model not used")
 	}
 	failure = gatewaymodels.ErrAccessDenied
-	_, err := m.PlanWithType(context.Background(), target, "codex-install", PlanTypeSwitchGlobal)
+	f.withDesktop(t)
+	_, _, err := m.PrepareCodexDesktop(context.Background(), f.installs[TargetCodexDesktop].InstallationID)
 	if ValidationReason(err) != "CATALOG_ACCESS_DENIED" {
 		t.Fatalf("denied reused cached catalog: %v", err)
 	}

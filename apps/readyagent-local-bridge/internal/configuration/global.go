@@ -857,6 +857,11 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		if targetID == TargetClaudeDesktop && switched && recorded.ProfileVersion == profile.Version {
 			desktopCatalog = recorded.DesktopCatalog
 		}
+		if targetID == TargetClaudeDesktop && !switched && refresh == nil {
+			if saved := m.readPicker(targetID, profile); len(saved.Models) > 0 {
+				desktopCatalog = &claudeDesktopCatalog{ProfileVersion: profile.Version, Models: saved.Models}
+			}
+		}
 		if refresh != nil {
 			if !switched || recorded.ProfileVersion != refresh.ProfileVersion || profile.Version != refresh.ProfileVersion ||
 				m.globalDrifted(targetID, recorded, configBefore) {

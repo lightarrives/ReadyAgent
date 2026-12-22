@@ -148,8 +148,9 @@ type ManagerConfig struct {
 	CodexExecutables CodexExecutablesFunc
 	GatewayModelIDs  GatewayModelIDsFunc
 	// CodexCommand overrides how Codex is run for the model catalog (tests).
-	CodexCommand CodexCommandFunc
-	TraceProbe   func(stage, path string, err error)
+	CodexCommand       CodexCommandFunc
+	RecentCodexVersion func(string) string
+	TraceProbe         func(stage, path string, err error)
 }
 
 type Status struct {
@@ -288,6 +289,7 @@ type Manager struct {
 	codexExecutables     CodexExecutablesFunc
 	gatewayModelIDs      GatewayModelIDsFunc
 	codexCommand         CodexCommandFunc
+	recentCodexVersion   func(string) string
 	traceProbe           func(stage, path string, err error)
 	// codexExecutablesCache avoids resolving the executables on every status;
 	// catalogMu guards it because catalogs are built outside mu.
@@ -375,6 +377,7 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		codexExecutables:     config.CodexExecutables,
 		gatewayModelIDs:      config.GatewayModelIDs,
 		codexCommand:         config.CodexCommand,
+		recentCodexVersion:   config.RecentCodexVersion,
 		traceProbe:           config.TraceProbe,
 		plans:                make(map[string]pendingPlan),
 	}
@@ -557,11 +560,9 @@ func (m *Manager) PlanWithType(ctx context.Context, targetID, installationID, pl
 			}
 		}
 	}
-	// The Codex model catalog runs every local Codex and asks the gateway:
-	// build it before taking mu so status calls are not held up, within a
-	// budget that keeps config.plan under the App's RPC timeout (a catalog
-	// that does not finish in time is decided again by verify.execute).
-	codexCatalog := m.prebuildCodexCatalog(ctx, targetID, planType, previous)
+	// Local validation and any live reconciliation run outside mu. A
+	// credential-backed picker switch schedules discovery after commit.
+	codexCatalog := m.prebuildCodexCatalog(ctx, targetID, planType, previous, reconcile)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if planType == PlanTypeSwitchGlobal || planType == PlanTypeRestoreGlobal {

@@ -198,6 +198,7 @@ func main() {
 		HelperExecutable:   helperExecutable,
 		NodeLookup:         nodeLookup,
 		// Validate the shared catalog with the active CLI and desktop core.
+		RecentCodexVersion: detector.RecentCodexVersion,
 		CodexExecutables: func(ctx context.Context) ([]string, error) {
 			var paths []string
 			for _, target := range []string{configuration.TargetCodexCLI, configuration.TargetCodexDesktop} {
@@ -432,6 +433,7 @@ func main() {
 	os.Exit(app.Run(context.Background(), arguments, os.Stdin, os.Stdout, os.Stderr, app.Config{
 		BridgeVersion:  bridgeVersion,
 		Community:      community,
+		PickerModels:   configurations.PickerModels,
 		WorkBuddy:      app.WorkBuddyHandler(detector, configurations, installs),
 		Platform:       platform,
 		Arch:           arch,
