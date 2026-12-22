@@ -1,0 +1,38 @@
+#include <windows.h>
+#include <windows.system.h>
+#include <winrt/base.h>
+
+namespace {
+void (*readyagent_shutdown)() noexcept = nullptr;
+
+// The plugin creates a DQTYPE_THREAD_CURRENT queue. Keep its owning STA
+// pumping until ShutdownQueueAsync finishes, outside the DLL loader lock.
+void ShutdownDispatcher(ABI::Windows::System::IDispatcherQueueController* queue) {
+  winrt::com_ptr<ABI::Windows::Foundation::IAsyncAction> action;
+  if (!queue || FAILED(queue->ShutdownQueueAsync(action.put())) || !action) return;
+  const auto info = action.try_as<IAsyncInfo>();
+  if (!info) return;
+  const auto start = GetTickCount64();
+  AsyncStatus status{};
+  while (SUCCEEDED(info->get_Status(&status)) && status == AsyncStatus::Started) {
+    // A faulty dispatcher must not block an installer waiting for exit.
+    if (GetTickCount64() - start >= 3000) break;
+    MSG msg{};
+    if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    } else {
+      MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+  }
+}
+}  // namespace
+
+extern "C" __declspec(dllexport) void ReadyAgentShutdownWebView() noexcept {
+  if (auto shutdown = readyagent_shutdown) {
+    readyagent_shutdown = nullptr;
+    shutdown();
+  }
+}
+
+@manager_source@

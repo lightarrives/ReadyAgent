@@ -15,6 +15,47 @@ APP = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')
 class WindowsCMake(unittest.TestCase):
+    def test_webview_shutdown_is_compiled_instead_of_the_cached_manager(self):
+        with tempfile.TemporaryDirectory(prefix='readyagent webview ') as temporary:
+            root = Path(temporary)
+            build = root / 'build'
+            plugin = root / 'plugin'
+            manager = plugin / 'in_app_webview/in_app_webview_manager.cpp'
+            manager.parent.mkdir(parents=True)
+            original = 'void construct() { if (!rohelper_) { init(); } }\n'
+            manager.write_text(original)
+            for name in ('webview_shutdown.cmake', 'webview_manager.cpp.in'):
+                shutil.copy2(APP / 'windows' / name, root / name)
+            (plugin / 'CMakeLists.txt').write_text('''
+add_library(flutter_inappwebview_windows_plugin SHARED in_app_webview/in_app_webview_manager.cpp)
+''')
+            (root / 'main.cpp').write_text('')
+            (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 3.20)
+project(ShutdownTest LANGUAGES CXX)
+set(BINARY_NAME test_runner)
+add_executable(test_runner main.cpp)
+add_subdirectory(plugin)
+include(webview_shutdown.cmake)
+get_target_property(sources flutter_inappwebview_windows_plugin SOURCES)
+get_target_property(flags test_runner COMPILE_DEFINITIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/targets.txt" "${sources}\\n${flags}")
+''')
+            configure = ['cmake', '-S', str(root), '-B', str(build)]
+            result = subprocess.run(configure, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            source, flags = (build / 'targets.txt').read_text().splitlines()
+            self.assertEqual(Path(source), build / 'readyagent_webview_manager.cpp')
+            self.assertIn('READYAGENT_WEBVIEW_SHUTDOWN', flags)
+            self.assertEqual(Path(source).read_text().count('compositor_ = nullptr'), 1)
+            self.assertEqual(manager.read_text(), original)
+
+            # A changed upstream constructor must not silently drop cleanup.
+            manager.write_text('void construct() { init(); }\n')
+            result = subprocess.run(configure, capture_output=True, text=True, timeout=90)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Review WebView shutdown', result.stderr)
+
     def test_local_agent_post_build_configures_with_runner_target(self):
         with tempfile.TemporaryDirectory(prefix='readyagent cmake ') as temporary:
             root = Path(temporary)

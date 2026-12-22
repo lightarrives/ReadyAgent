@@ -5,6 +5,24 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+#ifdef READYAGENT_WEBVIEW_SHUTDOWN
+extern "C" __declspec(dllimport) void ReadyAgentShutdownWebView() noexcept;
+#endif
+
+namespace {
+// Construct before the Flutter window so the engine and all views are
+// destroyed before the shared compositor, including on startup failure.
+struct PlatformLifetime {
+  const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  ~PlatformLifetime() {
+#ifdef READYAGENT_WEBVIEW_SHUTDOWN
+    ReadyAgentShutdownWebView();
+#endif
+    if (SUCCEEDED(com)) ::CoUninitialize();
+  }
+};
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   constexpr wchar_t kMainWindowMarker[] = L"ReadyAgent.Community.MainWindow";
@@ -29,9 +47,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  PlatformLifetime platform;
 
   flutter::DartProject project(L"data");
   // WebView2 preview textures can crash the Windows Impeller renderer.
@@ -58,6 +74,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
   return EXIT_SUCCESS;
 }
