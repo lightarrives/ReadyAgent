@@ -19,17 +19,19 @@ func TestMain(m *testing.M) {
 			os.Exit(9)
 		}
 		switch filepath.Base(os.Args[0]) {
-		case "slow.exe":
-			time.Sleep(time.Second)
 		case "failing.exe":
 			os.Exit(9)
-		case "coldstart.exe":
-			// Like a binary the security software scans on first launch:
-			// slow once, instant afterwards.
-			marker := filepath.Join(filepath.Dir(os.Args[0]), "coldstart.marker")
-			if _, err := os.Stat(marker); err != nil {
-				_ = os.WriteFile(marker, nil, 0o600)
-				time.Sleep(600 * time.Millisecond)
+		case "coldstart.exe", "slow.exe":
+			marker := os.Args[0] + ".attempts"
+			attempts, err := os.ReadFile(marker)
+			if err != nil && !os.IsNotExist(err) {
+				os.Exit(10)
+			}
+			if err := os.WriteFile(marker, append(attempts, 'x'), 0o600); err != nil {
+				os.Exit(11)
+			}
+			if len(attempts) == 0 || filepath.Base(os.Args[0]) == "slow.exe" {
+				time.Sleep(6 * time.Second)
 			}
 		}
 		fmt.Println("2.1.267 (Claude Code)")
@@ -95,15 +97,17 @@ func TestWindowsVersionProberRetriesOnceAfterColdStart(t *testing.T) {
 		if err := os.WriteFile(path, content, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		prober := WindowsVersionProber{Timeout: 200 * time.Millisecond, HomeDir: dir}
+		// Leave time for Windows to start the copied test binary and record
+		// each attempt before the simulated delay exhausts the budget.
+		prober := WindowsVersionProber{Timeout: 2 * time.Second, HomeDir: dir}
 		version, err := prober.Probe(context.Background(), TargetClaudeCLI, Candidate{Path: path, RealPath: path, Source: SourceOfficial})
+		if attempts, readErr := os.ReadFile(path + ".attempts"); readErr != nil || string(attempts) != "xx" {
+			t.Fatalf("%s: expected exactly two launches, got %q (read: %v, probe: %v)", name, attempts, readErr, err)
+		}
 		switch name {
 		case "coldstart.exe":
 			if err != nil || version != "2.1.267" {
 				t.Fatalf("cold start probe = %q, %v", version, err)
-			}
-			if _, err := os.Stat(filepath.Join(dir, "coldstart.marker")); err != nil {
-				t.Fatalf("first attempt did not run: %v", err)
 			}
 		case "slow.exe":
 			if !errors.Is(err, ErrProbeTimeout) {

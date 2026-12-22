@@ -759,13 +759,15 @@ func (m *Manager) planDesktop(ctx context.Context, request PlanRequest, mode str
 // executeDesktop opens the bundle after re-resolving it; there is no ticket,
 // no terminal and no working directory involved.
 func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartDesktop bool) (ExecuteResult, error) {
+	// The RPC layer needs the target even on failure to emit a launch diagnostic.
+	failed := ExecuteResult{TargetID: plan.Public.TargetID}
 	if m.openApplication == nil {
-		return ExecuteResult{}, ErrProcessLaunchFailed
+		return failed, ErrProcessLaunchFailed
 	}
 	installation, err := m.resolveInstallation(ctx, plan.Public.TargetID, plan.Installation.InstallationID)
 	if err != nil || validateBundleInstallation(installation, plan.Public.TargetID, plan.Installation.InstallationID) != nil ||
 		installationFingerprint(installation) != installationFingerprint(plan.Installation) {
-		return ExecuteResult{}, ErrInstallationChanged
+		return failed, ErrInstallationChanged
 	}
 	var beforeOpen DesktopPreflight
 	switch installation.TargetID {
@@ -815,7 +817,7 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartD
 		return ExecuteResult{State: "models_checked", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus}, nil
 	}
 	if err := m.openApplication(ctx, installation.Executable); err != nil {
-		return ExecuteResult{}, ErrProcessLaunchFailed
+		return failed, ErrProcessLaunchFailed
 	}
 	return ExecuteResult{State: "launched", TargetID: plan.Public.TargetID, ProjectName: plan.Public.ProjectName, ModelCatalogStatus: catalogStatus}, nil
 }

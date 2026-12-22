@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/testlinks"
 )
 
 func TestManagerCreatesOpaqueGrantAndSingleUseLaunchPlan(t *testing.T) {
@@ -135,14 +137,13 @@ func TestManagerRejectsUnsafeBookmarkAndProjectRoots(t *testing.T) {
 func TestManagerRejectsSymlinkAndDirectoryIdentityChange(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	first := filepath.Join(home, "first")
+	first := testlinks.Target(t)
 	second := filepath.Join(home, "second")
-	mustMkdir(t, first)
 	mustMkdir(t, second)
 	first = mustRealPath(t, first)
 	second = mustRealPath(t, second)
 	link := filepath.Join(home, "link")
-	if err := os.Symlink(first, link); err != nil {
+	if err := testlinks.Create(first, link); err != nil {
 		t.Fatal(err)
 	}
 	resolvedPath := link

@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/appx"
 )
@@ -68,19 +71,41 @@ func NewMacOSApplicationOpener() ApplicationOpener {
 		if err != nil || manifest.Name != full.Name {
 			return ErrProcessLaunchFailed
 		}
-		explorer := filepath.Join(systemRoot(), "explorer.exe")
-		command := exec.CommandContext(ctx, explorer, `shell:AppsFolder\`+full.FamilyName()+"!"+manifest.AppID)
-		command.Stdin = nil
-		command.Stdout = io.Discard
-		command.Stderr = io.Discard
-		// explorer.exe hands the activation to the shell and exits at once;
-		// its exit code carries no meaning, only a failure to start does.
-		if err := command.Start(); err != nil {
-			return ErrProcessLaunchFailed
-		}
-		_ = command.Wait()
-		return nil
+		return activatePackage(ctx, full.FamilyName()+"!"+manifest.AppID)
 	}
+}
+
+var (
+	ole32          = syscall.NewLazyDLL("ole32.dll")
+	coInitializeEx = ole32.NewProc("CoInitializeEx")
+	coUninitialize = ole32.NewProc("CoUninitialize")
+	shellExecuteW  = syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
+)
+
+// Ask the shell to activate the registered package directly. Starting a
+// separate explorer.exe can be denied even when package activation is allowed.
+func activatePackage(ctx context.Context, appID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	target, err := syscall.UTF16PtrFromString(`shell:AppsFolder\` + appID)
+	if err != nil {
+		return ErrProcessLaunchFailed
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const coinitApartmentThreaded = 2
+	hr, _, _ := coInitializeEx.Call(0, coinitApartmentThreaded)
+	if int32(hr) < 0 {
+		return ErrProcessLaunchFailed
+	}
+	defer coUninitialize.Call()
+	result, _, _ := shellExecuteW.Call(0, 0, uintptr(unsafe.Pointer(target)), 0, 0, syscall.SW_SHOWNORMAL)
+	// ShellExecuteW returns a value greater than 32 on success.
+	if int(result) <= 32 {
+		return ErrProcessLaunchFailed
+	}
+	return nil
 }
 
 func systemRoot() string {

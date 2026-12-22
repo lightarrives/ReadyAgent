@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/testlinks"
 )
 
 func TestFileTicketStoreCreatesAndAtomicallyClaimsProtectedTicket(t *testing.T) {
@@ -75,8 +77,8 @@ func TestFileTicketStoreRejectsSymlinkedRootAndUnknownTicketFields(t *testing.T)
 	helper := filepath.Join(home, "helper")
 	mustExecutable(t, helper)
 	root := filepath.Join(home, "launch")
-	outside := t.TempDir()
-	if err := os.Symlink(outside, root); err != nil {
+	outside := testlinks.Target(t)
+	if err := testlinks.Create(outside, root); err != nil {
 		t.Fatal(err)
 	}
 	store, err := NewFileTicketStore(home, root, helper)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/testlinks"
 )
 
 const (
@@ -385,10 +387,10 @@ func TestManagerRejectsSymlinkedManagedParent(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	outside := t.TempDir()
+	outside := testlinks.Target(t)
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
 	codex := writeExecutable(t, filepath.Join(home, "codex"))
-	if err := os.Symlink(outside, filepath.Join(home, ".codex")); err != nil {
+	if err := testlinks.Create(outside, filepath.Join(home, ".codex")); err != nil {
 		t.Fatal(err)
 	}
 	manager := newTestManager(t, home, helper, map[string]Installation{
@@ -407,7 +409,7 @@ func TestManagedFileMutationStaysBoundToOpenedDirectory(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	outside := t.TempDir()
+	outside := testlinks.Target(t)
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
 	manager := newTestManager(t, home, helper, nil, nil, time.Now)
 	managedPath := filepath.Join(home, ".codex", CodexProfileFileName)
@@ -421,7 +423,7 @@ func TestManagedFileMutationStaysBoundToOpenedDirectory(t *testing.T) {
 	if err := os.Rename(filepath.Join(home, ".codex"), pinnedParent); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(home, ".codex")); err != nil {
+	if err := testlinks.Create(outside, filepath.Join(home, ".codex")); err != nil {
 		t.Fatal(err)
 	}
 	content := []byte("pinned-directory\n")
@@ -491,18 +493,25 @@ func TestManagerDoesNotFollowInterceptedManifestPath(t *testing.T) {
 	home := t.TempDir()
 	helper := writeExecutable(t, filepath.Join(home, "helper"))
 	codex := writeExecutable(t, filepath.Join(home, "codex"))
-	outside := filepath.Join(t.TempDir(), "outside.json")
+	outside := filepath.Join(testlinks.Target(t), TargetCodexCLI+".json")
 	mustWriteFile(t, outside, []byte("outside-owned\n"), 0o600)
-	var manager *Manager
-	manager = newTestManager(t, home, helper, map[string]Installation{
+	var linkPath string
+	manager := newTestManager(t, home, helper, map[string]Installation{
 		TargetCodexCLI: {TargetID: TargetCodexCLI, InstallationID: "codex-install", Executable: codex, Version: testCodexVersion},
 	}, func(context.Context, Installation, string) error {
-		manifestPath := manager.manifestPath(TargetCodexCLI)
-		if err := os.MkdirAll(filepath.Dir(manifestPath), 0o700); err != nil {
-			return err
+		if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
+			t.Fatal(err)
 		}
-		return os.Symlink(outside, manifestPath)
+		if runtime.GOOS == "windows" {
+			return testlinks.Create(filepath.Dir(outside), linkPath)
+		}
+		return os.Symlink(outside, linkPath)
 	}, time.Now)
+	linkPath = manager.manifestPath(TargetCodexCLI)
+	if runtime.GOOS == "windows" {
+		// Junctions redirect a directory, so intercept the manifest's parent.
+		linkPath = filepath.Dir(linkPath)
+	}
 
 	plan, err := manager.Plan(context.Background(), TargetCodexCLI, "codex-install")
 	if err != nil {
@@ -514,8 +523,11 @@ func TestManagerDoesNotFollowInterceptedManifestPath(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(home, ".codex", CodexProfileFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("managed profile was not rolled back: %v", err)
 	}
-	if info, err := os.Lstat(manager.manifestPath(TargetCodexCLI)); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("concurrent manifest path was unexpectedly changed: info=%v, error=%v", info, err)
+	if _, err := os.Readlink(linkPath); err != nil {
+		t.Fatalf("concurrent manifest link was unexpectedly changed: %v", err)
+	}
+	if got := string(mustReadFile(t, manager.manifestPath(TargetCodexCLI))); got != "outside-owned\n" {
+		t.Fatalf("concurrent manifest target changed: %q", got)
 	}
 	if got := string(mustReadFile(t, outside)); got != "outside-owned\n" {
 		t.Fatalf("symlink destination changed: %q", got)

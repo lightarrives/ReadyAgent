@@ -38,7 +38,7 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 		requiredPath = filepath.Join(bundle, "Contents", "MacOS")
 	}
 	var opened []string
-	var checkErr error
+	var checkErr, openErr error
 	refreshed := false
 	terminalOpened := false
 	manager := mustManager(t, ManagerConfig{
@@ -62,7 +62,7 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 				t.Fatal("opened Claude before refreshing its catalog")
 			}
 			opened = append(opened, path)
-			return nil
+			return openErr
 		},
 		Now: func() time.Time { return time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC) },
 	})
@@ -93,6 +93,17 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 	}
 	checkErr = nil
 
+	// An OS activation failure must retain the target for launchErrorCode.
+	openErr = os.ErrPermission
+	plan, err = manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeOfficial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := manager.Execute(context.Background(), plan.LaunchPlanID); !errors.Is(err, ErrProcessLaunchFailed) || got.TargetID != TargetClaudeDesktop {
+		t.Fatalf("activation failure = %+v, %v", got, err)
+	}
+	openErr = nil
+
 	// Desktop targets have no managed mode and no project launch.
 	if _, err := manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeManaged, ProfileVersion: "2026.09.07.1"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("Plan(desktop managed) error = %v", err)
@@ -109,8 +120,8 @@ func TestDesktopOfficialLaunchOpensTheBundleWithoutATicket(t *testing.T) {
 	if err := os.Remove(requiredPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Execute(context.Background(), plan.LaunchPlanID); !errors.Is(err, ErrInstallationChanged) {
-		t.Fatalf("Execute() on a broken bundle error = %v", err)
+	if got, err := manager.Execute(context.Background(), plan.LaunchPlanID); !errors.Is(err, ErrInstallationChanged) || got.TargetID != TargetClaudeDesktop {
+		t.Fatalf("Execute() on a broken bundle = %+v, %v", got, err)
 	}
 }
 
