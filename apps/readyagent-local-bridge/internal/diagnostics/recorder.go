@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/gatewaymodels"
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
 )
 
@@ -47,6 +48,7 @@ type Latest struct {
 }
 
 type record struct {
+	discovery  *gatewaymodels.Evidence
 	kind       string
 	stage      string
 	errorCode  string
@@ -160,13 +162,28 @@ func (r *Recorder) saveLocked() {
 // Record stores a failure. Empty or malformed codes are ignored so callers
 // can pass through whatever a lower layer produced.
 func (r *Recorder) Record(targetID, kind, stage, errorCode string) {
+	r.RecordDiscovery(targetID, kind, stage, errorCode, nil, false)
+}
+
+// A recovered discovery or a background check belongs in bounded history,
+// not in the user's latest unresolved failure.
+func (r *Recorder) RecordDiscovery(targetID, kind, stage, errorCode string, discovery *gatewaymodels.Evidence, archiveOnly bool) {
+	if discovery != nil && discovery.Protocol == "" {
+		discovery = nil
+	}
 	// Only fixed diagnostic text. Never persist a path, stderr or API response.
 	_, suffix, _ := strings.Cut(errorCode, "-")
 	_, reason, _ := strings.Cut(suffix, "-")
-	r.RecordDetail(targetID, kind, stage, errorCode, localFailureDetails[reason])
+	r.record(targetID, kind, stage, errorCode, localFailureDetails[reason], discovery, archiveOnly)
 }
 
 var localFailureDetails = map[string]string{
+	"LAUNCH-NO_CLAUDE_MODELS":            "未找到可供 Claude 使用的模型。",
+	"LAUNCH-CATALOG_NO_MODELS":           "未找到可供 Codex 选择的文本模型。",
+	"LAUNCH-MODEL_LIST_CACHED":           "本次未获取到可用模型，已沿用同一凭证的已验证列表。",
+	"LAUNCH-MODEL_ACCESS_DENIED":         "读取模型列表的凭证不可用或访问被拒绝。",
+	"LAUNCH-CATALOG_ACCESS_DENIED":       "读取模型列表被拒绝。",
+	"LAUNCH-MODEL_LIST_UNAVAILABLE":      "无法获取可用的模型列表。",
 	"DETECT-BUNDLED_LAUNCHER":            "发现桌面端 codex-cli/bin/codex 启动脚本，未找到可信的独立 CLI。",
 	"CONFIG-CATALOG_NOT_CONFIGURED":      "缺少 Codex 默认模型或有效的模型目录配置。",
 	"CONFIG-CATALOG_DISCOVERY_FAILED":    "未能确定需要验证的本机 Codex 程序。",
@@ -188,6 +205,10 @@ var localFailureDetails = map[string]string{
 
 // RecordDetail is Record with the operation's error_detail.
 func (r *Recorder) RecordDetail(targetID, kind, stage, errorCode, detail string) {
+	r.record(targetID, kind, stage, errorCode, detail, nil, false)
+}
+
+func (r *Recorder) record(targetID, kind, stage, errorCode, detail string, discovery *gatewaymodels.Evidence, archiveOnly bool) {
 	if targetID == "" || !errorCodePattern.MatchString(errorCode) {
 		return
 	}
@@ -198,10 +219,13 @@ func (r *Recorder) RecordDetail(targetID, kind, stage, errorCode, detail string)
 		now.Sub(prev.occurredAt) >= 0 && now.Sub(prev.occurredAt) < 30*time.Minute {
 		return
 	}
-	r.latest[targetID] = record{kind: kind, stage: stage, errorCode: errorCode, detail: boundedDetail(detail), occurredAt: now}
-	r.saveLocked()
+	item := record{kind: kind, stage: stage, errorCode: errorCode, detail: boundedDetail(detail), occurredAt: now, discovery: discovery}
+	if !archiveOnly {
+		r.latest[targetID] = item
+		r.saveLocked()
+	}
 	if r.path != "" {
-		r.archiveLocked(targetID, r.latest[targetID])
+		r.archiveLocked(targetID, item)
 	}
 }
 

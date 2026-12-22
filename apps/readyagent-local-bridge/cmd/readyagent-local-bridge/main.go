@@ -217,13 +217,13 @@ func main() {
 				if err != nil {
 					return nil, err
 				}
-				return gatewaymodels.List(ctx, modelListClient, baseURL, key)
+				return gatewaymodels.ListAvailable(ctx, modelListClient, baseURL, key)
 			}
 			token, exchangeErr := credentials.ExchangeToken(ctx, targetID)
 			if exchangeErr != nil {
 				return nil, exchangeErr
 			}
-			return gatewaymodels.List(ctx, modelListClient, baseURL, token)
+			return gatewaymodels.ListAvailable(ctx, modelListClient, baseURL, token)
 		},
 		Profiles: profiles,
 		// The desktop applications are different releases per platform

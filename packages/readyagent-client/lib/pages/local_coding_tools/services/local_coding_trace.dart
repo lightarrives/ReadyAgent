@@ -28,6 +28,7 @@ class LocalCodingTrace {
   static final _file = RegExp(r'^client-\d+-[a-f0-9]{24}\.json$');
   final _steps = <String>[];
   final _timer = Stopwatch()..start();
+  Map<String, Object?>? _discovery;
   String? _app;
   List<String>? _origin;
   String? _failure;
@@ -60,6 +61,38 @@ class LocalCodingTrace {
     if (_steps.isNotEmpty && _steps.last.endsWith(' $name')) return;
     if (_steps.length == 96) _steps.removeAt(0);
     _steps.add('${_timer.elapsedMilliseconds}ms $name');
+  }
+
+  // Only inferred Claude routes have a Dart-side compatibility preflight.
+  // Omit tenant paths, query strings, response text and arbitrary headers.
+  void claudePreflight({required String baseUrl, required String apiKey,
+      required DateTime started, required int? status, required String? requestId,
+      required int? rows, required int matches, required bool cached}) {
+    final uri = Uri.parse(baseUrl);
+    bool safe(String value) =>
+        !value.toLowerCase().contains(apiKey.trim().toLowerCase()) &&
+        !RegExp(r'sk-|token|bearer|secret|password|api[_-]?key', caseSensitive: false)
+            .hasMatch(value);
+    final host = uri.host;
+    final prefix = const {'', '/', '/v1', '/v1/'}.contains(uri.path) ? '' : '/…';
+    _discovery = {
+      'protocol': 'anthropic',
+      'method': 'GET',
+      'startedAt': started.toIso8601String(),
+      'durationMs': DateTime.now().toUtc().difference(started).inMilliseconds,
+      if (host.length <= 150 && safe(host))
+        'endpoint': '${uri.scheme}://${uri.hasPort ? '$host:${uri.port}' : host}$prefix/v1/models',
+      if (status != null) 'httpStatus': status,
+      if (requestId != null && RegExp(r'^[a-zA-Z0-9_-]{6,96}$').hasMatch(requestId) &&
+          safe(requestId)) 'requestId': requestId,
+      'complete': rows != null,
+      if (rows != null) 'rowsReceived': rows,
+      if (rows != null) 'enabledMatches': matches,
+      'outcome': rows == null ? 'request_failed' : rows == 0 ? 'empty_data' :
+          matches == 0 ? 'no_enabled_match' : 'received',
+      if (rows != null && matches == 0)
+        'cache': cached ? 'verified_same_profile' : 'not_used',
+    };
   }
 
   void fail(String code, StackTrace stack) {
@@ -105,6 +138,7 @@ class LocalCodingTrace {
         'vendor': vendor,
         'code': _failure,
         'steps': _steps,
+        if (_discovery != null) 'modelDiscovery': _discovery,
         'stack': _origin,
       };
 

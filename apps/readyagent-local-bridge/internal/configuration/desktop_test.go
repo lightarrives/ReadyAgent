@@ -285,6 +285,8 @@ func TestClaudeRestartOnlyForNewlyAppliedModels(t *testing.T) {
 	check([]string{profile.Model, "claude-old", "claude-new"}, nil, "added", nil)
 	check([]string{"claude-new", profile.Model, "claude-old"}, nil, "", nil)
 	check([]string{profile.Model, "claude-new"}, nil, "", nil)
+	check(nil, nil, "cached_empty", nil)
+	check([]string{profile.Model, "claude-new"}, nil, "", nil)
 	check(nil, gatewaymodels.ErrUnavailable, "cached", nil)
 	check([]string{"claude-latest", "claude-new"}, nil, "added", nil)
 	check([]string{"claude-latest", "claude-new"}, nil, "", nil)

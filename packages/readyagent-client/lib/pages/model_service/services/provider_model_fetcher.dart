@@ -21,17 +21,19 @@ class FetchedModel {
 }
 
 class ProviderModelFetchResult {
-  const ProviderModelFetchResult.ok(this.models)
+  const ProviderModelFetchResult.ok(this.models, {this.statusCode, this.requestId, this.rowsReceived})
       : ok = true,
         insufficientBalance = false,
-        statusCode = null,
         message = null;
-  const ProviderModelFetchResult.fail(this.message, {this.statusCode, this.insufficientBalance = false})
+  const ProviderModelFetchResult.fail(this.message, {this.statusCode, this.requestId, this.insufficientBalance = false})
       : ok = false,
+        rowsReceived = null,
         models = const <FetchedModel>[];
 
   final bool ok;
   final int? statusCode;
+  final String? requestId;
+  final int? rowsReceived;
   final bool insufficientBalance;
   final List<FetchedModel> models;
   final String? message;
@@ -133,6 +135,7 @@ class ProviderModelFetcher {
       final models = <FetchedModel>[];
       final seenModels = <String>{};
       final seenCursors = <String>{};
+      var received = 0;
       var query = {...?queryParameters};
       for (var page = 0; page < 100; page++) {
         final response = await dio.get<dynamic>(
@@ -141,19 +144,23 @@ class ProviderModelFetcher {
           options: Options(headers: headers, followRedirects: false),
         );
         final status = response.statusCode ?? 0;
+        final requestId = response.headers['x-request-id']?.firstOrNull ??
+            response.headers['request-id']?.firstOrNull ??
+            response.headers['x-oneapi-request-id']?.firstOrNull;
         if (status < 200 || status >= 300) {
           if (status == 402 || (const {400, 403, 429}.contains(status) &&
               RegExp(r'余额不足|账户欠费|额度不足|insufficient[ _](balance|funds|credits)|credit balance is too low|not enough credits',
                   caseSensitive: false).hasMatch(response.data.toString()))) {
             return ProviderModelFetchResult.fail('余额不足，请充值后使用',
-                statusCode: status, insufficientBalance: true);
+                statusCode: status, requestId: requestId, insufficientBalance: true);
           }
           if (status == 401 || status == 403) {
-            return ProviderModelFetchResult.fail('密钥无效或未授权（HTTP $status）', statusCode: status);
+            return ProviderModelFetchResult.fail('密钥无效或未授权（HTTP $status）', statusCode: status, requestId: requestId);
           }
-          return ProviderModelFetchResult.fail('请求失败（HTTP $status）');
+          return ProviderModelFetchResult.fail('请求失败（HTTP $status）', statusCode: status, requestId: requestId);
         }
         final batch = parse(response.data);
+        received += batch.length;
         models.addAll(batch.where((m) => seenModels.add(m.modelId)));
         final body = response.data as Map;
         String? cursor;
@@ -173,7 +180,8 @@ class ProviderModelFetcher {
           throw const FormatException('invalid pagination');
         }
         if (cursor == null || cursor.isEmpty) {
-          return ProviderModelFetchResult.ok(models);
+          return ProviderModelFetchResult.ok(models, statusCode: status,
+              requestId: requestId, rowsReceived: received);
         }
         if (!seenCursors.add(cursor)) {
           throw const FormatException('repeated pagination');

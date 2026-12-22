@@ -169,6 +169,9 @@ func (r *Recorder) archiveLocked(target string, item record) {
 		"target": label(target), "kind": label(item.kind), "stage": label(item.stage), "code": item.errorCode,
 		"reason": localFailureDetails[reason], "session": r.trace, "stack": stack(),
 	}
+	if item.discovery != nil {
+		event["modelDiscovery"] = item.discovery
+	}
 	if r.ConfigPath != nil {
 		event["config"] = fact(r.ConfigPath(target))
 	}

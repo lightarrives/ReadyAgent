@@ -266,7 +266,9 @@ Future<String> prepareLocalCodingService({
     // Only inferred Anthropic endpoints need a compatibility preflight.
     // Declared routes use the post-commit refresh with the saved revision.
     final discover = selection == null && probe && claudeModels.isNotEmpty;
+    var usedPicker = false;
     if (discover) {
+      final started = DateTime.now().toUtc();
       LocalCodingTrace.current?.step('provider.models');
       final result = await const ProviderModelFetcher().fetch(
         endpointType: AiEndpointType.anthropicMessages,
@@ -276,6 +278,23 @@ Future<String> prepareLocalCodingService({
       ).timeout(const Duration(milliseconds: 600),
           onTimeout: () => const ProviderModelFetchResult.fail('timeout'));
       LocalCodingTrace.current?.step(result.ok ? 'models.ok' : 'models.${result.statusCode ?? "unavailable"}');
+      final visible = result.models.map((m) => m.modelId).toSet();
+      var available = candidates.where((m) => visible.contains(m.modelId));
+      final matches = available.length;
+      if (result.ok && matches == 0 && !visible.any(isClaudeModelId)) {
+        final saved = await session.byokSettings(target: vendor.cliTarget, apiKey: apiKey);
+        final verified = saved['discovered_models'];
+        if (saved['key_matches'] == true && saved['base_url'] == url &&
+            saved['profile_version'] is String && saved['profile_version'] == previous['profile_version'] &&
+            verified is List) {
+          final cached = verified.whereType<String>().toSet();
+          available = candidates.where((m) => cached.contains(m.modelId));
+          usedPicker = available.isNotEmpty;
+        }
+      }
+      LocalCodingTrace.current?.claudePreflight(baseUrl: url, apiKey: apiKey,
+          started: started, status: result.statusCode, requestId: result.requestId,
+          rows: result.rowsReceived, matches: matches, cached: usedPicker);
       if (result.insufficientBalance) {
         onInsufficientBalance?.call();
       } else if (result.statusCode == 401 || result.statusCode == 403) {
@@ -285,20 +304,23 @@ Future<String> prepareLocalCodingService({
                 ? 'LCT-CLAUDE_DESKTOP-CONFIG-MODEL_ACCESS_DENIED' : null);
       }
       if (result.ok) {
-        final visible = result.models.map((m) => m.modelId).toSet();
-        final available = candidates.where((m) => visible.contains(m.modelId));
         if (available.isEmpty) {
           throw LocalCodingServiceSelectionException(
               '${provider.name} 当前密钥无法使用已启用的 Claude 模型',
               diagnosticCode: 'LCT-CLAUDE_DESKTOP-CONFIG-NO_CLAUDE_MODELS');
         }
-        if (!visible.contains(model.modelId)) {
+        final preferred = model.modelId;
+        if (!available.any((item) => item.modelId == preferred)) {
           final family = RegExp(r'claude-(haiku|sonnet|opus|fable)', caseSensitive: false)
               .firstMatch(model.modelId)?.group(0)?.toLowerCase();
           model = available.where((m) => family != null &&
               m.modelId.toLowerCase().contains(family)).firstOrNull ?? available.first;
         }
-        desktopModels = {model.modelId, ...available.map((m) => m.modelId)}.toList();
+        // Do not rotate the credential revision just because the cached
+        // picker is a subset of the original selection.
+        if (!usedPicker || preferred != model.modelId) {
+          desktopModels = {model.modelId, ...available.map((m) => m.modelId)}.toList();
+        }
       }
     }
     final selected = model;
@@ -328,6 +350,10 @@ Future<String> prepareLocalCodingService({
     // A save rotates the profile revision. Reuse the current revision only
     // after the keychain confirms that the key and all public settings match.
     final currentKey = await session.byokSettings(target: vendor.cliTarget, apiKey: apiKey);
+    if (usedPicker && (currentKey['key_matches'] != true || currentKey['base_url'] != url ||
+        currentKey['profile_version'] != previous['profile_version'])) {
+      throw const LocalCodingServiceSelectionException('检测期间模型服务配置已变化，请重新选择');
+    }
     final unchanged = currentKey['key_matches'] == true &&
         currentKey['base_url'] == url && currentKey['model'] == model.modelId &&
         currentKey['profile_version'] == previous['profile_version'] &&

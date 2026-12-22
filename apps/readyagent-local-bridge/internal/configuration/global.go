@@ -1233,7 +1233,15 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (st
 			}
 			return Status{}, err
 		}
-		return m.fullStatusLocked(targetID)
+		status, err := m.fullStatusLocked(targetID)
+		// A live reconciliation can be the first successful discovery.
+		if c := plan.CodexCatalog; err == nil && c != nil && !c.cached && c.Record.Enabled && c.Record.ProviderModels {
+			profile := m.profiles[authorization.Environment][profileTarget(targetID)]
+			if profile.Version == authorization.ProfileVersion {
+				m.savePicker(TargetCodexDesktop, profile, c.Content, &c.Record, nil)
+			}
+		}
+		return status, err
 	case ActionRestoreGlobal:
 		if plan.BackupBeforeRestore {
 			// Without a record there is no earlier backup: keep the file as it

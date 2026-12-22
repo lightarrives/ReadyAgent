@@ -12,6 +12,54 @@ import 'package:readyagent_client/pages/local_coding_tools/services/local_coding
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final vendor in LocalCodingVendor.profileVendors) {
+    testWidgets('${vendor.name} 空列表沿用缓存，后台只复查一次，不自动打开或循环',
+        (tester) async {
+      final target = vendor.desktopTarget;
+      final svc = _RecordingOperations()
+        ..snapshot = _installedOfficialSnapshot(profiles: {target: 'rev-1'})
+        ..catalogStatus = 'cached_empty';
+      final container = _container(svc);
+      await container.read(localCodingToolsProvider.future);
+      final notifier = container.read(localCodingToolsProvider.notifier);
+      expect((await notifier.openApp(target)).modelCatalogStatus, 'cached_empty');
+      await tester.pump(const Duration(seconds: 14));
+      expect(svc.modelRefreshes, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(svc.modelRefreshes, 1);
+      await tester.pump(const Duration(minutes: 2));
+      expect(svc.modelRefreshes, 1);
+      expect(svc.openAppCalls, 1);
+      await notifier.refreshDesktopModels(target, afterSwitch: true,
+          confirmDesktopRestart: () async => false);
+      svc.catalogStatus = 'updated';
+      await notifier.openApp(target);
+      await tester.pump(const Duration(minutes: 1));
+      expect(svc.modelRefreshes, 2);
+    });
+
+    testWidgets('${vendor.name} 没有缓存保留报错，凭证变化取消后台复查',
+        (tester) async {
+      final target = vendor.desktopTarget;
+      final profiles = {target: 'rev-1'};
+      final svc = _RecordingOperations()
+        ..snapshot = _installedOfficialSnapshot(profiles: profiles)
+        ..launchFailure = LocalCodingToolsException(
+            vendor == LocalCodingVendor.claude
+                ? 'LCT-CLAUDE_DESKTOP-LAUNCH-NO_CLAUDE_MODELS'
+                : 'LCT-CODEX_DESKTOP-LAUNCH-CATALOG_NO_MODELS',
+            'empty');
+      final container = _container(svc);
+      await container.read(localCodingToolsProvider.future);
+      final notifier = container.read(localCodingToolsProvider.notifier);
+      await expectLater(notifier.openApp(target), throwsA(isA<LocalCodingToolsException>()));
+      await tester.pump(const Duration(seconds: 15));
+      expect(svc.modelRefreshes, 1);
+      await expectLater(notifier.openApp(target), throwsA(isA<LocalCodingToolsException>()));
+      profiles[target] = 'rev-2';
+      await tester.pump(const Duration(seconds: 15));
+      expect(svc.modelRefreshes, 1);
+    });
+
     test('${vendor.name} 手动打开等待正在进行的检查，失败仍然实时检查并打开', () async {
       final gate = Completer<void>();
       final svc = _RecordingOperations()
@@ -985,6 +1033,7 @@ ProviderContainer _container(_RecordingOperations svc) {
 /// 已安装、走官方服务、可切换的快照;[switched] 里的形态视为已切且 L3;
 /// [notInstalled] / [repairable] 里的形态分别未安装 / 安装损坏。
 LocalCodingToolsSnapshot _installedOfficialSnapshot({
+  Map<LocalCodingTarget, String> profiles = const {},
   String cliRevision = '',
   Set<LocalCodingTarget> switched = const {},
   Set<LocalCodingTarget> upgrade = const {},
@@ -1034,7 +1083,7 @@ LocalCodingToolsSnapshot _installedOfficialSnapshot({
           globalUpgradeAvailable: upgrade.contains(target),
         ),
     },
-    expectedProfileVersions: const {},
+    expectedProfileVersions: profiles,
     registrationAvailable: true,
     supportedMethods: const {
       'install.plan',
@@ -1165,6 +1214,8 @@ class _RecordingOperations implements LocalCodingToolsOperations {
   LocalCodingTarget? restoredTarget;
 
   int modelRefreshes = 0;
+  String catalogStatus = '';
+  LocalCodingToolsException? launchFailure;
   Future<void>? modelRefresh;
 
   @override
@@ -1174,7 +1225,7 @@ class _RecordingOperations implements LocalCodingToolsOperations {
   }) async {
     modelRefreshes++;
     await modelRefresh;
-    return null;
+    return catalogStatus;
   }
 
   @override
@@ -1184,7 +1235,9 @@ class _RecordingOperations implements LocalCodingToolsOperations {
   }) async {
     openAppCalls++;
     openedTarget = target;
+    if (launchFailure != null) throw launchFailure!;
     return LocalCodingLaunchResult(
+        modelCatalogStatus: catalogStatus,
         target: target, state: 'launched', projectName: '~');
   }
 

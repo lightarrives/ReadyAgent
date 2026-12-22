@@ -70,7 +70,16 @@ func claudeTier(tier string) bool {
 	return false
 }
 
-func listAvailable(ctx context.Context, client *http.Client, baseURL, token string, claude bool) ([]string, error) {
+func listAvailable(ctx context.Context, client *http.Client, baseURL, token string, claude bool) (result []string, failure error) {
+	trace := evidence(ctx)
+	if trace != nil {
+		trace.Started = time.Now().UTC()
+		trace.Protocol = "openai"
+		if claude {
+			trace.Protocol = "anthropic"
+		}
+		defer func() { trace.finish(ctx, len(result), failure, claude) }()
+	}
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.TrimSpace(token) == "" || client == nil {
 		return nil, ErrUnavailable
@@ -107,6 +116,12 @@ func listAvailable(ctx context.Context, client *http.Client, baseURL, token stri
 				continue
 			}
 			validRows++
+			if trace != nil {
+				trace.Valid++
+				if len(trace.Sample) < 6 && safeModel.MatchString(id) && !opaqueValue.MatchString(id) && safeEvidenceValue(id, token) {
+					trace.Sample = append(trace.Sample, id)
+				}
+			}
 			if claude && !ClaudeModelID(id) && !claudeTier(item.Tier) {
 				continue
 			}
@@ -189,11 +204,19 @@ func readPage(ctx context.Context, client *http.Client, endpoint, token string, 
 		request.Header.Set("x-api-key", token)
 	}
 	request.Header.Set("Accept", "application/json")
+	trace := evidence(ctx)
+	var fact *requestFact
+	if trace != nil {
+		fact = trace.request(request.URL, token)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return page, ErrUnavailable
 	}
 	defer response.Body.Close()
+	if fact != nil {
+		fact.response(response, token)
+	}
 	if PaymentResponse(response) {
 		return page, ErrInsufficientBalance
 	}
@@ -209,6 +232,11 @@ func readPage(ctx context.Context, client *http.Client, endpoint, token string, 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))
 	if err != nil || len(raw) > maxBodyBytes || json.Unmarshal(raw, &page) != nil || page.Data == nil {
 		return page, ErrInvalid
+	}
+	if fact != nil {
+		count := len(page.Data)
+		fact.Rows = &count
+		trace.Rows += count
 	}
 	return page, nil
 }

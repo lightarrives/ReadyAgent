@@ -179,6 +179,20 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 		// The existing configuration has already passed local validation. Keep
 		// the picker and the last good catalog untouched until the next refresh.
 		return "insufficient_balance", 0, nil
+	case fetchErr == nil && len(models) == 0:
+		// Neither a manually configured list nor a failed access check is
+		// evidence of a working picker. Never replace a good list with [].
+		cache := recorded.DesktopCatalog
+		if cache != nil && cache.ProfileVersion == profile.Version && !cache.ConfiguredOnly && len(cache.Models) > 0 {
+			return "cached_empty", 0, nil
+		}
+		if cache == nil || cache.ConfiguredOnly {
+			models = m.readPicker(target, profile).Models
+		}
+		if len(models) == 0 {
+			return "", 0, ErrClaudeModelsEmpty
+		}
+		change.status = "cached_empty"
 	case fetchErr == nil:
 		if len(previous) > 0 {
 			known := make(map[string]bool, len(previous))
@@ -238,7 +252,7 @@ func (m *Manager) PrepareClaudeDesktop(ctx context.Context, installationID strin
 			return "", 0, ErrClaudeModelSetup
 		}
 	}
-	if fetchErr == nil || errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
+	if (fetchErr == nil && change.status != "cached_empty") || errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {
 		m.savePicker(target, profile, nil, nil, models)
 	}
 	if errors.Is(fetchErr, gatewaymodels.ErrAccessDenied) {

@@ -384,6 +384,10 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         timer.cancel();
       }
       _pollTimers.clear();
+      for (final timer in _modelRetries.values) {
+        timer.cancel();
+      }
+      _modelRetries.clear();
     });
     // 登录后立刻进页面时后台那次自动重新接入可能还没跑:先接入再检测,卡片不会先闪
     // 一下「需要处理 · 授权已失效」(并发由服务合并为一次)。
@@ -1437,6 +1441,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   Future<Object?> restoreTargets(List<LocalCodingTarget> targets) async {
     if (state.isLoading || targets.isEmpty) return null;
     final desktop = targets.first.vendor.desktopTarget;
+    _modelRetries.remove(desktop)?.cancel();
     _switchGeneration[desktop] = (_switchGeneration[desktop] ?? 0) + 1;
     return _runBatch(
       LocalCodingBatchKind.restore,
@@ -1733,10 +1738,35 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
 
   final _switchGeneration = <LocalCodingTarget, int>{};
 
+  final _modelRetries = <LocalCodingTarget, Timer>{};
+
+  static bool _emptyCatalog(String code) =>
+      code.endsWith('-NO_CLAUDE_MODELS') || code.endsWith('-CATALOG_NO_MODELS');
+
+  // Bridge sessions end after each RPC. Retry once in a fresh session,
+  // without relaunching the app or replaying the user's switch.
+  void _retryEmptyModels(LocalCodingTarget target, int? generation,
+      String? revision, Future<bool> Function()? confirm) {
+    bool current() => ref.mounted && _switchGeneration[target] == generation &&
+        state.value?.snapshot.expectedProfileVersions[target] == revision;
+    if (revision == null || revision.isEmpty || !current()) return;
+    _modelRetries.remove(target)?.cancel();
+    _modelRetries[target] = Timer(const Duration(seconds: 15), () {
+      _modelRetries.remove(target);
+      if (!current()) return;
+      unawaited(refreshDesktopModels(target, retryEmpty: false,
+          confirmDesktopRestart: confirm ?? () async => false)
+          .catchError((Object _) {
+        // The bridge archives the failure. Keep the regular six-hour check.
+      }));
+    });
+  }
+
   Future<void> refreshDesktopModels(
     LocalCodingTarget target, {
     required Future<bool> Function() confirmDesktopRestart,
     bool afterSwitch = false,
+    bool retryEmpty = true,
   }) async {
     final vendor = target.vendor;
     if (afterSwitch) {
@@ -1759,11 +1789,15 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         _isBusy(target) || _isBusy(vendor.cliTarget)) {
       return;
     }
+    _modelRetries.remove(target)?.cancel();
     final refresh = _service.refreshDesktopModels(
       target, confirmDesktopRestart: () async =>
           current() && await confirmDesktopRestart() && current(),
     ).then((status) {
       if (!current() || revision == null) return;
+      if (status == 'cached_empty' && retryEmpty) {
+        _retryEmptyModels(target, generation, revision, confirmDesktopRestart);
+      }
       if (status == 'insufficient_balance') {
         ref.read(localCodingBalanceWarningProvider(vendor).notifier).state = revision;
       }
@@ -1771,6 +1805,11 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     _refreshingModels[target] = refresh;
     try {
       await refresh;
+    } on LocalCodingBridgeException catch (error) {
+      if (retryEmpty && _emptyCatalog(error.code)) {
+        _retryEmptyModels(target, generation, revision, confirmDesktopRestart);
+      }
+      rethrow;
     } finally {
       _refreshingModels.remove(target);
     }
@@ -1791,7 +1830,20 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         // Foreground preflight reports its own errors.
       }
       final revision = state.value?.snapshot.expectedProfileVersions[target];
-      final result = await _service.openApp(target, confirmDesktopRestart: confirmDesktopRestart);
+      final generation = _switchGeneration[target];
+      _modelRetries.remove(target)?.cancel();
+      final LocalCodingLaunchResult result;
+      try {
+        result = await _service.openApp(target, confirmDesktopRestart: confirmDesktopRestart);
+      } on LocalCodingToolsException catch (error) {
+        if (_emptyCatalog(error.code)) {
+          _retryEmptyModels(target, generation, revision, confirmDesktopRestart);
+        }
+        rethrow;
+      }
+      if (result.modelCatalogStatus == 'cached_empty') {
+        _retryEmptyModels(target, generation, revision, confirmDesktopRestart);
+      }
       if (ref.mounted && revision != null &&
           state.value?.snapshot.expectedProfileVersions[target] == revision) {
         final warning = localCodingBalanceWarningProvider(target.vendor);

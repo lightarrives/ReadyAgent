@@ -1891,6 +1891,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
             _catalogHint = switch (result.modelCatalogStatus) {
               'deferred' => '新模型将在下次完全退出并重新打开 ${vendor.displayName} 后生效。',
               'updated' => '模型列表已更新。如果看不到新模型，请保存任务，完全退出 $_desktopName 后重新打开。',
+              'cached_empty' => '本次未获取到可用模型，已沿用上次验证通过的列表，稍后会自动复查。',
               'cached' => '暂时无法更新模型列表，已沿用上次的列表。稍后可再点「打开桌面端」重试。',
               _ => null,
             };

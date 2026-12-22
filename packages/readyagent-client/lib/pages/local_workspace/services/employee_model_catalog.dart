@@ -133,8 +133,9 @@ class EmployeeModelCatalog {
         final cached = saved?.revision == revision ? saved : null;
         // A complete desktop refresh survives restore and app restart. Never
         // fall straight back to an old Claude-only selection on a slow GET.
-        available = cached?.ids ??
-            (check['discovered_models'] as List?)?.whereType<String>().toSet() ??
+        final verified = cached?.ids ??
+            (check['discovered_models'] as List?)?.whereType<String>().toSet();
+        available = verified ??
             (info['desktop_models'] as List?)?.whereType<String>().toSet();
         if (refresh ||
             cached == null ||
@@ -154,9 +155,20 @@ class EmployeeModelCatalog {
             throw const LocalModelException('模型服务已切换，请重新选择模型');
           }
           if (result.ok) {
-            available = result.models.map((m) => m.modelId).toSet();
-            _visible[vendor] =
-                (revision: revision, ids: available, at: DateTime.now());
+            final ids = result.models.map((m) => m.modelId).toSet();
+            if (hasCompatibleModels(vendor, ids)) {
+              available = ids;
+              _visible[vendor] =
+                  (revision: revision, ids: ids, at: DateTime.now());
+            } else {
+              // Empty discovery must neither erase the verified picker nor
+              // turn manually configured hints into a verified response.
+              available = verified ?? const <String>{};
+            }
+          } else if (!result.insufficientBalance &&
+              (result.statusCode == 401 || result.statusCode == 403)) {
+            _visible.remove(vendor);
+            throw const LocalModelException('模型服务拒绝读取模型列表，请检查密钥及模型权限。');
           }
         }
       }
@@ -169,6 +181,10 @@ class EmployeeModelCatalog {
 
   static final _visible =
       <LocalCodingVendor, ({String revision, Set<String> ids, DateTime at})>{};
+
+  static bool hasCompatibleModels(LocalCodingVendor vendor, Set<String> ids) =>
+      ids.any((id) => classifyModelId(id) == ModelModality.text &&
+          (vendor != LocalCodingVendor.claude || isClaudeModelId(id)));
 
   static EmployeeModelCatalog fromProvider(
     LocalCodingVendor vendor,

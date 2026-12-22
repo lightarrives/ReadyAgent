@@ -44,6 +44,18 @@ func (m *Manager) savePicker(target string, profile GatewayProfile, content []by
 	}
 }
 
+// A subsequent empty reply must not revive a previously rejected key.
+// Only remove the exact snapshot that belonged to this revision.
+func (m *Manager) invalidatePicker(target string, profile GatewayProfile) {
+	path := m.pickerPath(target)
+	before, err := m.snapshot(path, false)
+	var saved pickerCache
+	if err == nil && before.Exists && json.Unmarshal(before.Bytes, &saved) == nil &&
+		saved.Revision == profile.Version && saved.Endpoint == digest([]byte(profile.BaseURL)) {
+		_ = m.removeSnapshotCAS(path, before)
+	}
+}
+
 // PickerModels is a fallback for the employee menu, not a replacement for
 // BYOK DesktopModels (the original settings used to identify the provider).
 func (m *Manager) PickerModels(target, revision, baseURL string) []string {

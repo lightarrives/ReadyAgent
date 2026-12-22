@@ -180,17 +180,18 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return config.Configurations.Status(ctx, targetID)
 		}
 		rpcConfig.ConfigPlan = func(ctx context.Context, params rpc.ConfigPlanParams) (any, error) {
+			ctx, evidence := gatewaymodels.Capture(ctx)
 			plan, err := config.Configurations.PlanWithType(ctx, params.TargetID, params.InstallationID, params.Type)
 			if errors.Is(err, configuration.ErrPolicyConflict) {
 				code := "LCT-" + strings.ToUpper(params.TargetID) + "-CONFIG-POLICY_CONFLICT"
 				if config.Diagnostics != nil {
-					config.Diagnostics.Record(params.TargetID, diagnostics.KindConfig, "plan", code)
+					config.Diagnostics.RecordDiscovery(params.TargetID, diagnostics.KindConfig, "plan", code, evidence, false)
 				}
 				return nil, operation.Fail(code, err)
 			}
 			if code := configurationFailureCode(params.TargetID, err); code != "" {
 				if config.Diagnostics != nil {
-					config.Diagnostics.Record(params.TargetID, diagnostics.KindConfig, "plan", code)
+					config.Diagnostics.RecordDiscovery(params.TargetID, diagnostics.KindConfig, "plan", code, evidence, false)
 				}
 				return nil, operation.Fail(code, err)
 			}
@@ -225,14 +226,17 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			})
 		}
 		rpcConfig.RefreshDesktopModels = func(ctx context.Context, planID string) (any, error) {
-			return config.Launches.RefreshDesktopModels(ctx, planID)
+			ctx, evidence := gatewaymodels.Capture(ctx)
+			result, err := config.Launches.RefreshDesktopModels(ctx, planID)
+			if code := recordModelCheck(config.Diagnostics, result, err, evidence, true); code != "" {
+				return nil, operation.Fail(code, err)
+			}
+			return result, err
 		}
 		rpcConfig.LaunchExecute = func(ctx context.Context, params rpc.LaunchExecuteParams) (any, error) {
+			ctx, evidence := gatewaymodels.Capture(ctx)
 			result, err := config.Launches.ExecuteLaunch(ctx, params.PlanID, params.RestartDesktop)
-			if code := launchErrorCode(result.TargetID, err); code != "" {
-				if config.Diagnostics != nil {
-					config.Diagnostics.Record(result.TargetID, diagnostics.KindLaunch, "execute", code)
-				}
+			if code := recordModelCheck(config.Diagnostics, result, err, evidence, false); code != "" {
 				return nil, operation.Fail(code, err)
 			}
 			return result, err
@@ -370,6 +374,27 @@ func operationResult(envelope operation.Envelope, err error) (any, error) {
 		return nil, err
 	}
 	return envelope, nil
+}
+
+func recordModelCheck(rec *diagnostics.Recorder, result launch.ExecuteResult, err error, e *gatewaymodels.Evidence, background bool) string {
+	code := launchErrorCode(result.TargetID, err)
+	if rec == nil {
+		return code
+	}
+	stage := "execute"
+	if background {
+		stage = "refresh_models"
+	}
+	if result.ModelCatalogStatus == "cached_empty" {
+		e.Cache = "verified_same_profile"
+		rec.RecordDiscovery(result.TargetID, diagnostics.KindLaunch, stage, "LCT-"+strings.ToUpper(result.TargetID)+"-LAUNCH-MODEL_LIST_CACHED", e, true)
+	} else if code != "" {
+		if e.Complete && e.Compatible != nil && *e.Compatible == 0 {
+			e.Cache = "not_used"
+		}
+		rec.RecordDiscovery(result.TargetID, diagnostics.KindLaunch, stage, code, e, background)
+	}
+	return code
 }
 
 func launchErrorCode(targetID string, err error) string {

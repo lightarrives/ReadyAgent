@@ -90,12 +90,25 @@ func TestCodexOpenRefreshesActiveProviderOnce(t *testing.T) {
 			if string(mustReadFile(t, path)) != saved || string(mustReadFile(t, f.codexPath)) != config {
 				t.Fatal("balance failure changed the last usable catalog or config")
 			}
+			failure = nil
+			open("cached_empty", 1)
+			if string(mustReadFile(t, path)) != saved || string(mustReadFile(t, f.codexPath)) != config {
+				t.Fatal("empty response replaced verified list")
+			}
 			failure = gatewaymodels.ErrAccessDenied
 			_, _, denied := f.manager.PrepareCodexDesktop(context.Background(), f.installs[target].InstallationID)
 			if !errors.Is(denied, ErrCodexModelsUnavailable) || ValidationReason(denied) != "CATALOG_ACCESS_DENIED" {
 				t.Fatalf("lost permission failure: %v", denied)
 			}
-			for _, failure = range []error{nil, gatewaymodels.ErrUnavailable, gatewaymodels.ErrDiscoveryUnsupported, context.DeadlineExceeded} {
+			failure = nil
+			_, _, empty := f.manager.PrepareCodexDesktop(context.Background(), f.installs[target].InstallationID)
+			if ValidationReason(empty) != "CATALOG_NO_MODELS" {
+				t.Fatalf("revived denied picker: %v", empty)
+			}
+			ids = []string{tc.initial, tc.added, "deepseek-later"}
+			open("", 1)
+			ids = nil
+			for _, failure = range []error{gatewaymodels.ErrUnavailable, gatewaymodels.ErrDiscoveryUnsupported, context.DeadlineExceeded} {
 				open("cached", 1)
 				if string(mustReadFile(t, path)) != saved || string(mustReadFile(t, f.codexPath)) != config {
 					t.Fatal("failure changed the last usable catalog or config")

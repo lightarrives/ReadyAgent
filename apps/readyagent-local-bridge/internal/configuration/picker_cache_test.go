@@ -200,3 +200,103 @@ func TestBYOKSwitchWithoutKeychainPickerHint(t *testing.T) {
 		t.Fatal("selected model missing from bootstrap catalog")
 	}
 }
+
+func TestEmptyDiscoveryRequiresVerifiedPicker(t *testing.T) {
+	for _, target := range []string{TargetCodexDesktop, TargetClaudeDesktop} {
+		t.Run(target, func(t *testing.T) {
+			ctx := context.Background()
+			const endpoint = "https://relay.example/v1"
+			var check func() (string, int64, error)
+			var ids []string
+			var m *Manager
+			if target == TargetCodexDesktop {
+				f := newCatalogFixture(t)
+				f.withDesktop(t)
+				m = f.manager
+				m.profiles[EnvironmentProd][TargetCodexCLI] = CodexProfile(GatewayProfile{Version: testProfile, BaseURL: endpoint, Model: "gpt-local", DesktopModels: []string{"gpt-local"}})
+				m.gatewayModelIDs = func(context.Context, string, string) ([]string, error) { return ids, nil }
+				f.switchTo(t, target)
+				check = func() (string, int64, error) { return m.PrepareCodexDesktop(ctx, f.installs[target].InstallationID) }
+			} else {
+				f := newDesktopPickerFixture(t)
+				m = f.manager
+				profile := m.profiles[EnvironmentProd][target]
+				profile.DesktopModels = []string{profile.Model}
+				m.profiles[EnvironmentProd][target] = profile
+				f.switchTo(t, target)
+				check = func() (string, int64, error) {
+					return m.PrepareClaudeDesktop(ctx, f.installs[target].InstallationID, func(context.Context, GatewayProfile) ([]string, error) { return ids, nil })
+				}
+			}
+			if _, _, err := check(); !errors.Is(err, ErrClaudeModelsEmpty) && ValidationReason(err) != "CATALOG_NO_MODELS" {
+				t.Fatalf("unverified hints used: %v", err)
+			}
+			ids = []string{"claude-one", "claude-two"}
+			if _, _, err := check(); err != nil {
+				t.Fatal(err)
+			}
+			before := string(mustReadFile(t, m.pickerPath(target)))
+			ids = nil
+			if status, _, err := check(); err != nil || status != "cached_empty" {
+				t.Fatalf("fallback: %s %v", status, err)
+			}
+			if before != string(mustReadFile(t, m.pickerPath(target))) {
+				t.Fatal("empty response changed cache")
+			}
+			ids = []string{"claude-three"}
+			if status, _, err := check(); err != nil || status != "added" {
+				t.Fatalf("recovery: %s %v", status, err)
+			}
+			profile := m.profiles[EnvironmentProd][profileTarget(target)]
+			for _, other := range []GatewayProfile{{Version: "different-key", BaseURL: profile.BaseURL}, {Version: profile.Version, BaseURL: "https://elsewhere.example"}} {
+				if saved := m.readPicker(target, other); saved.Record != nil || len(saved.Models) != 0 {
+					t.Fatal("cache crossed key or endpoint")
+				}
+			}
+		})
+	}
+}
+
+func TestCodexLiveDiscoveryDistinguishesEmptyFromFiltered(t *testing.T) {
+	f := newCatalogFixture(t)
+	f.withDesktop(t)
+	const target = TargetCodexDesktop
+	m := f.manager
+	p := CodexProfile(GatewayProfile{Version: testProfile, BaseURL: "https://relay.example/v1", Model: "gpt-local", DesktopModels: []string{"gpt-local"}})
+	m.profiles[EnvironmentProd][TargetCodexCLI] = p
+	f.switchTo(t, target)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/models" {
+			t.Error("unexpected request")
+		}
+		w.Header().Set("X-Oneapi-Request-Id", "20261222123456123456789012345678")
+		switch calls.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"data":[{"id":"gpt-live"}]}`)
+		case 2:
+			fmt.Fprint(w, `{"data":[]}`)
+		case 3:
+			fmt.Fprint(w, `{"data":[{"id":"text-embedding-3"}]}`)
+		default:
+			t.Error("unexpected repeat")
+		}
+	}))
+	defer server.Close()
+	m.gatewayModelIDs = func(ctx context.Context, _, _ string) ([]string, error) {
+		return gatewaymodels.ListAvailable(ctx, server.Client(), server.URL, "fixture-key")
+	}
+	for i, want := range []string{"received", "empty_data", "no_compatible_models"} {
+		ctx, e := gatewaymodels.Capture(context.Background())
+		status, _, err := m.PrepareCodexDesktop(ctx, f.installs[target].InstallationID)
+		if err != nil || e.Protocol != "openai" || e.Outcome != want || !e.Complete || e.Attempts != 1 || e.Requests[0].RequestID == "" || e.Compatible == nil {
+			t.Fatalf("check %d: %v, %+v", i, err, e)
+		}
+		if i > 0 && (status != "cached_empty" || *e.Compatible != 0 || e.Rows != i-1) {
+			t.Fatalf("check %d: %s, %+v", i, status, e)
+		}
+		if ids := m.PickerModels(TargetCodexCLI, p.Version, p.BaseURL); len(ids) != 1 || ids[0] != "gpt-live" {
+			t.Fatal("lost verified list")
+		}
+	}
+}

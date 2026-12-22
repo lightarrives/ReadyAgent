@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_trace.dart';
 
 import 'package:readyagent_client/pages/model_service/services/model_catalog_loader.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_model_provider.dart';
@@ -63,6 +64,27 @@ class _BeeSession extends FakeSession {
   }
 }
 
+class _PickerSession extends _ProbeSession {
+  _PickerSession(this.endpoint, this.sameKey);
+  final String endpoint;
+  final bool sameKey;
+
+  @override
+  Future<Map<String, dynamic>> byokSettings({required LocalCodingTarget target,
+      String? baseUrl, String? model, List<String>? desktopModels,
+      String? apiKey, bool save = false, bool delete = false}) async {
+    expect(save, isFalse);
+    return {
+      'base_url': endpoint,
+      'model': 'claude-opus',
+      'desktop_models': ['claude-opus'],
+      'profile_version': 'profile-1',
+      'key_matches': sameKey,
+      'discovered_models': ['claude-opus'],
+    };
+  }
+}
+
 class _LoopbackHttp extends HttpOverrides {}
 
 class _NoForegroundHttp extends HttpOverrides {
@@ -96,6 +118,45 @@ class _Store extends ModelServiceStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Claude 推断路由空列表仅沿用同凭证缓存，诊断保留上游凭据以外的请求信息',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final endpoint = 'http://127.0.0.1:${server.port}/private-tenant';
+    final store = _Store();
+    store.provider = store.provider.copyWith(baseUrl: '$endpoint/v1', models: [
+      const AiModelConfig(id: '1', modelId: 'claude-opus', displayName: 'Claude')
+    ]);
+    server.listen((request) async {
+      expect(request.method, 'GET');
+      request.response.headers.contentType = ContentType.json;
+      request.response.headers.set('X-Request-ID', 'req-123456');
+      request.response.write('{"data":[],"note":"private-body"}');
+      await request.response.close();
+    });
+    for (final sameKey in [true, false]) {
+      final session = _PickerSession(endpoint, sameKey);
+      await LocalCodingTrace.run('switch', 'claude', () async {
+        final result = prepareLocalCodingService(vendor: LocalCodingVendor.claude,
+            providerId: 'test', store: store, sessionFactory: session);
+        if (sameKey) {
+          expect(await result, store.provider.name);
+        } else {
+          await expectLater(result, throwsA(isA<LocalCodingServiceSelectionException>()));
+        }
+        final raw = utf8.decode(await LocalCodingTrace.current!.exportReport());
+        for (final secret in ['private-body', 'private-tenant', 'fixture-key']) {
+          expect(raw, isNot(contains(secret)));
+        }
+        final data = jsonDecode(raw)['client']['modelDiscovery'];
+        expect(data['httpStatus'], 200);
+        expect(data['requestId'], 'req-123456');
+        expect(data['rowsReceived'], 0);
+        expect(data['outcome'], 'empty_data');
+        expect(data['cache'], sameKey ? 'verified_same_profile' : 'not_used');
+      });
+    }
+  }, _LoopbackHttp()));
   test('预检只检查本工具，不写配置，会话只能取一次', () async {
     final factory = _ProbeSession();
     final warm = LocalCodingSwitchWarmup(LocalCodingVendor.codex, factory);

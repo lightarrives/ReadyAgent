@@ -107,6 +107,16 @@ void main() {
     expect(match('rev', [provider.copyWith(enabled: false)]), isNull);
   });
 
+  test('空列表或不兼容的接口结果不能覆盖数字员工模型缓存', () {
+    for (final vendor in LocalCodingVendor.profileVendors) {
+      expect(EmployeeModelCatalog.hasCompatibleModels(vendor, {}), isFalse);
+      expect(EmployeeModelCatalog.hasCompatibleModels(vendor, {'gpt-image-1'}), isFalse);
+      expect(EmployeeModelCatalog.hasCompatibleModels(vendor, {'gpt-5.5'}),
+          vendor == LocalCodingVendor.codex);
+      expect(EmployeeModelCatalog.hasCompatibleModels(vendor, {'C7-claude-opus5.5'}), isTrue);
+    }
+  });
+
   test('Codex discovers BeeBridge GPT models with a legacy Claude-only list', () {
     const provider = AiProviderConfig(id: 'bee', name: 'BeeBridge', enabled: true,
       baseUrl: 'https://example.test/v1', catalogId: 'beebridge', models: [

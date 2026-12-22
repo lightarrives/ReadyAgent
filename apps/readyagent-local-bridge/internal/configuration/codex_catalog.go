@@ -85,6 +85,7 @@ type codexCatalogExecutable struct {
 type codexCatalogResult struct {
 	insufficientBalance bool
 	cached              bool
+	emptyFallback       bool
 	failure             validationFailure
 	// Provider catalogs are ordered with the selected default first.
 	Models  []string
@@ -269,6 +270,9 @@ func (result codexCatalogResult) status(previous *codexCatalogRecord, before fil
 	if result.insufficientBalance {
 		return "insufficient_balance"
 	}
+	if result.emptyFallback {
+		return "cached_empty"
+	}
 	if result.cached {
 		return "cached"
 	}
@@ -312,9 +316,19 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 	record := previous.ModelCatalog
 	reusable := record != nil && record.Enabled && previous.ProfileVersion == profile.Version && record.ProviderModels == profile.providerCatalog
 	result := m.buildCodexCatalog(budget, targetID, profile, switching && !reusable)
-	if result.Record.Enabled || !reusable || ctx.Err() != nil || result.failure == "CATALOG_ACCESS_DENIED" ||
-		(switching && result.failure == "CATALOG_NO_MODELS") {
+	if result.Record.Enabled || !reusable || ctx.Err() != nil || result.failure == "CATALOG_ACCESS_DENIED" {
 		return result
+	}
+	// A switch can bootstrap from manually configured hints. Only an actual
+	// successful discovery for this endpoint and key revision may mask an
+	// empty result. Keep checking the live file and executables below.
+	empty := result.failure == "CATALOG_NO_MODELS"
+	if empty {
+		saved := m.readPicker(TargetCodexDesktop, profile)
+		if saved.Record == nil || !saved.Record.Enabled || !saved.Record.ProviderModels ||
+			saved.Record.SHA256 != record.SHA256 || digest(saved.Content) != record.SHA256 {
+			return result
+		}
 	}
 	cached, err := m.snapshot(m.codexCatalogPath(), false)
 	if err != nil || !cached.Exists || cached.SHA256 != record.SHA256 {
@@ -336,7 +350,7 @@ func (m *Manager) loadCodexCatalog(ctx context.Context, targetID string, profile
 			}
 		}
 	}
-	reused := codexCatalogResult{insufficientBalance: result.insufficientBalance, cached: true, Content: cached.Bytes, Record: *record}
+	reused := codexCatalogResult{emptyFallback: empty, insufficientBalance: result.insufficientBalance, cached: true, Content: cached.Bytes, Record: *record}
 	reused.Record.Validated = result.Record.Validated
 	for _, model := range models {
 		reused.Models = append(reused.Models, model["slug"].(string))
@@ -394,7 +408,11 @@ func (m *Manager) buildCodexCatalog(ctx context.Context, targetID string, profil
 	case len(ids) == 0:
 		return result.failed(ctx, "CATALOG_NO_MODELS")
 	}
-	return m.renderCatalog(ctx, profile, ids, result)
+	rendered := m.renderCatalog(ctx, profile, ids, result)
+	if rendered.failure == "CATALOG_NO_MODELS" {
+		gatewaymodels.CodexCompatible(ctx, 0)
+	}
+	return rendered
 }
 
 func (m *Manager) renderCatalog(ctx context.Context, profile GatewayProfile, ids []string, result codexCatalogResult) codexCatalogResult {
@@ -430,6 +448,7 @@ func (m *Manager) renderCatalog(ctx context.Context, profile GatewayProfile, ids
 			result.Models = append(result.Models, entry["slug"].(string))
 		}
 		defaultModel = result.Models[0]
+		gatewaymodels.CodexCompatible(ctx, len(models))
 	}
 	catalogFile := filepath.Join(workspace, "catalog.json")
 	if err := os.WriteFile(catalogFile, content, 0o600); err != nil {
@@ -820,6 +839,9 @@ func (m *Manager) refreshGlobalModelCatalog(ctx context.Context, targetID string
 			return catalogChange{}, ErrPreconditionChanged
 		}
 		if !result.Record.Enabled {
+			if result.failure == "CATALOG_ACCESS_DENIED" && profile.providerCatalog {
+				m.invalidatePicker(TargetCodexDesktop, profile)
+			}
 			if !launching {
 				return catalogChange{}, ErrValidationFailed
 			}
