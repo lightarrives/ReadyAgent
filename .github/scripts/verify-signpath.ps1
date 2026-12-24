@@ -5,7 +5,7 @@ if ($env:VERSION -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Invalid versi
 $name = "ReadyAgent_$($env:VERSION)_windows_x64.exe"
 $file = Get-Item -LiteralPath (Join-Path 'signed' $name)
 $info = $file.VersionInfo
-if ($info.ProductName.Trim() -cne 'ReadyAgent' -or $info.ProductVersion.Trim() -cne $env:VERSION) {
+if ($info.ProductName.TrimEnd(' ') -cne 'ReadyAgent' -or $info.ProductVersion.TrimEnd(' ') -cne $env:VERSION) {
     throw 'Unexpected installer metadata'
 }
 $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
@@ -36,4 +36,5 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -n
 }
 $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $name`n" | Set-Content -LiteralPath 'signed/SHA256SUMS' -Encoding ascii -NoNewline
+Write-Host "Verified $env:POLICY $name (Authenticode: $($signature.Status), certificate SHA-256: $fingerprint, file SHA-256: $hash)"
 "Verified $env:POLICY • $name • certificate SHA-256 $fingerprint • file SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
