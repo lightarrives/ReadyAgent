@@ -33,7 +33,9 @@ ReadyAgent 已通过 SignPath Foundation 开源项目资格审核。以下署名
 
 签名环境 `windows-release` 只允许 `main` 分支使用。为 `lightarrives/ReadyAgent` 安装 SignPath GitHub App，将 CI builds 用户的提交令牌单独存入环境密钥 `SIGNPATH_API_TOKEN`，保留原有的 `WINDOWS_UPDATE_PRIVATE_KEY`。
 
-SignPath 项目 `ReadyAgent` 的 `windows-x64-installer` 配置只签 ZIP 根目录下的 `ReadyAgent_${version}_windows_x64.exe`。参数 `version` 是去掉前缀 v 的版本号。Inno Setup 会在 PE 元数据末尾填充空格，SignPath 会逐字匹配。XML 中的产品名应为 `ReadyAgent` 右补空格至 60 个字符，产品版本使用 `${productVersion}`。工作流将同一版本号右补空格至 50 个字符后传入，验签时再与原版本号核对。升级打包工具后请用测试签名复核这两个字段。
+SignPath 项目 `ReadyAgent` 只签 ZIP 根目录下的 `ReadyAgent_${version}_windows_x64.exe`。参数 `version` 是去掉前缀 v 的版本号。Inno Setup 会在 PE 元数据末尾填充空格，SignPath 会逐字匹配，但会去除传入参数末尾的空格。请在 XML 中为产品名 `ReadyAgent` 补 50 个空格，在产品版本 `${version}` 后补上 50 减去版本号长度的空格。
+
+例如 `1.0.24` 长度为 6，工作流选用 `windows-x64-installer`，XML 补 44 个空格。其他长度 N 使用 `windows-x64-installer-vN`，配置不存在时签名会失败。升级打包工具或首次采用新长度前，请用测试签名复核配置。
 
 - **测试签名**　在 Windows x64 installer 工作流选择 `main` 和已有的稳定版本标签，勾选 `test_signing`，保持 `publish` 关闭。工作流使用 `test-signing`，只在 GitHub 临时运行器中校验指定的自签名证书。测试签名结果不上传、不发布，不要在用户电脑上安装测试证书。
 - **等待正式证书**　环境变量 `SIGNPATH_MODE=pending` 且未配置正式证书指纹时，正式发布沿用原有的 Ed25519 更新签名。该期间的安装包没有基金会签名。

@@ -174,10 +174,11 @@ jobs:
           } else {
             throw 'Check SignPath mode and production certificate SHA-256 in windows-release'
           }
-          # Inno Setup right-pads the PE ProductVersion string to 50 characters.
-          # Encode it here so Actions preserves spaces inside the JSON string.
-          $peVersion = ConvertTo-Json -Compress -InputObject ($env:VERSION.PadRight(50))
-          "product_version=$peVersion" >> $env:GITHUB_OUTPUT
+          # SignPath trims parameter values. Keep Inno's trailing spaces in
+          # the XML, selecting the exact padding for the validated version.
+          $configuration = 'windows-x64-installer'
+          if ($env:VERSION.Length -ne 6) { $configuration += "-v$($env:VERSION.Length)" }
+          "configuration=$configuration" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.policy.outputs.name != 'pending'
         with:
@@ -191,16 +192,16 @@ jobs:
           organization-id: a345009a-0582-4c30-8839-180af60f5641
           project-slug: ReadyAgent
           signing-policy-slug: ${{ steps.policy.outputs.name }}
-          artifact-configuration-slug: windows-x64-installer
+          artifact-configuration-slug: ${{ steps.policy.outputs.configuration }}
           github-artifact-id: ${{ needs.installer.outputs.artifact }}
           parameters: |
             version: ${{ toJSON(needs.installer.outputs.version) }}
-            productVersion: ${{ steps.policy.outputs.product_version }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 6600
           output-artifact-directory: signed
       - name: Verify Authenticode and recalculate SHA-256
         if: steps.policy.outputs.name != 'pending'
+        timeout-minutes: 3
         shell: pwsh
         env:
           POLICY: ${{ steps.policy.outputs.name }}

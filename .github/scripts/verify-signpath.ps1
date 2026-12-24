@@ -8,6 +8,7 @@ $info = $file.VersionInfo
 if ($info.ProductName.TrimEnd(' ') -cne 'ReadyAgent' -or $info.ProductVersion.TrimEnd(' ') -cne $env:VERSION) {
     throw 'Unexpected installer metadata'
 }
+Write-Host "Reading Authenticode signer for $name"
 $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
 $cert = $signature.SignerCertificate
 if (!$cert -or $signature.SignatureType -ne 'Authenticode') { throw 'Missing Authenticode signature' }
@@ -19,13 +20,17 @@ if ($env:POLICY -ceq 'test-signing') {
     }
     # Trust only this pinned self-signed test leaf on the disposable runner,
     # only during verification. Never install it on a user's machine.
-    $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+    # CurrentUser\Root prompts on the interactive desktop, unavailable in CI.
+    $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
     $store.Open('ReadWrite')
     try {
         if ($store.Certificates.Contains($cert)) { throw 'Test signer already trusted' }
+        Write-Host 'Verifying with the pinned test certificate on the disposable runner'
         $store.Add($cert)
         try { $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName }
         finally { $store.Remove($cert) }
+        if ($store.Certificates.Contains($cert)) { throw 'Test certificate cleanup failed' }
+        Write-Host 'Removed temporary test trust'
     } finally { $store.Dispose() }
 } elseif ($env:POLICY -ceq 'release-signing') {
     if ($cert.Thumbprint -eq $testThumbprint -or $fingerprint -ne $env:RELEASE_CERT -or
