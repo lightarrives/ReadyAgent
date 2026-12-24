@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "Platform": "macos",
+    "Arch": "arm64",
+    "Version": "19.56994.1",
+    "ExpandedSize": 2771882125,
+    "RootFSSize": 1348529751,
+    "SHA256": "024515c0b063d829fd08d44390d76b675e08fa1be2b00ecf208417ff4478e794",
+    "Size": 2772301017
+  }
+]

@@ -58,3 +58,37 @@ func TestSealReusesOnlySuccessfulUnchangedBundle(t *testing.T) {
 		t.Fatal("expired seal was reused")
 	}
 }
+
+func TestDesktopBundleProbeKeepsSeparateSeals(t *testing.T) {
+	calls := make(map[string]int)
+	probe := desktopBundleProbe(func() BundleProber {
+		seal := &bundleSeal{verify: func(_ context.Context, path string) error {
+			calls[path]++
+			return nil
+		}}
+		return BundleProber{Verify: seal.check, ReadVersion: func(string) (string, error) { return "1.2.3", nil }}
+	})
+	paths := map[string]string{
+		TargetCodexDesktop:     t.TempDir(),
+		TargetClaudeDesktop:    t.TempDir(),
+		TargetWorkBuddyDesktop: t.TempDir(),
+	}
+	check := func(target string, want int) {
+		t.Helper()
+		path := paths[target]
+		if _, err := probe(context.Background(), target, Candidate{RealPath: path}); err != nil || calls[path] != want {
+			t.Fatalf("%s verification count %d, want %d, err=%v", target, calls[path], want, err)
+		}
+	}
+	for range 2 {
+		check(TargetCodexDesktop, 1)
+		check(TargetClaudeDesktop, 1)
+		check(TargetWorkBuddyDesktop, 1)
+	}
+	if err := os.WriteFile(filepath.Join(paths[TargetCodexDesktop], "new-resource"), []byte("change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(TargetCodexDesktop, 2)
+	check(TargetClaudeDesktop, 1)
+	check(TargetWorkBuddyDesktop, 1)
+}

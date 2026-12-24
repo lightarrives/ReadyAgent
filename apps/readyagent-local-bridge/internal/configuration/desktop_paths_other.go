@@ -3,7 +3,11 @@
 package configuration
 
 import (
+	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/claudecode"
 )
@@ -58,4 +62,23 @@ func (m *Manager) claudeLanguageRoots() map[string]string {
 		"official": filepath.Join(m.homeDir, "Library", "Application Support", "Claude"),
 		"gateway":  m.claudeDesktopSupportRoot(),
 	}
+}
+
+func (m *Manager) codexLocaleRoot() string {
+	return filepath.Join(m.homeDir, "Library", "Application Support", "Codex")
+}
+
+// Chromium can leave the hostname-PID symlink behind even after exit.
+// Never remove the link. A dead local PID still requires the database lock.
+func codexProfileBusy(root string) bool {
+	link, err := os.Readlink(filepath.Join(root, "SingletonLock"))
+	if os.IsNotExist(err) {
+		return false
+	}
+	host, e := os.Hostname()
+	if err != nil || e != nil || !strings.HasPrefix(link, host+"-") {
+		return true
+	}
+	pid, e := strconv.ParseInt(strings.TrimPrefix(link, host+"-"), 10, 32)
+	return e != nil || pid <= 0 || syscall.Kill(int(pid), 0) != syscall.ESRCH
 }

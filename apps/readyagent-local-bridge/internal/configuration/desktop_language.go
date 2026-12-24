@@ -23,13 +23,31 @@ func (m *Manager) EnsureDesktopLanguage(target string) {
 		}
 	}
 	if target == TargetCodexDesktop {
-		apply(target, m.globalConfigPath(target), codexChinese)
+		path := m.globalConfigPath(target)
+		apply(target, path, codexChinese)
+		// Check on every detection, even after the one-time locale migration.
+		// Upgrades may recreate the renderer cache. Never override a later opt-out.
+		if m.wantsCodexChinese() {
+			root := m.codexLocaleRoot()
+			if err := m.ensureCodexLocale(root); err != nil && m.traceProbe != nil {
+				m.traceProbe("desktop.localeCache", root, err)
+			}
+		}
 		return
 	}
 	// Claude keeps separate Electron preferences for official and gateway mode.
 	for id, root := range m.claudeLanguageRoots() {
 		apply(target+"."+id, filepath.Join(root, "config.json"), claudeChinese)
 	}
+}
+
+func (m *Manager) wantsCodexChinese() bool {
+	current, err := m.snapshot(m.globalConfigPath(TargetCodexDesktop), false)
+	if err != nil || !current.Exists {
+		return false
+	}
+	locale, err := codexLocale(current.Bytes)
+	return err == nil && locale == "zh-CN"
 }
 
 func (m *Manager) seedLanguage(marker, path string, render func([]byte) ([]byte, error)) error {

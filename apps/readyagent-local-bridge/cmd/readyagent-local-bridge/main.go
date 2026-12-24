@@ -366,6 +366,7 @@ func main() {
 			return installs.ClaudeZHApplication(ctx, version)
 		},
 		BeforeOpenCodexDesktop: configurations.PrepareCodexDesktop,
+		AfterCodexQuit:         func() { configurations.EnsureDesktopLanguage(configuration.TargetCodexDesktop) },
 		OpenApplication:        launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {

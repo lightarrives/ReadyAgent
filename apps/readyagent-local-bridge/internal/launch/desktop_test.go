@@ -196,6 +196,7 @@ func testDesktopRestart(t *testing.T, target string, background bool) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opened, checked, quit := 0, 0, 0
+			seeded := false
 			m := mustManager(t, ManagerConfig{
 				HomeDir: home,
 				ResolveBookmark: func(context.Context, []byte) (BookmarkResolution, error) {
@@ -207,6 +208,12 @@ func testDesktopRestart(t *testing.T, target string, background bool) {
 
 				OpenApplication: func(context.Context, string) error { opened++; return nil },
 			})
+			m.afterCodexQuit = func() {
+				if quit != 1 || opened != 0 || seeded {
+					t.Fatal("locale retry must follow exit and precede launch")
+				}
+				seeded = true
+			}
 			check := func(context.Context, string) (string, int64, error) { checked++; return tc.status, 123, nil }
 			if target == TargetClaudeDesktop {
 				m.beforeOpenClaudeDesktop = check
@@ -260,6 +267,9 @@ func testDesktopRestart(t *testing.T, target string, background bool) {
 				if _, replay := m.ExecuteLaunch(ctx, id, true); !errors.Is(replay, ErrPlanNotFound) {
 					t.Fatal("confirmation reused")
 				}
+			}
+			if seeded != (target == TargetCodexDesktop && tc.confirm && !tc.refuse) {
+				t.Fatal("incorrect locale retry")
 			}
 			if checked != 1 || (quit == 1) != tc.confirm {
 				t.Fatalf("checked=%d quit=%d", checked, quit)

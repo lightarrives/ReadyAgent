@@ -109,6 +109,7 @@ type ManagerConfig struct {
 	OpenTerminal               TerminalOpener
 	Execute                    ExecuteFunc
 	BeforeOpenCodexDesktop     DesktopPreflight
+	AfterCodexQuit             func()
 	BeforeOpenClaudeDesktop    DesktopPreflight
 	ResolveClaudeApplication   func(context.Context, string) (string, error)
 	OpenApplication            ApplicationOpener
@@ -208,6 +209,7 @@ type Manager struct {
 	openTerminal               TerminalOpener
 	execute                    ExecuteFunc
 	beforeOpenCodexDesktop     DesktopPreflight
+	afterCodexQuit             func()
 	beforeOpenClaudeDesktop    DesktopPreflight
 	resolveClaudeApplication   func(context.Context, string) (string, error)
 	openApplication            ApplicationOpener
@@ -250,7 +252,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication, findDesktop: runningDesktop,
 		resolveClaudeApplication: config.ResolveClaudeApplication,
 		beforeOpenClaudeDesktop:  config.BeforeOpenClaudeDesktop, beforeOpenCodexDesktop: config.BeforeOpenCodexDesktop,
-		now: now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
+		afterCodexQuit: config.AfterCodexQuit,
+		now:            now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
 	}, nil
 }
 
@@ -789,6 +792,11 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartD
 			defer cancel()
 			if err := plan.quitDesktop(quitCtx); err != nil {
 				return ExecuteResult{TargetID: installation.TargetID}, ErrDesktopQuitFailed
+			}
+			// The first preflight skipped the live browser database. Only retry
+			// the language migration here, never the network/model refresh.
+			if installation.TargetID == TargetCodexDesktop && m.afterCodexQuit != nil {
+				m.afterCodexQuit()
 			}
 			catalogStatus = "restarted"
 		} else {

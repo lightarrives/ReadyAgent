@@ -59,13 +59,26 @@ func NewMacOSDiscoverer(homeDir string) *MacOSDiscoverer {
 	}
 }
 
+// Each prober remembers one verified bundle. Checking another vendor must
+// neither evict that seal nor block on its verifier. Bound the cache to our
+// known desktop targets, within this detector's lifetime.
+func desktopBundleProbe(newProber func() BundleProber) ProbeFunc {
+	probers := make(map[string]BundleProber, len(desktopBundles))
+	for target := range desktopBundles {
+		probers[target] = newProber()
+	}
+	return func(ctx context.Context, target string, candidate Candidate) (string, error) {
+		return probers[target].Probe(ctx, target, candidate)
+	}
+}
+
 func NewMacOSDetector(homeDir string) (*Detector, error) {
 	discoverer := NewMacOSDiscoverer(homeDir)
 	// One login-shell lookup serves discovery (which copy the user runs) and
 	// the version probe (where that copy's Node runtime is).
 	lookup := shellenv.NewLoginShellLookup(homeDir)
 	cliProber := VersionProber{Timeout: 5 * time.Second, HomeDir: homeDir, NodeLookup: lookup}
-	bundleProber := newSystemBundleProber()
+	probeBundle := desktopBundleProbe(newSystemBundleProber)
 	prepare := lookup != nil && os.Getenv("READYAGENT_PREPARE_SWITCH") == "1"
 	var once sync.Once
 	probe := func(ctx context.Context, targetID string, candidate Candidate) (string, error) {
@@ -86,7 +99,7 @@ func NewMacOSDetector(homeDir string) (*Detector, error) {
 					defer func() { <-done }()
 				}
 			}
-			return bundleProber.Probe(ctx, targetID, candidate)
+			return probeBundle(ctx, targetID, candidate)
 		}
 		return cliProber.Probe(ctx, targetID, candidate)
 	}

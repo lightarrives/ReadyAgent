@@ -141,3 +141,44 @@ func (m *Manager) claudeLanguageRoots() map[string]string {
 		"gateway":  m.claudeDesktopSupportRoot(),
 	}
 }
+
+// The full-trust MSIX uses Roaming. Also recognize an existing redirected
+// profile on systems with per-package AppData virtualization.
+func (m *Manager) codexLocaleRoot() string {
+	roaming := os.Getenv("APPDATA")
+	if roaming == "" {
+		roaming = filepath.Join(m.homeDir, "AppData", "Roaming")
+	}
+	normal := filepath.Join(roaming, "Codex")
+	redirected := filepath.Join(localAppData(m.homeDir), "Packages", "OpenAI.Codex_2p2nqsd0c76g0", "LocalCache", "Roaming", "Codex")
+	if _, err := os.Lstat(normal); os.IsNotExist(err) {
+		if info, err := os.Lstat(redirected); err == nil && info.IsDir() {
+			return redirected
+		}
+	}
+	return normal
+}
+
+// Windows uses file sharing, not the macOS hostname-PID symlink. An
+// abandoned regular file is harmless. Never unlink it or guess from its age.
+// LevelDB also requires its own exclusive LOCK handle for actual writes.
+func codexProfileBusy(root string) bool {
+	path := filepath.Join(root, "SingletonLock")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return true
+	}
+	h, err := syscall.CreateFile(name, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, fileFlagOpenReparsePoint, 0)
+	if err != nil {
+		return true
+	}
+	syscall.CloseHandle(h)
+	return false
+}

@@ -44,6 +44,16 @@ python package.py "$env:STAGE" --subject "$env:SIGNING_CN"
 4. 正式分发需另行授权。先上传并回读验证对应路径的 ZIP，再用 `python lock.py <stage>` 逐架构更新发布分支的版本锁，复核差异后构建 Bridge。锁中只保存版本、平台、大小、哈希和 Windows 公开签名信息。离线资源不保证所有登录、扩展、远程功能完全离线。未做实机验收的平台不要启用。
 5. 翻译匹配消息 ID 和英文摘要，保留代码、未匹配的变量及动态内容。译文来源许可见 [LICENSE.translation](LICENSE.translation)。升级时逐版复核界面、网络依赖及委托给系统服务的行为。运行 `python -m unittest discover` 和 Bridge 的 `go test ./...`，并按 [Windows 复测提示词](WINDOWS-TEST.md) 验收。
 
+## macOS 镜像下载安装测试
+
+在已安装官方 Claude 的 Mac 上，从 Bridge 根目录执行以下命令。架构必须匹配版本锁，且官方版不能高于锁定版本。测试会下载完整 ZIP，请将 TMPDIR 指向有足够空间容纳下载、解压和校验文件的本地磁盘。
+
+```sh
+READYAGENT_CLAUDE_ZH_SMOKE=1 go test -count=1 -timeout 55m -v -run '^TestClaudeZHMirrorInstall$' ./internal/install
+```
+
+测试在临时用户目录走实际下载、摘要检查、安装、签名校验和启动路径解析，并确认再次安装返回已安装。测试结束清理临时目录，不启动或替换现有 Claude。验证候选锁时可通过 Go 的 `-overlay` 参数将内置版本锁映射到待验收的 JSON 文件，验证通过后再更新仓库版本锁。
+
 ## 在 Mac 上从 ReadyAgent 打开本机汉化包
 
 确认 Apple 公证通过并已装订票据后，在本目录执行下面的命令。已经有本次 `release.json` 和对应 ZIP 时跳过第一行。`--store` 避免对本机 ZIP 中已压缩的离线资源再次压缩。
