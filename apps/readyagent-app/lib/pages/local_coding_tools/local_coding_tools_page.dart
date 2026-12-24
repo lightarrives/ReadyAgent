@@ -973,7 +973,12 @@ class _CardFacts {
         installedRows.where((r) => r.state == _RowState.unsupported).toList();
     // 检测结果读不懂的形态显示"检测异常",与真正的"暂不支持"分开(2026-09-15)。
     final unreadable = unsupported.where((r) => r.tool.resultUnreadable);
-    final notSupported = unsupported.where((r) => !r.tool.resultUnreadable);
+    final timedOut = unsupported.where((r) => r.tool.detectionTimedOut);
+    final notSupported = unsupported.where(
+        (r) => !r.tool.resultUnreadable && !r.tool.detectionTimedOut);
+    if (timedOut.length == installedRows.length) {
+      return const _Fact('检测超时', _DotColor.warning);
+    }
     if (unsupported.length == installedRows.length) {
       return notSupported.isEmpty
           ? const _Fact('检测异常', _DotColor.error)
@@ -981,6 +986,7 @@ class _CardFacts {
     }
     final missing = rows.where((r) => !r.installed).toList();
     final suffix = <String>[
+      if (timedOut.isNotEmpty) '${_formsLabel(timedOut)}检测超时',
       if (unreadable.isNotEmpty) '${_formsLabel(unreadable)}检测异常',
       if (notSupported.isNotEmpty) '${_formsLabel(notSupported)}暂不支持',
       if (missing.isNotEmpty) '${_formsLabel(missing)}未安装',
@@ -1077,6 +1083,9 @@ class _CardFacts {
         }
         if (_installedRows.any((row) => row.tool.errorCode.endsWith('-DETECT-UNTRUSTED_PATH'))) {
           return const _Fact('安装路径未通过校验', _DotColor.warning);
+        }
+        if (_installedRows.any((r) => r.tool.detectionTimedOut)) {
+          return const _Fact('检测超时', _DotColor.warning);
         }
         return _installedRows.every((r) => r.tool.resultUnreadable)
             ? const _Fact('未检测', _DotColor.muted)
@@ -1707,6 +1716,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
         '指向桌面端',
       _RowState.unsupported when cli.tool.errorCode.endsWith('-DETECT-UNTRUSTED_PATH') =>
         '安装路径未通过校验',
+      _RowState.unsupported when cli.tool.detectionTimedOut => '检测超时',
       _RowState.unsupported => cli.tool.resultUnreadable ? '检测异常' : '暂不支持',
       _RowState.needsAttention => cli.tool.uiState == LocalCodingToolUiState.repairable
           ? '安装损坏' : _CardFacts(rows: [cli], cardState: cli.state).connection().value,
@@ -2431,11 +2441,18 @@ String? _rowHint(_RowView row) {
           item!.errorMessage.isNotEmpty) {
         return '$name 运行组件补装未完成：${item.errorMessage}';
       }
+      final offline = row.tool.claudeOfflineComponent;
+      if (offline != null) {
+        return '需要补齐 Claude 中文离线组件 ${offline.version}，已有账号和模型配置将保留';
+      }
       final version = row.tool.hostComponent?.version ?? '';
       return '$name 需要补装 Claude Code 运行组件${version.isEmpty ? '' : '（$version）'}。';
     case _RowState.unsupported:
       if (row.tool.errorCode.endsWith('-DETECT-BUNDLED_LAUNCHER')) {
         return _bundledLauncherHint;
+      }
+      if (row.tool.detectionTimedOut) {
+        return '$name 本地检测超时，请稍后点击刷新重新检测，无需重装。';
       }
       if (row.tool.resultUnreadable) {
         return '$name 检测异常：ReadyAgent 没能读懂这一项的检测结果，点击「查看原因」了解详情；不影响你在终端或应用里照常使用。';
@@ -5143,9 +5160,11 @@ class _UnsupportedReasonDialog extends StatelessWidget {
           children: [
             UiSheetHeader(
               title: '查看原因',
-              subtitle: reasonCode == 'DETECT-RESULT_UNREADABLE'
-                  ? '$subject 检测异常'
-                  : '$subject 当前的安装暂不支持 ReadyAgent 接入',
+              subtitle: switch (reasonCode) {
+                'DETECT-RESULT_UNREADABLE' => '$subject 检测异常',
+                'DETECT-TIMEOUT' => '$subject 检测超时',
+                _ => '$subject 当前的安装暂不支持 ReadyAgent 接入',
+              },
               onClose: () => Navigator.of(context).pop(),
             ),
             const SizedBox(height: 16),
@@ -5186,6 +5205,8 @@ class _UnsupportedReasonDialog extends StatelessWidget {
         return '当前安装的签名校验未通过（文件可能损坏或被改动）。可以点击「修复配置」按锁定版本重新安装。';
       case 'DETECT-LAYOUT_INCOMPLETE':
         return '当前安装缺少官方安装包里的配套组件（Codex 的 Code Mode 运行组件），每次启动都会提示 Code Mode 不可用。可以点击「修复配置」按官方完整安装包重新安装。';
+      case 'DETECT-TIMEOUT':
+        return '本地版本或签名检测未能及时完成，暂时无法确认安装状态。请稍后点击刷新重新检测，无需重装。';
       case 'DETECT-RESULT_UNREADABLE':
         return 'ReadyAgent 没能读懂本地连接组件返回的检测结果，通常是 ReadyAgent 与本地连接组件版本不一致。为避免误操作，这一项暂不提供打开、切换和升级；不影响你在终端或应用里照常使用。可以重新检测，或把 ReadyAgent 更新到最新版本后再试。';
       case 'CONFIG-POLICY_CONFLICT':

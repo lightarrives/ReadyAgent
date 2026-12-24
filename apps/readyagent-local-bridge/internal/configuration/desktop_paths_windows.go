@@ -129,3 +129,15 @@ func (file *managedFile) replaceContent(content []byte, mode os.FileMode) error 
 	}
 	return file.sync()
 }
+
+func (m *Manager) claudeLanguageRoots() map[string]string {
+	roaming := strings.TrimSpace(os.Getenv("APPDATA"))
+	if roaming == "" {
+		roaming = filepath.Join(m.homeDir, "AppData", "Roaming")
+	}
+	return map[string]string{
+		"official": filepath.Join(localAppData(m.homeDir), "Claude-Data"),
+		"legacy":   filepath.Join(roaming, "Claude"),
+		"gateway":  m.claudeDesktopSupportRoot(),
+	}
+}

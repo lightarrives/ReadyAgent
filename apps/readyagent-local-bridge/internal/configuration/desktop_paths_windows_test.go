@@ -69,3 +69,19 @@ func TestWindowsClaudeDesktopHelperCopiesBridge(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeLanguageUsesWindowsDataDirectories(t *testing.T) {
+	home := t.TempDir()
+	local := filepath.Join(home, "local data")
+	roaming := filepath.Join(home, "roaming data")
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("APPDATA", roaming)
+	manager := &Manager{homeDir: home}
+	manager.EnsureDesktopLanguage(TargetClaudeDesktop)
+	for _, root := range []string{filepath.Join(local, "Claude-3p"), filepath.Join(local, "Claude-Data"), filepath.Join(roaming, "Claude")} {
+		cfg, err := decodeJSONObject(mustReadFile(t, filepath.Join(root, "config.json")))
+		if err != nil || cfg["locale"] != "zh-Hans" {
+			t.Errorf("unexpected language at %s: %v", root, err)
+		}
+	}
+}

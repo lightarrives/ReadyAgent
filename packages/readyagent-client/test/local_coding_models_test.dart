@@ -2,6 +2,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 
 void main() {
+  test('probe timeout on an older bridge never offers repair', () {
+    for (final target in LocalCodingTarget.values) {
+      final payload = <String, dynamic>{
+        'target_id': target.id,
+        'generation': 1,
+        'ui_state': 'repairable',
+        'verification_level': 'l0',
+        'next_actions': ['detect'],
+        'error_code': 'LCT-${target.id.toUpperCase()}-DETECT-TIMEOUT',
+      };
+      final tool = LocalCodingToolState.fromJson(payload);
+      expect(tool.detectionTimedOut, isTrue);
+      expect(tool.supportsEnable, isFalse);
+      expect(tool.uiState, LocalCodingToolUiState.unsupported);
+      payload['error_code'] = 'LCT-${target.id.toUpperCase()}-DETECT-DAMAGED';
+      expect(LocalCodingToolState.fromJson(payload).uiState,
+          LocalCodingToolUiState.repairable);
+    }
+  });
+
   test('requirements.get preserves unsupported architecture without a release asset', () {
     final payload = <String, dynamic>{
       'target_id': 'codex_desktop', 'version': '', 'platform': 'darwin',

@@ -195,6 +195,25 @@ cleanup_work_dir() {
 trap cleanup_work_dir EXIT
 
 declare -a slices=()
+# A preloaded, signed Claude bundle may be enabled on the build Mac before
+# publication. Release and Profile always use the repository's embedded lock.
+build_options=(-trimpath -buildvcs=false -mod=vendor)
+if [[ "${CONFIGURATION:-}" == Debug && "$signing_mode" == adhoc ]]; then
+  lock="$bridge_root/internal/install/claude_zh_releases.json"
+  lock_hash="$(/usr/bin/shasum -a 256 "$lock" | /usr/bin/cut -c1-64)"
+  local_lock="$bridge_root/../../output/claude-zh/$lock_hash.json"
+  if [[ -f "$local_lock" && ! -L "$local_lock" ]]; then
+    # Construct only this data-file mapping here. Do not accept a user-supplied
+    # Go overlay, which could replace arbitrary executable source.
+    /usr/bin/python3 - "$lock" "$local_lock" >"$work_dir/claude-overlay.json" <<'PYTHON'
+import json, os, sys
+print(json.dumps({"Replace": {os.path.realpath(sys.argv[1]): os.path.realpath(sys.argv[2])}}))
+PYTHON
+    build_options+=("-overlay=$work_dir/claude-overlay.json")
+    echo "local coding bridge: using preloaded Claude macOS lock (Debug only)"
+  fi
+fi
+
 for xcode_arch in "${xcode_archs[@]}"; do
   case "$xcode_arch" in
     arm64)
@@ -224,9 +243,7 @@ for xcode_arch in "${xcode_archs[@]}"; do
       CGO_CFLAGS="-mmacosx-version-min=$deployment_target" \
       CGO_LDFLAGS="-mmacosx-version-min=$deployment_target" \
       "$go_bin" build \
-        -trimpath \
-        -buildvcs=false \
-        -mod=vendor \
+        "${build_options[@]}" \
         -ldflags "$linker_flags" \
         -o "$slice" \
         ./cmd/readyagent-local-bridge

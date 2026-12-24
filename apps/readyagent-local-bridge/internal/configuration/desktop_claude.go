@@ -92,6 +92,7 @@ func (m *Manager) PrepareManagedDesktop(ctx context.Context, target, installatio
 // Reconciliation already builds a fresh catalog, so only intact configurations
 // need a separate refresh. Official launches skip both paths.
 func (m *Manager) prepareManagedDesktop(ctx context.Context, target, installationID string) (bool, catalogChange, error) {
+	m.EnsureDesktopLanguage(target)
 	record, err := m.snapshot(m.globalManifestPath(target), false)
 	if err != nil {
 		return false, catalogChange{}, err
@@ -321,6 +322,9 @@ func (m *Manager) renderClaudeDesktopConfig(profile GatewayProfile) ([]byte, err
 		// background), never "drifted".
 		"deploymentDisplayName":     readyagentClaudeDesktopDeploymentName,
 		"deploymentDisplaySubtitle": readyagentClaudeDesktopDeploymentSubtitle,
+	}
+	if m.manageClaudeUpdates {
+		root["disableAutoUpdates"] = true
 	}
 	if len(profile.DesktopModels) > 0 {
 		models := make([]map[string]string, 0, len(profile.DesktopModels))

@@ -43,6 +43,11 @@ class LocalCodingBackgroundMaintenance {
       return;
     }
     if (!snapshot.registrationAvailable || !snapshot.authorizationConnected) {
+      // Offline application data does not require a model API credential.
+      if (snapshot.tools[LocalCodingTarget.claudeDesktop]
+              ?.claudeOfflineComponent != null) {
+        await _provisionClaudeDesktopComponent(snapshot);
+      }
       return;
     }
     await _refreshConfigurations(snapshot);
@@ -120,14 +125,16 @@ class LocalCodingBackgroundMaintenance {
     final config = snapshot.configurations[target];
     if (tool == null || config == null) return;
     if (!snapshot.canInstall ||
-        !config.switchedToReadyAgent ||
+        (!config.switchedToReadyAgent && tool.claudeOfflineComponent == null) ||
+        config.pathUnsafe ||
+        config.policyConflict ||
         !tool.componentNeedsProvisioning) {
       return;
     }
     try {
       var operation = await _service.startInstall(
         target,
-        component: LocalCodingComponent.claudeCodeHost,
+        component: tool.claudeProvisioningId,
       );
       final deadline = DateTime.now().add(componentTimeout);
       while (!operation.isTerminal && DateTime.now().isBefore(deadline)) {

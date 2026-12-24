@@ -853,11 +853,15 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           // M3 Task 8 · Claude 桌面端装好后立刻预置 Claude Code 宿主包,否则国内
           // 无代理的用户一条消息都发不出;组件没就绪就不往下切(Bridge 报"已安装"
           // 视为成功)。
-          if (plan.action == LocalCodingProgramAction.install &&
-              _needsHostComponent(target)) {
+          if (_needsHostComponent(target)) {
+            await _refreshSnapshot(target.vendor);
+          }
+          if (_needsHostComponent(target) &&
+              (plan.action == LocalCodingProgramAction.install ||
+                  _componentNeedsProvisioning(target))) {
             final component = await _provisionComponent(target);
             if (component.status != LocalCodingBatchItemStatus.succeeded) {
-              return outcome;
+              return component;
             }
           }
           if (!connectAllowed) return outcome;
@@ -1087,7 +1091,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
           if (_componentNeedsProvisioning(target)) {
             final component = await _provisionComponent(target);
             if (component.status != LocalCodingBatchItemStatus.succeeded) {
-              return outcome;
+              return component;
             }
           }
         }
@@ -1162,7 +1166,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     return tool != null && tool.componentNeedsProvisioning;
   }
 
-  /// 预置运行组件:install.plan component=claude_code_host → execute → 轮询。
+  /// 预置运行组件:install.plan component → execute → 轮询。
   /// Bridge 报"已安装"视为成功(安装完成后组件已在位的情形)。
   Future<LocalCodingBatchItem> _provisionComponent(
       LocalCodingTarget target) async {
@@ -1173,7 +1177,8 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     LocalCodingBatchItem outcome;
     final error = await startInstall(
       target,
-      component: LocalCodingComponent.claudeCodeHost,
+      component: state.value?.snapshot.tools[target]?.claudeProvisioningId ??
+          LocalCodingComponent.claudeCodeHost,
     );
     if (error != null) {
       outcome = _isAlreadyInstalled(error)

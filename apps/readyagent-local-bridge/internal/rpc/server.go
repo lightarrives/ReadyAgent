@@ -527,8 +527,11 @@ func (s *Server) dispatchM1G(ctx context.Context, request Request) (Response, bo
 		return domainResponse(request.ID, result, err), true
 	case "install.plan":
 		var params InstallPlanParams
-		if decodeStrict(request.Params, &params) != nil || !validToolTarget(params.TargetID) || !validInstallMode(params.Mode) ||
-			(params.Component != "" && (params.Component != "claude_code_host" || params.Mode != "")) {
+		if decodeStrict(request.Params, &params) != nil || !validToolTarget(params.TargetID) || !validInstallMode(params.Mode) {
+			return errorResponse(request.ID, CodeInvalidParams, "Invalid params"), true
+		}
+		allowedComponent := params.Component == "claude_code_host" || (params.TargetID == "claude_desktop" && params.Component == "claude_zh_offline")
+		if params.Component != "" && (!allowedComponent || params.Mode != "") {
 			return errorResponse(request.ID, CodeInvalidParams, "Invalid params"), true
 		}
 		if s.config.InstallPlan == nil {

@@ -65,3 +65,44 @@ func TestCommunityFilePersistence(t *testing.T) {
 		t.Fatal("traversal accepted")
 	}
 }
+
+func TestLocalizedCredentialSwitchDoesNotRedirectStock(t *testing.T) {
+	ctx := context.Background()
+	original := &communityFileBackend{root: t.TempDir()}
+	localized := &communityFileBackend{root: t.TempDir()}
+	stock := &CommunityManager{backend: original}
+	managed := &CommunityManager{backend: localizedStore{stock: original, managed: localized}}
+	settings := BYOKSettings{TargetID: TargetClaudeDesktop, Save: true, BaseURL: "https://one.example", Model: "claude-test", APIKey: "first"}
+	if _, e := stock.Settings(ctx, settings); e != nil {
+		t.Fatal(e)
+	}
+	check := func(m *CommunityManager, target, want string) {
+		t.Helper()
+		if key, err := m.ExchangeToken(ctx, target); err != nil || key != want {
+			t.Fatal(target, "wrong credential")
+		}
+	}
+	check(managed, TargetClaudeDesktop, "first")
+	if _, err := localized.Load(ctx, claudeAccount); !errors.Is(err, ErrNotFound) {
+		t.Fatal("copied key during initial read")
+	}
+	settings.BaseURL = "https://two.example"
+	settings.APIKey = "second"
+	saved, e := managed.Settings(ctx, settings)
+	if e != nil {
+		t.Fatal(e)
+	}
+	check(managed, TargetClaudeCLI, "second")
+	check(stock, TargetClaudeDesktop, "first")
+	if _, e = managed.Settings(ctx, BYOKSettings{TargetID: TargetClaudeDesktop, RollbackRevision: saved.ProfileVersion}); e != nil {
+		t.Fatal(e)
+	}
+	check(managed, TargetClaudeDesktop, "first")
+	if _, e = managed.Settings(ctx, BYOKSettings{TargetID: TargetClaudeCLI, Delete: true}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = managed.ExchangeToken(ctx, TargetClaudeDesktop); !errors.Is(e, ErrAuthorizationMissing) {
+		t.Fatal("deleted key reappeared")
+	}
+	check(stock, TargetClaudeDesktop, "first")
+}

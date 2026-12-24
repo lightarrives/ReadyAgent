@@ -212,6 +212,15 @@ func offlineReady(state detect.State) bool {
 // Compare package contents too: the regular and offline editions report the
 // same version. Never replace a newer installation with an older release.
 func needsUpgrade(asset Asset, state detect.State) bool {
+	// The localized component brings its own offline host and workspace.
+	// Do not reinstall the same vendor build or outrun the tested runtime.
+	if asset.TargetID == TargetClaudeDesktop {
+		for _, c := range state.Components {
+			if c.ID == ClaudeZHComponent {
+				return catalog.CompareVersions(asset.Version, state.InstalledVersion) > 0 && catalog.CompareVersions(asset.Version, c.Version) <= 0
+			}
+		}
+	}
 	if cmp := catalog.CompareVersions(asset.Version, state.InstalledVersion); cmp != 0 {
 		return cmp > 0
 	}

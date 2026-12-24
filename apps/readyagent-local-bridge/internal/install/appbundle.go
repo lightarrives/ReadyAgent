@@ -48,6 +48,8 @@ type BundleTools struct {
 	// VerifyBundle validates the bundle's code seal in full, nested code
 	// included, and checks that it satisfies the designated requirement.
 	VerifyBundle func(ctx context.Context, bundlePath, requirement string) error
+	// VerifyIdentity is a launch-only check for an unchanged macOS bundle.
+	VerifyIdentity func(ctx context.Context, bundlePath, requirement string) error
 	// AssessBundle asks Gatekeeper whether the placed bundle may execute.
 	AssessBundle func(ctx context.Context, bundlePath string) error
 	// BundleInUse reports whether a running process executes from inside the bundle.
@@ -81,6 +83,9 @@ func (t BundleTools) withDefaults() BundleTools {
 	}
 	if t.VerifyBundle == nil {
 		t.VerifyBundle = defaults.VerifyBundle
+	}
+	if t.VerifyIdentity == nil {
+		t.VerifyIdentity = defaults.VerifyIdentity
 	}
 	if t.AssessBundle == nil {
 		t.AssessBundle = defaults.AssessBundle

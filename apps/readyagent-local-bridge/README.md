@@ -2,6 +2,18 @@
 
 F31 本地编程工具的确定性桌面伴生二进制。当前已实现 macOS 上的严格 stdio JSON-RPC、Codex CLI / Claude Code CLI 只读发现、设备身份与 Keychain 授权保存、短期凭据 helper、隔离配置、项目 bookmark、单次启动 ticket、原生 Terminal consumer，以及由 readyagent-app Xcode build phase 生成的 app-like nested helper 打包。
 
+## 桌面端默认语言
+
+首次检测到已安装的 Codex 或 Claude、安装后复检以及启动前，Bridge 会为缺少语言设置或沿用默认英语的桌面配置写入简体中文偏好。已有其他语言的配置保持原样。每份配置单独记录是否已尝试初始化，此后尊重用户自己的语言选择。应用运行时可能要完全退出再打开才能生效。
+
+- Codex 在用户 `.codex/config.toml` 的 `[desktop]` 中使用 `localeOverride = "zh-CN"`，不修改 CLI 的提示词或回复语言。
+- Claude 在官方和第三方各自的 `config.json` 中使用 `"locale": "zh-Hans"`。macOS 使用应用支持目录下的 `Claude` 和 `Claude-3p`，Windows 处理 `%LOCALAPPDATA%\Claude-Data`、`%LOCALAPPDATA%\Claude-3p` 和 `%APPDATA%\Claude`。
+- [Claude 中文完整离线组件的构建、签名和升级](tools/claude_zh/README.md)覆盖 macOS arm64、x64 和 Windows x64。发布锁中没有对应构建时沿用原版。
+- **仅设置语言偏好时的限制**：macOS 19.56994.1 的原生菜单包含简体中文资源，第三方模式的主界面没有。实测启动时原生菜单短暂显示中文，主界面加载后将偏好写回 `en-US`，侧栏和菜单仍是英文。初始化标记仅用于避免反复改写，不代表汉化成功。验收应在加载完成后检查实际的侧栏、菜单和设置。
+- 不改签名包或下载语言补丁。实际翻译范围取决于应用版本自带的语言资源。遇到文件损坏、路径不安全或并发修改时，跳过写入，保留原文件并在下次检测重试。
+
+更新桥接依赖后，在本目录运行 `go mod vendor` 再构建本地客户端。
+
 ## 本地开发工具故障排查
 
 切换服务时，先确认失败阶段。若只在连接检测时报错，配置可能已经生效。若写入后回读或本机探测失败，检查错误码和回滚结果，再决定是否重新切换。

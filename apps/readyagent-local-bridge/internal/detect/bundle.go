@@ -37,7 +37,7 @@ const (
 	infoPlistRelativePath = "Contents/Info.plist"
 	macOSRelativePath     = "Contents/MacOS"
 	maxInfoPlistBytes     = 1 << 20
-	bundleProbeTimeout    = 8 * time.Second
+	bundleProbeTimeout    = 12 * time.Second
 	bundleSignatureTimout = 5 * time.Second
 )
 

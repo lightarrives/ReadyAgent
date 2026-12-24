@@ -124,6 +124,7 @@ type ResolveAuthorizationFunc func(context.Context, string) (AuthorizationProfil
 type ProbeFunc func(context.Context, Installation, string) error
 
 type ManagerConfig struct {
+	ManageClaudeUpdates  bool
 	AllowEmptyProfiles   bool
 	HomeDir              string
 	CodexHome            string
@@ -276,6 +277,7 @@ type extraFile struct {
 }
 
 type Manager struct {
+	manageClaudeUpdates  bool
 	homeDir              string
 	codexHome            string
 	helperExecutable     string
@@ -361,6 +363,7 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		randomReader = rand.Reader
 	}
 	manager := &Manager{
+		manageClaudeUpdates:  config.ManageClaudeUpdates,
 		homeDir:              homeDir,
 		codexHome:            codexHome,
 		helperExecutable:     helper,

@@ -984,6 +984,61 @@ void main() {
     await session.close();
   });
 
+  test('slow Claude desktop verification survives refresh and restart only', () async {
+    late final _FakeBridgeProcess process;
+    process = _FakeBridgeProcess((request) {
+      switch (request['method']) {
+        case 'initialize':
+          return _success(request, {
+            'protocol_version': '1.0',
+            'bridge_version': '0.3.0-test',
+            'supported_methods': [..._fullSupportedMethods, 'launch.refresh_models'],
+          });
+        case 'launch.plan':
+          return _success(request, {
+            'launch_plan_id': 'claude-plan',
+            'target_id': 'claude_desktop',
+            'expires_at': '2026-09-08T10:02:00Z',
+          });
+        case 'launch.refresh_models':
+        case 'launch.execute':
+          if (request['params']['plan_id'] == 'unrelated') return null;
+          final refresh = request['method'] == 'launch.refresh_models';
+          final response = _success(request, {
+            'target_id': 'claude_desktop',
+            'state': refresh ? 'restart_available' : 'launched',
+            if (refresh) 'model_catalog_status': 'added',
+            if (refresh) 'resume_plan_id': 'restart-plan',
+          });
+          Timer(const Duration(milliseconds: 90), () {
+            process.writeRaw(utf8.encode('${jsonEncode(response)}\n'));
+          });
+          return null;
+      }
+      throw StateError('unexpected method ${request['method']}');
+    });
+    final session = await ProcessLocalCodingBridgeSessionFactory(
+      executableLocator: _FakeLocator('/fixed/bridge'),
+      signatureVerifier: _FakeVerifier(),
+      processLauncher: _FakeLauncher(process),
+      appVersionLoader: () async => '1.1.7',
+      runtimeArch: 'arm64',
+      requestTimeout: const Duration(milliseconds: 45),
+    ).open();
+    final plan = await session.planLaunch(
+      target: LocalCodingTarget.claudeDesktop,
+      installationId: 'opaque-installation',
+      mode: LocalCodingLaunchMode.official,
+    );
+    final pending = await session.refreshDesktopModels(plan.launchPlanId);
+    final result = await session.executeLaunch(pending.resumePlanId, restartDesktop: true);
+    expect(result.state, 'launched');
+    await expectLater(session.executeLaunch('unrelated'), throwsA(
+      isA<LocalCodingBridgeException>().having((e) => e.code, 'code', 'rpc_timeout'),
+    ));
+    await session.close();
+  });
+
   test('launch.plan with official mode passes through', () async {
     final process = _FakeBridgeProcess((request) {
       switch (request['method']) {

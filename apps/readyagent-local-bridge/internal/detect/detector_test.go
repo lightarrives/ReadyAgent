@@ -51,7 +51,7 @@ func TestDetectorMapsDiscoveryAndProbeStates(t *testing.T) {
 		{
 			name: "version timeout", target: TargetClaudeCLI,
 			candidates: []Candidate{{Path: "/known/claude", RealPath: "/known/claude", Source: SourceOfficial}}, probeErr: ErrProbeTimeout,
-			wantState: UIStateRepairable, wantErrorCode: "LCT-CLAUDE_CLI-DETECT-TIMEOUT", wantProbes: 1,
+			wantState: UIStateUnsupported, wantErrorCode: "LCT-CLAUDE_CLI-DETECT-TIMEOUT", wantProbes: 1,
 		},
 		{
 			name: "damaged executable", target: TargetCodexCLI,
@@ -83,6 +83,9 @@ func TestDetectorMapsDiscoveryAndProbeStates(t *testing.T) {
 			state, err := detector.Detect(context.Background(), tt.target)
 			if err != nil {
 				t.Fatalf("Detect() error = %v", err)
+			}
+			if tt.probeErr == ErrProbeTimeout && state.SupportsEnable {
+				t.Fatal("timeout must not authorize configuration")
 			}
 			if state.TargetID != tt.target || state.UIState != tt.wantState || state.ErrorCode != tt.wantErrorCode {
 				t.Fatalf("state = %+v, want state=%s error=%s", state, tt.wantState, tt.wantErrorCode)
@@ -264,7 +267,7 @@ func TestDetectorPicksTheInstallationTheUserRuns(t *testing.T) {
 			name:       "every trusted copy broken reports the first",
 			candidates: []Candidate{homebrew, official},
 			broken:     map[string]error{homebrew.RealPath: ErrProbeTimeout, official.RealPath: ErrProbeFailed},
-			wantPath:   homebrew.RealPath, wantState: UIStateRepairable, wantError: "LCT-CODEX_CLI-DETECT-TIMEOUT",
+			wantPath:   homebrew.RealPath, wantState: UIStateUnsupported, wantError: "LCT-CODEX_CLI-DETECT-TIMEOUT",
 		},
 		{
 			name:       "only untrusted copies",

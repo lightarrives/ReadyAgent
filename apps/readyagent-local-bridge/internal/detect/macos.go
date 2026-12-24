@@ -64,7 +64,7 @@ func NewMacOSDetector(homeDir string) (*Detector, error) {
 	// One login-shell lookup serves discovery (which copy the user runs) and
 	// the version probe (where that copy's Node runtime is).
 	lookup := shellenv.NewLoginShellLookup(homeDir)
-	cliProber := VersionProber{Timeout: 2 * time.Second, HomeDir: homeDir, NodeLookup: lookup}
+	cliProber := VersionProber{Timeout: 5 * time.Second, HomeDir: homeDir, NodeLookup: lookup}
 	bundleProber := newSystemBundleProber()
 	prepare := lookup != nil && os.Getenv("READYAGENT_PREPARE_SWITCH") == "1"
 	var once sync.Once

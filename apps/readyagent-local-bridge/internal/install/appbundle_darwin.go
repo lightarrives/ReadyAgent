@@ -27,11 +27,12 @@ const (
 // literal or a path the Bridge computed itself.
 func defaultBundleTools() BundleTools {
 	return BundleTools{
-		ExtractZip:   dittoExtract,
-		ExtractDMG:   hdiutilExtract,
-		VerifyBundle: codesignVerifyRequirement,
-		AssessBundle: spctlAssess,
-		BundleInUse:  processRunsInsideBundle,
+		ExtractZip:     dittoExtract,
+		ExtractDMG:     hdiutilExtract,
+		VerifyBundle:   codesignVerifyRequirement,
+		VerifyIdentity: codesignVerifyIdentity,
+		AssessBundle:   spctlAssess,
+		BundleInUse:    processRunsInsideBundle,
 	}
 }
 
@@ -100,6 +101,14 @@ func hdiutilExtract(ctx context.Context, dmgPath, destinationDir string, bundleN
 // and checks the designated requirement.
 func codesignVerifyRequirement(ctx context.Context, bundlePath, requirement string) error {
 	_, err := runTool(ctx, bundleVerifyTimeout, "/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2",
+		"--test-requirement", "="+requirement, bundlePath)
+	return err
+}
+
+// The launch receipt accounts for resource changes. Still authenticate the
+// executable and its Developer ID requirement directly, even on a cache hit.
+func codesignVerifyIdentity(ctx context.Context, bundlePath, requirement string) error {
+	_, err := runTool(ctx, bundleVerifyTimeout, "/usr/bin/codesign", "--verify", "--strict", "--ignore-resources",
 		"--test-requirement", "="+requirement, bundlePath)
 	return err
 }

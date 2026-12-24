@@ -43,6 +43,7 @@ type ResolveInstallationFunc func(context.Context, string, string) (detect.Resol
 type ReadHostManifestFunc func(bundlePath string) (claudecode.Manifest, error)
 
 type componentPlan struct {
+	zh             zhRelease
 	componentID    string
 	installationID string
 	bundlePath     string
@@ -76,13 +77,13 @@ func componentFallbackHosts(component componentPlan) []string {
 // installed Claude Desktop pins a host bundle the Bridge may fetch and that
 // the component is not already present.
 func (m *Manager) PlanComponent(ctx context.Context, targetID, componentID string) (Plan, error) {
-	if targetID != TargetClaudeDesktop || componentID != claudecode.ComponentID || m.resolveInstallation == nil {
+	if targetID != TargetClaudeDesktop || (componentID != claudecode.ComponentID && componentID != ClaudeZHComponent) || m.resolveInstallation == nil {
 		return Plan{}, ErrInvalidInput
 	}
 	if m.operations.Running(targetID) {
 		return Plan{}, operation.Fail(operationCode(targetID, "BUSY"), nil)
 	}
-	component, err := m.prepareComponent(ctx, targetID)
+	component, err := m.prepareRequestedComponent(ctx, targetID, componentID)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -104,6 +105,9 @@ func (m *Manager) PlanComponent(ctx context.Context, targetID, componentID strin
 		DownloadHost: component.source.Host(), FallbackHosts: componentFallbackHosts(component),
 		DownloadSizeBytes: component.artifact.Size, SHA256: component.artifact.Checksum,
 		ExpiresAt: expiresAt.Format(time.RFC3339),
+	}
+	if componentID == ClaudeZHComponent {
+		public.Source = SourceKindReadyAgentPackage
 	}
 	m.plans[planID] = pendingPlan{public: public, component: &component, expiresAt: expiresAt}
 	return public, nil
@@ -204,6 +208,11 @@ func (m *Manager) componentRequirements(component componentPlan) Requirements {
 	} else {
 		result.Issues = append(result.Issues, IssueUnsupportedOS)
 	}
+	parts := claudecode.StorageDirParts()
+	if component.componentID == ClaudeZHComponent {
+		parts = zhRelease{Platform: m.platform}.parts()
+		result.RequiredFreeBytes = component.zh.diskBudget(m.homeDir)
+	}
 	if free, err := m.freeBytes(m.homeDir); err == nil {
 		if free > uint64(1<<62) {
 			free = 1 << 62
@@ -215,7 +224,7 @@ func (m *Manager) componentRequirements(component componentPlan) Requirements {
 	} else {
 		result.Issues = append(result.Issues, IssueInsufficientDisk)
 	}
-	if !m.ancestorWritable(m.homeDir, claudecode.StorageDirParts()) || !m.ancestorWritable(m.homeDir, m.downloadDirParts()) {
+	if !m.ancestorWritable(m.homeDir, parts) || !m.ancestorWritable(m.homeDir, m.downloadDirParts()) {
 		result.Issues = append(result.Issues, IssueTargetDirNotWritable)
 	}
 	result.Satisfied = len(result.Issues) == 0
@@ -226,12 +235,12 @@ func (m *Manager) runComponent(ctx context.Context, report *operation.Reporter, 
 	planned := *plan.component
 	targetID := plan.public.TargetID
 	report.Stage(StagePreflight, true)
-	component, err := m.prepareComponent(ctx, targetID)
+	component, err := m.prepareRequestedComponent(ctx, targetID, planned.componentID)
 	if err != nil {
 		return nil, err
 	}
 	if component.manifest.Version != planned.manifest.Version || component.artifact != planned.artifact ||
-		component.bundlePath != planned.bundlePath {
+		component.installationID != planned.installationID || component.bundlePath != planned.bundlePath {
 		return nil, operation.Fail(installCode(targetID, "DETECT_MISMATCH"), nil)
 	}
 	if requirements := m.componentRequirements(component); !requirements.Satisfied {
@@ -279,9 +288,16 @@ func (m *Manager) runComponent(ctx context.Context, report *operation.Reporter, 
 			return nil, operation.Fail(installCode(targetID, "DOWNLOAD_FAILED"), err)
 		}
 		report.Progress(StageDownloading, 0, true)
-		err := m.client.fetch(ctx, candidate, temporary, func(percent int) {
-			report.Progress(StageDownloading, percent, true)
-		})
+		var local bool
+		var err error
+		if component.componentID == ClaudeZHComponent {
+			local, err = m.copyLocalZH(ctx, candidate, temporary)
+		}
+		if !local {
+			err = m.client.fetch(ctx, candidate, temporary, func(percent int) {
+				report.Progress(StageDownloading, percent, true)
+			})
+		}
 		if err == nil {
 			source = candidate
 			downloaded = true
@@ -308,6 +324,16 @@ func (m *Manager) runComponent(ctx context.Context, report *operation.Reporter, 
 	}
 
 	report.Stage(StageInstalling, false)
+	if component.componentID == ClaudeZHComponent {
+		r, ok := readZH(zhLock, m.platform, m.arch)
+		if !ok || r.source() != source {
+			return nil, ErrInvalidManifest
+		}
+		if err := m.placeZH(ctx, temporary.Name(), r); err != nil {
+			return nil, m.mapPlaceError(targetID, err)
+		}
+		return m.detectComponentInstalled(ctx, report, targetID)
+	}
 	storage, err := openDirectoryChain(m.homeDir, claudecode.StorageDirParts(), true, 0o700)
 	if err != nil {
 		return nil, m.mapPlaceError(targetID, err)
@@ -514,7 +540,7 @@ func (m *Manager) detectComponentInstalled(ctx context.Context, report *operatio
 
 func componentPresent(state detect.State) bool {
 	for _, component := range state.Components {
-		if component.ID == claudecode.ComponentID {
+		if component.ID == claudecode.ComponentID || component.ID == ClaudeZHComponent {
 			return component.State == claudecode.StatePresent
 		}
 	}

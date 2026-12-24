@@ -130,3 +130,14 @@ func TestPersistentRecorderSurvivesAnotherProcess(t *testing.T) {
 		t.Fatal("memory-only recorder must have no path")
 	}
 }
+
+func TestDetectTimeoutOnlyRecommendsRechecking(t *testing.T) {
+	t.Parallel()
+	got := Suggestions("LCT-CODEX_DESKTOP-DETECT-TIMEOUT")
+	if len(got) != 1 || !strings.Contains(got[0], "重新检测") || strings.Contains(got[0], "修复") {
+		t.Fatalf("timeout suggestions = %v", got)
+	}
+	if !strings.Contains(strings.Join(Suggestions("LCT-CODEX_DESKTOP-DETECT-DAMAGED"), " "), "修复") {
+		t.Fatal("confirmed damage should still offer repair")
+	}
+}

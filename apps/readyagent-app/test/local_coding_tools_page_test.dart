@@ -1120,6 +1120,22 @@ void main() {
     });
   }
 
+  testWidgets('CLI 检测超时不显示损坏或触发修复安装', (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false,
+      toolErrorCode: 'LCT-CODEX_CLI-DETECT-TIMEOUT',
+      targetStates: const {
+        LocalCodingTarget.codexCli: LocalCodingToolUiState.unsupported,
+      },
+    ));
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    expect(find.text('CLI 检测超时'), findsOneWidget);
+    expect(find.textContaining('损坏'), findsNothing);
+    expect(find.text('修复安装'), findsNothing);
+    expect(service.installedTargets, isEmpty);
+  });
+
   testWidgets('Codex CLI distinguishes a desktop launcher from an unknown path',
       (tester) async {
     final service = _FakeOperations(inspect: () async => _snapshot(

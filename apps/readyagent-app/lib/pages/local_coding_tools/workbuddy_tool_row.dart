@@ -114,7 +114,9 @@ class _WorkBuddyToolRowState extends ConsumerState<_WorkBuddyToolRow> {
             ? const _Fact('未安装', _DotColor.warning)
             : checking
                 ? const _Fact('检测中', _DotColor.muted)
-                : const _Fact('检测异常', _DotColor.error);
+                : status?.tool?.detectionTimedOut == true
+                    ? const _Fact('检测超时', _DotColor.warning)
+                    : const _Fact('检测异常', _DotColor.error);
     final identity = _toolIdentity(context, _workBuddyBrand, badge);
     final id = status?.providerId;
     final selector = UiSelect<String>(

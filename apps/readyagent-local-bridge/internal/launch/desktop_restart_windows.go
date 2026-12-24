@@ -17,11 +17,14 @@ import (
 // Match the registered MSIX entry point, never a CLI or another copy of
 // the same app. Keep the PID and process creation time inside the bridge.
 func runningDesktop(ctx context.Context, root string, addedAt int64) func(context.Context) error {
-	manifest, err := appx.ReadManifestDir(root)
-	if err != nil || !filepath.IsLocal(manifest.Executable) || !strings.EqualFold(filepath.Ext(manifest.Executable), ".exe") {
-		return nil
+	exe := root
+	if !strings.EqualFold(filepath.Base(root), "ClaudeZH.exe") {
+		manifest, err := appx.ReadManifestDir(root)
+		if err != nil || !filepath.IsLocal(manifest.Executable) || !strings.EqualFold(filepath.Ext(manifest.Executable), ".exe") {
+			return nil
+		}
+		exe = filepath.Join(root, manifest.Executable)
 	}
-	exe := filepath.Join(root, manifest.Executable)
 	run := func(ctx context.Context, instance string) (string, error) {
 		const script = `$ErrorActionPreference='Stop'
     $session = (Get-Process -Id $PID).SessionId

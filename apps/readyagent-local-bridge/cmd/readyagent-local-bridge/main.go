@@ -70,6 +70,22 @@ type toolCredentials interface {
 	ConfigurationProfile(context.Context, string) (credential.ConfigurationProfile, error)
 }
 
+// Keep discovery itself read-only. Only the app's installed-tool scan and
+// installer verification initialize desktop preferences, never CLI probes.
+type desktopDefaults struct {
+	app.ToolDetector
+	apply func(context.Context, detect.State)
+}
+
+func (d desktopDefaults) Detect(ctx context.Context, target string) (detect.State, error) {
+	state, err := d.ToolDetector.Detect(ctx, target)
+	if err == nil && state.UIState == detect.UIStateInstalledUnmanaged &&
+		(target == configuration.TargetCodexDesktop || target == configuration.TargetClaudeDesktop) {
+		d.apply(ctx, state)
+	}
+	return state, err
+}
+
 func main() {
 	platform, arch, ok := runtimeNames(runtime.GOOS, runtime.GOARCH)
 	if !ok {
@@ -102,6 +118,16 @@ func main() {
 	detector, err := detect.NewSystemDetector(homeDir)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
+		os.Exit(1)
+	}
+	localized := install.ClaudeZHComponents(homeDir, platform, arch)
+	if localized != nil {
+		detector.SetComponents(localized)
+	}
+	// Old stock wrappers must continue reading the original profile. A stale
+	// localized wrapper must fail closed if the component has been disabled.
+	useLocalizedStore, arguments, ok := claudeHelperScope(arguments, localized != nil && runtime.GOOS == "darwin")
+	if !ok {
 		os.Exit(1)
 	}
 	if len(arguments) == 1 && arguments[0] == "resolve-codex-model-catalog-cli" {
@@ -143,7 +169,11 @@ func main() {
 	var community *credential.CommunityManager
 	profiles := configurationProfiles()
 	if communityEdition == "true" {
-		community, err = credential.NewCommunityManager()
+		if useLocalizedStore {
+			community, err = credential.NewLocalizedCommunityManager()
+		} else {
+			community, err = credential.NewCommunityManager()
+		}
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, "community credential store unavailable")
 			os.Exit(1)
@@ -192,11 +222,12 @@ func main() {
 	recorder := diagnostics.NewPersistentRecorder(bridgeVersion, nil, diagnostics.DefaultPath(homeDir))
 	detector.Observe = recorder.Installation
 	configurations, err := configuration.NewManager(configuration.ManagerConfig{
-		TraceProbe:         recorder.Probe,
-		HomeDir:            homeDir,
-		AllowEmptyProfiles: community != nil,
-		HelperExecutable:   helperExecutable,
-		NodeLookup:         nodeLookup,
+		ManageClaudeUpdates: localized != nil,
+		TraceProbe:          recorder.Probe,
+		HomeDir:             homeDir,
+		AllowEmptyProfiles:  community != nil,
+		HelperExecutable:    helperExecutable,
+		NodeLookup:          nodeLookup,
 		// Validate the shared catalog with the active CLI and desktop core.
 		RecentCodexVersion: detector.RecentCodexVersion,
 		CodexExecutables: func(ctx context.Context) ([]string, error) {
@@ -278,6 +309,7 @@ func main() {
 			return gatewaymodels.ListClaude(ctx, modelListClient, profile.BaseURL, key)
 		})
 	}
+	var installs *install.Manager
 	launches, err := launch.NewManager(launch.ManagerConfig{
 		HomeDir:           homeDir,
 		SupportedVersions: install.LockedVersions(platform),
@@ -320,8 +352,21 @@ func main() {
 		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
 		Execute:                 launch.NewMacOSExecutor(),
 		BeforeOpenClaudeDesktop: checkClaudeDesktop,
-		BeforeOpenCodexDesktop:  configurations.PrepareCodexDesktop,
-		OpenApplication:         launch.NewMacOSApplicationOpener(),
+		ResolveClaudeApplication: func(ctx context.Context, version string) (string, error) {
+			if localized == nil {
+				return "", nil
+			}
+			status, err := configurations.GlobalStatus(ctx, configuration.TargetClaudeDesktop)
+			if err != nil {
+				return "", err
+			}
+			if !status.SwitchedByReadyAgent || status.Drifted || status.CurrentService != configuration.ServiceReadyAgent {
+				return "", nil
+			}
+			return installs.ClaudeZHApplication(ctx, version)
+		},
+		BeforeOpenCodexDesktop: configurations.PrepareCodexDesktop,
+		OpenApplication:        launch.NewMacOSApplicationOpener(),
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "bridge initialization failed")
@@ -337,9 +382,20 @@ func main() {
 		catalogPath = filepath.Join(filepath.Dir(catalogPath), "community-catalog.json")
 		catalogKeys = catalog.CommunityPublicKeys
 	}
-	installs, err := install.NewManager(install.ManagerConfig{
+	tools := desktopDefaults{detector, func(ctx context.Context, state detect.State) {
+		configurations.EnsureDesktopLanguage(state.TargetID)
+		if state.TargetID == configuration.TargetClaudeDesktop {
+			for _, component := range state.Components {
+				if component.ID == install.ClaudeZHComponent {
+					configurations.InitializeLocalizedClaude(ctx, state.InstallationID)
+					break
+				}
+			}
+		}
+	}}
+	installs, err = install.NewManager(install.ManagerConfig{
 		HomeDir: homeDir, Platform: platform, Arch: arch, BridgeVersion: bridgeVersion,
-		Assets: install.DefaultAssets(), Detect: detector.Detect, Operations: operations,
+		Assets: install.DefaultAssets(), Detect: tools.Detect, Operations: operations,
 		// M3 Task 8: component installs read the pinned Claude Code host
 		// manifest from the installed Claude.app.
 		ResolveInstallation: detector.ResolveInstallation,
@@ -437,7 +493,7 @@ func main() {
 		WorkBuddy:      app.WorkBuddyHandler(detector, configurations, installs),
 		Platform:       platform,
 		Arch:           arch,
-		Detector:       detector,
+		Detector:       tools,
 		Credentials:    credentials,
 		Configurations: configurations,
 		Launches:       launches,
@@ -530,4 +586,17 @@ func shellPathEnsurer(homeDir string, lookup *shellenv.LoginShellLookup) *shellp
 		ensurer.Invalidate = lookup.Invalidate
 	}
 	return ensurer
+}
+
+func claudeHelperScope(args []string, managed bool) (bool, []string, bool) {
+	if len(args) >= 4 && args[0] == "credential" && args[1] == "get" && args[2] == "--target" && args[3] == credential.TargetClaudeDesktop {
+		if len(args) == 4 {
+			return false, args, true
+		}
+		if len(args) == 5 && args[4] == "--localized" && managed {
+			return true, args[:4], true
+		}
+		return false, nil, false
+	}
+	return managed, args, true
 }

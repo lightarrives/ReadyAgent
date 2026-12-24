@@ -278,3 +278,51 @@ func testDesktopRestart(t *testing.T, target string, background bool) {
 		})
 	}
 }
+
+func TestLocalizedClaudeResolvesAfterPreflightAndFailsClosed(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS application opener fixture")
+	}
+	home := t.TempDir()
+	original := writeFakeBundle(t, filepath.Join(home, "Applications", "Claude.app"))
+	private := writeFakeBundle(t, filepath.Join(home, "components", "ReadyAgent Claude.app"))
+	preflight := false
+	var selected, opened string
+	var check error
+	manager := mustManager(t, ManagerConfig{
+		HomeDir: home,
+		ResolveBookmark: func(context.Context, []byte) (BookmarkResolution, error) {
+			return BookmarkResolution{}, ErrInvalidInput
+		},
+		ResolveInstallation: func(ctx context.Context, target, id string) (Installation, error) {
+			return Installation{TargetID: target, InstallationID: id, Executable: original, Version: "1.46388.4"}, nil
+		},
+		BeforeOpenClaudeDesktop: func(context.Context, string) (string, int64, error) { preflight = true; return "", 0, nil },
+		ResolveClaudeApplication: func(_ context.Context, version string) (string, error) {
+			if !preflight || version != "1.46388.4" {
+				t.Fatal("missing preflight")
+			}
+			return selected, check
+		},
+		OpenApplication: func(_ context.Context, path string) error { opened = path; return nil },
+	})
+	for _, want := range []string{private, original, ""} {
+		preflight = false
+		opened = ""
+		selected = private
+		if want == original {
+			selected = ""
+		}
+		if want == "" {
+			check = errors.New("signature failed")
+		}
+		plan, err := manager.Plan(context.Background(), PlanRequest{TargetID: TargetClaudeDesktop, InstallationID: "claude-desktop-install", Mode: ModeOfficial})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = manager.Execute(context.Background(), plan.LaunchPlanID)
+		if (err != nil) != (check != nil) || opened != want {
+			t.Fatal(want, opened, err)
+		}
+	}
+}

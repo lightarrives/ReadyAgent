@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -213,8 +214,18 @@ func (m *Manager) globalConfigPath(targetID string) string {
 	}
 }
 
+func (m *Manager) isolatedClaudeDesktop() bool {
+	return runtime.GOOS == "darwin" && m.manageClaudeUpdates
+}
+
 func (m *Manager) globalManifestPath(targetID string) string {
-	return filepath.Join(m.homeDir, "Library", "Application Support", applicationSupportID, "local-coding-tools", "state", manifestOwner(targetID)+".global.json")
+	// Never treat the stock client's switch/backup/picker as a transaction
+	// performed on the isolated profile, including after a rollback.
+	name := manifestOwner(targetID)
+	if targetID == TargetClaudeDesktop && m.isolatedClaudeDesktop() {
+		name += ".zh"
+	}
+	return filepath.Join(m.homeDir, "Library", "Application Support", applicationSupportID, "local-coding-tools", "state", name+".global.json")
 }
 
 func (m *Manager) backupsDir() string {
@@ -349,7 +360,7 @@ func (m *Manager) globalUpgradeAvailable(targetID string, item globalManifest, c
 		}
 		enabled, _ := root["modelDiscoveryEnabled"].(bool)
 		name, _ := root["deploymentDisplayName"].(string)
-		if !enabled || name == "" {
+		if !enabled || name == "" || (m.manageClaudeUpdates && root["disableAutoUpdates"] != true) {
 			return true
 		}
 		for _, targets := range m.profiles {
@@ -396,7 +407,7 @@ func claudeDesktopDisplayCurrent(targetID string, before, desired []byte) bool {
 	if err != nil {
 		return false
 	}
-	for _, key := range []string{"deploymentDisplayName", "deploymentDisplaySubtitle"} {
+	for _, key := range []string{"deploymentDisplayName", "deploymentDisplaySubtitle", "disableAutoUpdates"} {
 		if current[key] != wanted[key] {
 			return false
 		}
@@ -1525,7 +1536,10 @@ func (m *Manager) renderRestore(targetID string, item globalManifest, current fi
 		return nil, false, ErrGlobalConflict
 	}
 	if item.AppliedSHA256 == current.SHA256 && item.OriginalExisted && item.BackupFile != "" {
-		if backup, err := m.readBackup(item.BackupFile); err == nil {
+		// Re-switching can retain a backup from before the desktop language
+		// was initialized or changed. Revert only managed fields in that case.
+		if backup, err := m.readBackup(item.BackupFile); err == nil &&
+			(globalFamily(targetID) != familyCodex || sameCodexLocale(backup, current.Bytes)) {
 			return backup, false, nil
 		}
 	}

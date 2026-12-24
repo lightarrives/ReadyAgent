@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// M3 Task 8 · install.plan carries an optional component; only the Claude Code
-// host component is known, and mode must be left empty with it.
+// M3 Task 8 · install.plan carries an optional component; mode must be left empty.
 func TestInstallPlanAcceptsTheClaudeCodeHostComponent(t *testing.T) {
 	t.Parallel()
 	var planned []InstallPlanParams
@@ -28,6 +27,9 @@ func TestInstallPlanAcceptsTheClaudeCodeHostComponent(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"install.plan","params":{"target_id":"claude_desktop","component":"claude_code_host","mode":"install"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"install.plan","params":{"target_id":"claude_desktop","component":"vm_bundle"}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"install.plan","params":{"target_id":"codex_cli","mode":"install"}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"install.plan","params":{"target_id":"claude_desktop","component":"claude_zh_offline"}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"install.plan","params":{"target_id":"codex_desktop","component":"claude_zh_offline"}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"install.plan","params":{"target_id":"claude_desktop","component":"claude_zh_offline","mode":"install"}}`,
 	}, "\n") + "\n"
 
 	var stdout bytes.Buffer
@@ -35,13 +37,13 @@ func TestInstallPlanAcceptsTheClaudeCodeHostComponent(t *testing.T) {
 		t.Fatalf("Serve() error = %v", err)
 	}
 	responses := decodeResponses(t, stdout.String())
-	if len(responses) != 5 {
-		t.Fatalf("responses = %d, want 5: %s", len(responses), stdout.String())
+	if len(responses) != 8 {
+		t.Fatalf("responses = %d, want 8: %s", len(responses), stdout.String())
 	}
 	if responses[1].Error != nil {
 		t.Fatalf("component plan must be accepted: %+v", responses[1].Error)
 	}
-	for _, index := range []int{2, 3} {
+	for _, index := range []int{2, 3, 6, 7} {
 		if responses[index].Error == nil || responses[index].Error.Code != CodeInvalidParams {
 			t.Fatalf("response %d must be Invalid params: %+v", index, responses[index])
 		}
@@ -49,7 +51,7 @@ func TestInstallPlanAcceptsTheClaudeCodeHostComponent(t *testing.T) {
 	if responses[4].Error != nil {
 		t.Fatalf("plain install plan must still work: %+v", responses[4].Error)
 	}
-	if len(planned) != 2 || planned[0].Component != "claude_code_host" || planned[0].Mode != "" || planned[1].Component != "" {
+	if len(planned) != 3 || planned[2].Component != "claude_zh_offline" || planned[0].Component != "claude_code_host" || planned[0].Mode != "" || planned[1].Component != "" {
 		t.Fatalf("planned = %+v", planned)
 	}
 }

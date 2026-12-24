@@ -35,6 +35,9 @@ import (
 )
 
 const (
+	// MacLocalizedProfile must match prepare.py's Electron productName plus Claude's gateway suffix.
+	MacLocalizedProfile = "ReadyAgent Claude-3p"
+
 	// ComponentID is the component identifier surfaced to the App.
 	ComponentID = "claude_code_host"
 

@@ -57,6 +57,7 @@ var (
 )
 
 type Candidate struct {
+	Version  string // Populated after the probe, for component selection only.
 	Path     string
 	RealPath string
 	Source   InstallSource
@@ -252,7 +253,10 @@ func (d *Detector) Detect(ctx context.Context, targetID string) (State, error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrProbeTimeout):
-			state.UIState = UIStateRepairable
+			// A deadline tells us nothing about installation integrity. Keep
+			// this candidate read-only until a fresh probe succeeds.
+			state.UIState = UIStateUnsupported
+			state.SupportsEnable = false
 			state.ErrorCode = detectionErrorCode(targetID, "TIMEOUT")
 		case errors.Is(err, ErrProbeFailed):
 			state.UIState = UIStateRepairable
@@ -283,6 +287,7 @@ func (d *Detector) Detect(ctx context.Context, targetID string) (State, error) {
 		state.ErrorCode = detectionErrorCode(targetID, "VERSION_TOO_OLD")
 	}
 	if d.components != nil {
+		candidate.Version = version
 		state.Components = d.components(ctx, targetID, candidate)
 	}
 	// 2026-09-15 · A desktop app too old to read the third-party inference

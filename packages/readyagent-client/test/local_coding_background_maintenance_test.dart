@@ -4,6 +4,20 @@ import 'package:readyagent_client/pages/local_coding_tools/services/local_coding
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 void main() {
+  test('旧用户补齐中文完整包，不再单独装宿主，不切换账号', () async {
+    for (final missing in [true, false]) {
+      final service = _FakeOperations(
+          _snapshot(componentMissing: missing, localized: true, authorized: false));
+      await LocalCodingBackgroundMaintenance(service,
+              pollInterval: const Duration(milliseconds: 1))
+          .run();
+      expect(service.components,
+          missing ? ['claude_zh_offline'] : isEmpty);
+      expect(service.switched, isEmpty);
+      expect(service.upgraded, isEmpty);
+    }
+  });
+
   test('2026-09-15 · 已切换且程序变了:静默重写 ReadyAgent 配置(Codex 共用配置只做一次),不切换未切换的形态', () async {
     final service = _FakeOperations(_snapshot(
       switched: {LocalCodingTarget.codexCli, LocalCodingTarget.codexDesktop},
@@ -163,6 +177,7 @@ class _FakeOperations extends Fake implements LocalCodingToolsOperations {
   final LocalCodingToolsSnapshot snapshot;
   final List<LocalCodingTarget> switched = [];
   final List<LocalCodingTarget> upgraded = [];
+  final components = <String?>[];
   int componentInstalls = 0;
   int polls = 0;
   final List<String> calls = [];
@@ -202,6 +217,7 @@ class _FakeOperations extends Fake implements LocalCodingToolsOperations {
     if (_pollingUpgrade) {
       upgraded.add(target);
     } else {
+      components.add(component);
       componentInstalls++;
     }
     return _operation(target, LocalCodingOperationState.running);
@@ -232,6 +248,7 @@ LocalCodingToolsSnapshot _snapshot({
   Set<LocalCodingTarget> switched = const {},
   Set<LocalCodingTarget> refresh = const {},
   bool componentMissing = false,
+  bool localized = false,
   bool authorized = true,
   Set<LocalCodingTarget> upgradable = const {},
   Set<LocalCodingTarget> adoptable = const {},
@@ -263,7 +280,9 @@ LocalCodingToolsSnapshot _snapshot({
           components: target == LocalCodingTarget.claudeDesktop
               ? [
                   LocalCodingComponent(
-                    id: LocalCodingComponent.claudeCodeHost,
+                    id: localized
+                        ? LocalCodingComponent.claudeZhOffline
+                        : LocalCodingComponent.claudeCodeHost,
                     version: '2.1.299',
                     state: componentMissing
                         ? LocalCodingComponentState.missing

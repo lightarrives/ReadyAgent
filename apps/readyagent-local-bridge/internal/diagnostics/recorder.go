@@ -184,6 +184,7 @@ var localFailureDetails = map[string]string{
 	"LAUNCH-MODEL_ACCESS_DENIED":         "读取模型列表的凭证不可用或访问被拒绝。",
 	"LAUNCH-CATALOG_ACCESS_DENIED":       "读取模型列表被拒绝。",
 	"LAUNCH-MODEL_LIST_UNAVAILABLE":      "无法获取可用的模型列表。",
+	"DETECT-TIMEOUT":                     "本地版本或签名检测超时，尚无法确认安装状态。",
 	"DETECT-BUNDLED_LAUNCHER":            "发现桌面端 codex-cli/bin/codex 启动脚本，未找到可信的独立 CLI。",
 	"CONFIG-CATALOG_NOT_CONFIGURED":      "缺少 Codex 默认模型或有效的模型目录配置。",
 	"CONFIG-CATALOG_DISCOVERY_FAILED":    "未能确定需要验证的本机 Codex 程序。",
@@ -389,7 +390,9 @@ func Suggestions(errorCode string) []string {
 		return []string{"重新检测后再验证"}
 	case "DETECT-MULTIPLE_INSTALLS":
 		return []string{"只保留一个安装来源后重新检测"}
-	case "DETECT-DAMAGED", "DETECT-TIMEOUT":
+	case "DETECT-TIMEOUT":
+		return []string{"稍后重新检测，无需重装"}
+	case "DETECT-DAMAGED":
 		return []string{"一键修复", "重新安装工具"}
 	case "DETECT-VERSION_UNKNOWN":
 		return []string{"安装受支持的版本"}

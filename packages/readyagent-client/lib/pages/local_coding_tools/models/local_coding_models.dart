@@ -125,7 +125,7 @@ class LocalCodingComponent {
     this.version = '',
   });
 
-  /// 目前只有 `claude_code_host`。
+  static const String claudeZhOffline = 'claude_zh_offline';
   static const String claudeCodeHost = 'claude_code_host';
 
   final String id;
@@ -213,6 +213,8 @@ class LocalCodingToolState {
   bool get thirdPartyUnsupported =>
       errorCode.endsWith('-DETECT-THIRD_PARTY_UNSUPPORTED');
 
+  bool get detectionTimedOut => errorCode.endsWith('-DETECT-TIMEOUT');
+
   /// 2026-09-15 · App 读不懂 Bridge 回的检测结果(版本错位),见 [unreadable]。
   bool get resultUnreadable =>
       errorCode.endsWith('-DETECT-RESULT_UNREADABLE');
@@ -253,8 +255,20 @@ class LocalCodingToolState {
     return null;
   }
 
+  /// 完整离线包已经包含 Claude Code 宿主。旧版 Bridge 只提供宿主组件。
+  LocalCodingComponent? get claudeOfflineComponent {
+    for (final component in components) {
+      if (component.id == LocalCodingComponent.claudeZhOffline) return component;
+    }
+    return null;
+  }
+
+  String get claudeProvisioningId =>
+      claudeOfflineComponent?.id ?? LocalCodingComponent.claudeCodeHost;
+
   /// 有组件缺失或过期,需要先预置才能真正使用。
   bool get componentNeedsProvisioning =>
+      claudeOfflineComponent?.needsProvisioning ??
       components.any((component) => component.needsProvisioning);
 
   factory LocalCodingToolState.fromJson(Map<String, dynamic> json) {
@@ -289,18 +303,22 @@ class LocalCodingToolState {
     } else if (rawComponents != null) {
       throw const FormatException('invalid components');
     }
+    final state = LocalCodingToolUiState.parse(json['ui_state']);
+    final error = _optionalString(json['error_code']);
+    // Older bridges marked a probe timeout as repairable.
+    final timedOut = error.endsWith('-DETECT-TIMEOUT');
     return LocalCodingToolState(
       target: target,
       generation: generation,
-      uiState: LocalCodingToolUiState.parse(json['ui_state']),
+      uiState: timedOut ? LocalCodingToolUiState.unsupported : state,
       installationId: _optionalString(json['installation_id']),
       installedVersion: _optionalString(json['installed_version']),
       installSource: _optionalString(json['install_source']),
       verificationLevel: _requiredString(json['verification_level']),
-      errorCode: _optionalString(json['error_code']),
+      errorCode: error,
       nextActions: List<String>.unmodifiable(actions.cast<String>()),
       formFactor: formFactor,
-      supportsEnable: supportsEnable is bool ? supportsEnable : true,
+      supportsEnable: !timedOut && (supportsEnable is bool ? supportsEnable : true),
       components: components,
       availableVersion: _optionalString(json['available_version']),
       rollbackVersion: _optionalString(json['rollback_version']),
@@ -1290,7 +1308,7 @@ class LocalCodingInstallPlan {
   final LocalCodingTarget target;
   final LocalCodingInstallMode mode;
 
-  /// mode=component 时的组件 id(目前只有 `claude_code_host`)。
+  /// mode=component 时的组件 id。
   final String component;
   final String version;
   final String source;

@@ -922,32 +922,51 @@ class _ProcessLocalCodingBridgeSession implements LocalCodingBridgeSession, Loca
     if (mode != LocalCodingLaunchMode.managed) {
       params['mode'] = mode.value;
     }
-    return _decodeTyped(
+    final plan = await _decodeTyped(
       await _call('launch.plan', params),
       LocalCodingLaunchPlan.fromJson,
     );
+    if (target == LocalCodingTarget.claudeDesktop) {
+      _claudeDesktopPlans.add(plan.launchPlanId);
+    }
+    return plan;
   }
 
-  @override
-  Future<LocalCodingLaunchResult> refreshDesktopModels(String planId) async {
-    _requireInitialized();
-    return _decodeTyped(
-      await _call('launch.refresh_models', {'plan_id': planId}),
-      LocalCodingLaunchResult.fromJson,
-    );
-  }
+  // A cold launch verifies the entire offline bundle and asks Gatekeeper
+  // before opening it. The normal 15s RPC deadline kills that verification.
+  // Scope the extra time to this session's single-use Claude desktop plans.
+  final _claudeDesktopPlans = <String>{};
 
-  @override
-  Future<LocalCodingLaunchResult> executeLaunch(String planId, {bool restartDesktop = false}) async {
+  Future<LocalCodingLaunchResult> _runLaunchPlan(
+    String method,
+    String planId, {
+    bool restartDesktop = false,
+  }) async {
     _requireInitialized();
-    return _decodeTyped(
-      await _call('launch.execute', {
+    final claudeDesktop = _claudeDesktopPlans.remove(planId);
+    final result = await _decodeTyped(
+      await _call(method, {
         'plan_id': planId,
         if (restartDesktop) 'restart_desktop': true,
-      }),
+      }, timeout: claudeDesktop ? const Duration(minutes: 3) : null),
       LocalCodingLaunchResult.fromJson,
     );
+    if (claudeDesktop && result.resumePlanId.isNotEmpty) {
+      _claudeDesktopPlans.add(result.resumePlanId);
+    }
+    return result;
   }
+
+  @override
+  Future<LocalCodingLaunchResult> refreshDesktopModels(String planId) =>
+      _runLaunchPlan('launch.refresh_models', planId);
+
+  @override
+  Future<LocalCodingLaunchResult> executeLaunch(
+    String planId, {
+    bool restartDesktop = false,
+  }) =>
+      _runLaunchPlan('launch.execute', planId, restartDesktop: restartDesktop);
 
   @override
   Future<LocalCodingRequirements> requirementsGet(

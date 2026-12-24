@@ -110,6 +110,7 @@ type ManagerConfig struct {
 	Execute                    ExecuteFunc
 	BeforeOpenCodexDesktop     DesktopPreflight
 	BeforeOpenClaudeDesktop    DesktopPreflight
+	ResolveClaudeApplication   func(context.Context, string) (string, error)
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
 	Random                     io.Reader
@@ -208,6 +209,7 @@ type Manager struct {
 	execute                    ExecuteFunc
 	beforeOpenCodexDesktop     DesktopPreflight
 	beforeOpenClaudeDesktop    DesktopPreflight
+	resolveClaudeApplication   func(context.Context, string) (string, error)
 	openApplication            ApplicationOpener
 	findDesktop                func(context.Context, string, int64) func(context.Context) error
 	now                        func() time.Time
@@ -246,7 +248,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		resolveInstallation: config.ResolveInstallation, resolveCurrentInstallation: config.ResolveCurrentInstallation,
 		resolveConfiguration: config.ResolveConfiguration, tickets: config.Tickets,
 		openTerminal: config.OpenTerminal, execute: config.Execute, openApplication: config.OpenApplication, findDesktop: runningDesktop,
-		beforeOpenClaudeDesktop: config.BeforeOpenClaudeDesktop, beforeOpenCodexDesktop: config.BeforeOpenCodexDesktop,
+		resolveClaudeApplication: config.ResolveClaudeApplication,
+		beforeOpenClaudeDesktop:  config.BeforeOpenClaudeDesktop, beforeOpenCodexDesktop: config.BeforeOpenCodexDesktop,
 		now: now, random: randomReader, grants: make(map[string]pendingGrant), plans: make(map[string]pendingPlan),
 	}, nil
 }
@@ -777,6 +780,7 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartD
 		beforeOpen = m.beforeOpenClaudeDesktop
 	}
 	var catalogStatus string
+	var addedAt int64
 	if plan.quitDesktop != nil {
 		// The model list was already refreshed before asking. "Later" just
 		// brings the existing window to the foreground.
@@ -791,32 +795,45 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartD
 			catalogStatus = "deferred"
 		}
 	} else if beforeOpen != nil {
-		var addedAt int64
 		catalogStatus, addedAt, err = beforeOpen(ctx, installation.InstallationID)
 		if err != nil {
 			return ExecuteResult{TargetID: installation.TargetID}, err
 		}
-		if catalogStatus == "added" {
-			if quit := m.findDesktop(ctx, installation.Executable, addedAt); quit != nil {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				m.pruneLocked()
-				id, err := m.newIDLocked(m.plans)
-				if err != nil {
-					return ExecuteResult{}, err
-				}
-				plan.quitDesktop = quit
-				plan.Public.LaunchPlanID = id
-				plan.ExpiresAt = m.now().Add(launchPlanTTL)
-				m.plans[id] = plan
-				return ExecuteResult{State: "restart_available", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus, ResumePlanID: id}, nil
+	}
+	managed := ""
+	if installation.TargetID == TargetClaudeDesktop && m.resolveClaudeApplication != nil && (!plan.refreshOnly || catalogStatus == "added" || restartDesktop) {
+		managed, err = m.resolveClaudeApplication(ctx, installation.Version)
+		if err != nil {
+			return failed, ErrInstallationChanged
+		}
+		if managed != "" {
+			installation.Executable = managed
+		}
+	}
+	if catalogStatus == "added" {
+		if quit := m.findDesktop(ctx, installation.Executable, addedAt); quit != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.pruneLocked()
+			id, err := m.newIDLocked(m.plans)
+			if err != nil {
+				return ExecuteResult{}, err
 			}
+			plan.quitDesktop = quit
+			plan.Public.LaunchPlanID = id
+			plan.ExpiresAt = m.now().Add(launchPlanTTL)
+			m.plans[id] = plan
+			return ExecuteResult{State: "restart_available", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus, ResumePlanID: id}, nil
 		}
 	}
 	if plan.refreshOnly && !restartDesktop {
 		return ExecuteResult{State: "models_checked", TargetID: installation.TargetID, ModelCatalogStatus: catalogStatus}, nil
 	}
-	if err := m.openApplication(ctx, installation.Executable); err != nil {
+	open := m.openApplication
+	if managed != "" {
+		open = managedClaudeOpener(open)
+	}
+	if err := open(ctx, installation.Executable); err != nil {
 		return failed, ErrProcessLaunchFailed
 	}
 	return ExecuteResult{State: "launched", TargetID: plan.Public.TargetID, ProjectName: plan.Public.ProjectName, ModelCatalogStatus: catalogStatus}, nil
