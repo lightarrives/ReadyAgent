@@ -45,12 +45,13 @@ class PublishTests(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(root)
         self.enterContext(patch.dict(os.environ, RELEASE_TAG=TAG, SOURCE_COMMIT=COMMIT,
-                                     ARTIFACT_ID="91", GITHUB_RUN_ID="57"))
+                                     ARTIFACT_ID="91", GITHUB_RUN_ID="57", SIGNPATH_POLICY="pending"))
         self.enterContext(patch.object(publisher, "api", self.api))
         self.assets = []
         self.body = MAC
         self.commit = COMMIT
         self.run_id = 57
+        self.artifact_name = FILENAME[:-4]
         self.zip = io.BytesIO()
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr(FILENAME, EXE)
@@ -91,7 +92,7 @@ class PublishTests(unittest.TestCase):
             data = publisher.PUBLIC.read_bytes() if str(publisher.PUBLIC) in path else b"version: 1.2.3+12301\n"
             return {"content": base64.b64encode(data)}
         if path == "actions/artifacts/91":
-            return {"workflow_run": {"id": self.run_id}, "name": FILENAME[:-4],
+            return {"workflow_run": {"id": self.run_id}, "name": self.artifact_name,
                     "digest": publisher.digest(self.zip.getvalue())}
         if path == "actions/artifacts/91/zip" and raw:
             return self.zip.getvalue()
@@ -200,6 +201,21 @@ class PublishTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"BEGIN PRIVATE KEY", result.stdout + result.stderr)
         self.assertFalse((publisher.OUT / publisher.FEED).exists())
+
+    def test_signpath_release_is_bound_to_verified_artifact(self):
+        os.environ["SIGNPATH_POLICY"] = "test-signing"
+        with self.assertRaisesRegex(SystemExit, "Not a release"):
+            self.invoke("prepare")
+        os.environ["SIGNPATH_POLICY"] = "release-signing"
+        with self.assertRaisesRegex(SystemExit, "Wrong build"):
+            self.invoke("prepare")
+        self.artifact_name += "-authenticode"
+        self.invoke("prepare")
+        self.assertEqual(self.sign().returncode, 0)
+        sha = hashlib.sha256(EXE).hexdigest()
+        notes = publisher.windows_notes(MAC, TAG, COMMIT, FILENAME, sha)
+        self.assertIn("安装包已由 SignPath Foundation 签名", notes)
+        self.assertEqual(publisher.windows_notes(notes, TAG, COMMIT, FILENAME, sha), notes)
 
     def test_foreign_artifact_and_changed_tag(self):
         self.run_id = 123

@@ -14,6 +14,10 @@ on:
         description: 'Sign the update and publish to the existing stable GitHub Release'
         type: boolean
         default: false
+      test_signing:
+        description: 'Verify SignPath test signing only (never publish)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
   installer:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # The locked webview and audio plugins require VS 2022 experimental/coroutine.
@@ -58,6 +63,9 @@ jobs:
       - name: Validate release tag
         shell: pwsh
         run: |
+          if ('${{ inputs.publish && inputs.test_signing }}' -eq 'true') {
+            throw 'Test signing cannot be combined with publication'
+          }
           if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
             throw 'Expected a stable vX.Y.Z tag'
           }
@@ -132,16 +140,92 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-  publish:
+  authenticode:
     needs: installer
     if: >-
       github.repository == 'lightarrives/ReadyAgent' &&
-      github.ref == 'refs/heads/main' && inputs.publish
+      github.ref == 'refs/heads/main' && (inputs.publish || inputs.test_signing)
+    environment: windows-release
+    runs-on: windows-2022
+    timeout-minutes: 125
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact: ${{ steps.signed.outputs.artifact-id }}
+      policy: ${{ steps.policy.outputs.name }}
+    env:
+      VERSION: ${{ needs.installer.outputs.version }}
+      RELEASE_CERT: ${{ vars.SIGNPATH_RELEASE_SHA256 }}
+    steps:
+      - name: Select policy before submitting the build
+        id: policy
+        shell: pwsh
+        env:
+          MODE: ${{ vars.SIGNPATH_MODE }}
+        run: |
+          if ('${{ inputs.test_signing }}' -eq 'true') {
+            'name=test-signing' >> $env:GITHUB_OUTPUT
+          } elseif ($env:MODE -ceq 'pending' -and !$env:RELEASE_CERT) {
+            Write-Warning 'Production certificate pending. Only Ed25519 updates are enabled.'
+            'name=pending' >> $env:GITHUB_OUTPUT
+          } elseif ($env:MODE -ceq 'production' -and $env:RELEASE_CERT -match '^[0-9a-f]{64}$') {
+            'name=release-signing' >> $env:GITHUB_OUTPUT
+          } else {
+            throw 'Check SignPath mode and production certificate SHA-256 in windows-release'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.policy.outputs.name != 'pending'
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Request Windows installer signature
+        if: steps.policy.outputs.name != 'pending'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: a345009a-0582-4c30-8839-180af60f5641
+          project-slug: ReadyAgent
+          signing-policy-slug: ${{ steps.policy.outputs.name }}
+          artifact-configuration-slug: windows-x64-installer
+          github-artifact-id: ${{ needs.installer.outputs.artifact }}
+          parameters: |
+            version: ${{ toJSON(needs.installer.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 6600
+          output-artifact-directory: signed
+      - name: Verify Authenticode and recalculate SHA-256
+        if: steps.policy.outputs.name != 'pending'
+        shell: pwsh
+        env:
+          POLICY: ${{ steps.policy.outputs.name }}
+        run: ./.github/scripts/verify-signpath.ps1
+      - name: Upload only the production-signed installer and its updated digest
+        if: steps.policy.outputs.name == 'release-signing' && inputs.publish && !inputs.test_signing
+        id: signed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ReadyAgent_${{ needs.installer.outputs.version }}_windows_x64-authenticode
+          path: |
+            signed/ReadyAgent_${{ needs.installer.outputs.version }}_windows_x64.exe
+            signed/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    needs: [installer, authenticode]
+    if: >-
+      github.repository == 'lightarrives/ReadyAgent' &&
+      github.ref == 'refs/heads/main' && inputs.publish && !inputs.test_signing &&
+      (needs.authenticode.outputs.policy == 'pending' ||
+       (needs.authenticode.outputs.policy == 'release-signing' && needs.authenticode.outputs.artifact != ''))
     environment: windows-release
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       SOURCE_COMMIT: ${{ needs.installer.outputs.commit }}
-      ARTIFACT_ID: ${{ needs.installer.outputs.artifact }}
+      SIGNPATH_POLICY: ${{ needs.authenticode.outputs.policy }}
+      ARTIFACT_ID: ${{ needs.authenticode.outputs.policy == 'pending' && needs.installer.outputs.artifact || needs.authenticode.outputs.artifact }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency: windows-publish-${{ inputs.tag }}

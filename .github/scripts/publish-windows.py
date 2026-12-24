@@ -49,8 +49,11 @@ def prepare(tag, commit, filename):
     require(artifact.isdigit(), "Missing artifact ID")
     endpoint = f"actions/artifacts/{artifact}"
     info = api(endpoint)
+    policy = os.environ["SIGNPATH_POLICY"]
+    require(policy in ("pending", "release-signing"), "Not a release signing policy")
+    suffix = "-authenticode" if policy == "release-signing" else ""
     require(str(info["workflow_run"]["id"]) == os.environ["GITHUB_RUN_ID"]
-            and info["name"] == filename[:-4], "Wrong build artifact")
+            and info["name"] == filename[:-4] + suffix, "Wrong build artifact")
     data = api(endpoint + "/zip", raw=True)
     require(digest(data) == info["digest"], "Artifact digest mismatch")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -87,7 +90,9 @@ def windows_notes(body, tag, commit, filename, sha):
             and enclosure.get("url") == f"{url}/{filename}" and enclosure.get("length") == str(size),
             "Windows feed does not match installer")
     mode = "包含强制升级要求" if item.find("{*}criticalUpdate") is not None else "支持普通升级"
-    details = (f"Windows x64 构建号为 {build}，{mode}。"
+    signature = ("安装包已由 SignPath Foundation 签名。"
+                 if os.environ["SIGNPATH_POLICY"] == "release-signing" else "")
+    details = (f"Windows x64 构建号为 {build}，{mode}。{signature}"
                f"[Windows 源码提交 {commit[:7]}]({REPO}/commit/{commit}) · "
                f"[签名更新清单]({url}/{FEED})\n\nWindows 安装包 SHA-256\n\n`{sha}`")
 

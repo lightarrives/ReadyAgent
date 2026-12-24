@@ -1,6 +1,6 @@
 # Code signing policy
 
-本政策适用于 [ReadyAgent 社区版](https://github.com/lightarrives/ReadyAgent) 的 Windows x64 安装包。最近更新于 2026 年 12 月 21 日。
+本政策适用于 [ReadyAgent 社区版](https://github.com/lightarrives/ReadyAgent) 的 Windows x64 安装包。最近更新于 2026 年 12 月 24 日。
 
 ## 如何核对下载文件
 
@@ -11,7 +11,7 @@
 
 ## Windows 签名范围与署名
 
-项目正在准备申请 SignPath Foundation。以下署名仅适用于将来获批、完成签名并在发布说明中明确标注的安装包。
+ReadyAgent 已通过 SignPath Foundation 开源项目资格审核。以下署名仅适用于使用正式证书完成签名并在发布说明中明确标注的安装包。
 
 > Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
 
@@ -28,6 +28,14 @@
 | Approvers | 由维护团队从仓库管理员中指定并加入 SignPath 审批组的发布负责人，逐次人工批准或拒绝签名请求。 |
 
 启用基金会签名前，团队须确认审批组成员，并为所有参与成员的 GitHub 和 SignPath 账号启用多因素认证。未完成上述检查不得发起正式签名。
+
+## GitHub Actions 接入
+
+签名环境 `windows-release` 只允许 `main` 分支使用。将 CI builds 用户的提交令牌单独存入环境密钥 `SIGNPATH_API_TOKEN`，保留原有的 `WINDOWS_UPDATE_PRIVATE_KEY`。GitHub 构建产物使用 ZIP 格式，SignPath 项目 `ReadyAgent` 的 `windows-x64-installer` 配置按产品名、版本参数 `version` 和安装包文件名选择唯一的 EXE。
+
+- **测试签名**　在 Windows x64 installer 工作流选择 `main` 和已有的稳定版本标签，勾选 `test_signing`，保持 `publish` 关闭。工作流使用 `test-signing`，只在 GitHub 临时运行器中校验指定的自签名证书。测试签名结果不上传、不发布，不要在用户电脑上安装测试证书。
+- **等待正式证书**　环境变量 `SIGNPATH_MODE=pending` 且未配置正式证书指纹时，正式发布沿用原有的 Ed25519 更新签名。该期间的安装包没有基金会签名。
+- **启用正式签名**　完成基金会复核、审批组及多因素认证检查后，将正式证书的 SHA-256 指纹（64 位十六进制，无分隔符）填入环境变量 `SIGNPATH_RELEASE_SHA256`，再设置 `SIGNPATH_MODE=production`。此后每次发布自动向 `release-signing` 提交请求，等待人工批准。签名失败、超时、指纹不符或缺少时间戳都会停止发布。凭证和证书变更须同步核对签名策略。
 
 ## 发布与异常处理
 
