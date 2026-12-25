@@ -1,15 +1,44 @@
 import json
+import sys
 import tempfile
-from prepare import isolate_mac_profile
+from prepare import check_offline_resources, isolate_mac_profile
 import unittest
 import zipfile
 from pathlib import Path
 from localize import translate
 from lock import local_mac_lock, update
-from package import BUNDLE, mac_sizes, check_mac_identity
+from package import BUNDLE, mac_sizes, check_mac_identity, windows_zip
 
 
 class LocalizedReleaseTests(unittest.TestCase):
+    def test_windows_requires_complete_preseed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ["claude-code/linux-x64.zst", "claude-code/win32-x64.zst",
+                         "vm_bundle/initrd.zst", "vm_bundle/vmlinuz.zst", "vm_bundle/rootfs.vhdx.zst"]:
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"fixture")
+            check_offline_resources(root, False, "x64")
+            path.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "rootfs.vhdx"):
+                check_offline_resources(root, False, "x64")
+            path.write_bytes(b"fixture")
+            (root / "claude-code/win32-x64.zst").unlink()
+            with self.assertRaisesRegex(ValueError, "win32-x64"):
+                check_offline_resources(root, False, "x64")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Authenticode")
+    def test_unsigned_windows_launcher_never_creates_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir()
+            (root / "app/ClaudeZH.exe").write_bytes(b"unsigned fixture")
+            archive = root / "claude-zh-offline.zip"
+            with self.assertRaisesRegex(ValueError, r"Authenticode verification failed \((NotSigned|UnknownError|NotSupportedFileFormat)\)"):
+                windows_zip(root, archive, "Test")
+            self.assertFalse(archive.exists())
+
     def test_separate_mac_storage(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

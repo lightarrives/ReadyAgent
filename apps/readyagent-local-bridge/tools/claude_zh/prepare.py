@@ -56,6 +56,16 @@ def mac_info(app, version):
     path.write_bytes(plistlib.dumps(info))
 
 
+def check_offline_resources(seed, mac, arch):
+    required = ["claude-code/linux-" + arch + ".zst", "vm_bundle/initrd.zst", "vm_bundle/vmlinuz.zst"]
+    required += (["claude-code/darwin-" + arch + ".tar.zst", "vm_bundle/rootfs.img.zst", "vm_bundle/initrd-micro.zst"]
+                 if mac else ["claude-code/win32-x64.zst", "vm_bundle/rootfs.vhdx.zst"])
+    for name in required:
+        path = seed / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"incomplete offline installer, missing or invalid preseed/{name}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("source", type=Path, help="Mounted Claude.app or registered offline MSIX installation directory")
@@ -86,12 +96,7 @@ def main():
             "$p=@(Get-AppxPackage -Name Claude | Where-Object { $_.InstallLocation -eq '" +
             str(src).replace("'", "''") + "' -and $_.Status -eq 'Ok' -and $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.SignatureKind -in 'Developer','Enterprise','Store' }); if ($p.Count -ne 1) { exit 1 }")
     resources = src / ("Contents/Resources" if mac else "app/resources")
-    seed = resources / "preseed"
-    required = ["claude-code/linux-" + args.arch + ".zst", "vm_bundle/initrd.zst", "vm_bundle/vmlinuz.zst"]
-    required += (["claude-code/darwin-" + args.arch + ".tar.zst", "vm_bundle/rootfs.img.zst", "vm_bundle/initrd-micro.zst"]
-                 if mac else ["claude-code/win32-x64.zst", "vm_bundle/rootfs.vhdx.zst"])
-    if not all((seed / name).stat().st_size for name in required):
-        p.error("incomplete offline installer")
+    check_offline_resources(resources / "preseed", mac, args.arch)
     out.mkdir(mode=0o700)
     app = out / (BUNDLE if mac else "app")
     native, web = out / "native", out / "web"

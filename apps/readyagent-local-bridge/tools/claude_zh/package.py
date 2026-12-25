@@ -8,7 +8,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from prepare import BUNDLE, ID, PRODUCT, run
+from prepare import BUNDLE, ID, PRODUCT, check_offline_resources, run
 from sign_mac import TEAM
 
 
@@ -43,14 +43,29 @@ def mac_sizes(archive):
     return {"ExpandedSize": expanded, "RootFSSize": root}
 
 
+def windows_signer(exe):
+    # A child powershell.exe launched from pwsh can inherit incompatible
+    # modules. Resolve the security cmdlet from Windows PowerShell itself.
+    # Windows PowerShell's default pipe encoding depends on the system code
+    # page. Compare the exact certificate name, including non-ASCII names.
+    script = "$ErrorActionPreference='Stop'; $env:PSModulePath=$PSHOME+'\\Modules';" \
+             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" \
+             "$s=Get-AuthenticodeSignature -LiteralPath '" + str(exe).replace("'", "''") + "';" \
+             "if ($s.Status -ne 'Valid') { Write-Output $s.Status.ToString(); exit 1 };" \
+             "$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)"
+    result = subprocess.run(["powershell.exe", "-NonInteractive", "-NoProfile", "-Command", script],
+                            stdout=subprocess.PIPE, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(f"{exe.name} Authenticode verification failed ({result.stdout.strip() or 'PowerShell error'})")
+    return result.stdout.strip()
+
+
 def windows_zip(stage, output, subject):
-    exe = stage / "app/ClaudeZH.exe"
-    script = "$s=Get-AuthenticodeSignature -LiteralPath '" + str(exe).replace("'", "''") + "';" \
-             "if ($s.Status -ne 'Valid') {exit 1}; $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)"
-    signer = subprocess.check_output(["powershell.exe", "-NonInteractive", "-NoProfile", "-Command", script],
-                                     text=True).strip()
+    signer = windows_signer(stage / "app/ClaudeZH.exe")
     if not subject or signer != subject:
         raise ValueError("unexpected Authenticode signer")
+    # Signing the launcher alone cannot detect deleted workspace or CLI files.
+    check_offline_resources(stage / "app/resources/preseed", False, "x64")
     files = {}
     with zipfile.ZipFile(output, "x", allowZip64=True) as z:
         for path in sorted((stage / "app").rglob("*")):
