@@ -151,19 +151,40 @@ func (m *Manager) codexLocaleRoot() string {
 	}
 	normal := filepath.Join(roaming, "Codex")
 	redirected := filepath.Join(localAppData(m.homeDir), "Packages", "OpenAI.Codex_2p2nqsd0c76g0", "LocalCache", "Roaming", "Codex")
-	if _, err := os.Lstat(normal); os.IsNotExist(err) {
-		if info, err := os.Lstat(redirected); err == nil && info.IsDir() {
-			return redirected
+	// Current Windows builds use Owl. Its Chromium user-data-dir is
+	// Codex/web/Codex, even though the outer directory is named Codex too.
+	// Prefer it over stale Electron data after an upgrade. Do not migrate
+	// identifiers or copy a LevelDB between profiles.
+	for _, root := range []string{normal, redirected} {
+		web := filepath.Join(root, "web", "Codex")
+		if _, err := os.Lstat(web); !os.IsNotExist(err) {
+			return web
 		}
 	}
-	return normal
+	for _, root := range []string{normal, redirected} {
+		for _, marker := range []string{"Default", "Local Storage", "statsig-state.json", "SingletonLock"} {
+			if _, err := os.Lstat(filepath.Join(root, marker)); !os.IsNotExist(err) {
+				return root
+			}
+		}
+	}
+	if _, err := os.Lstat(normal); os.IsNotExist(err) {
+		if info, err := os.Lstat(redirected); err == nil && info.IsDir() {
+			normal = redirected
+		}
+	}
+	return filepath.Join(normal, "web", "Codex")
 }
 
 // Windows uses file sharing, not the macOS hostname-PID symlink. An
 // abandoned regular file is harmless. Never unlink it or guess from its age.
 // LevelDB also requires its own exclusive LOCK handle for actual writes.
 func codexProfileBusy(root string) bool {
-	path := filepath.Join(root, "SingletonLock")
+	return codexLockBusy(filepath.Join(root, "lockfile")) ||
+		codexLockBusy(filepath.Join(root, "SingletonLock"))
+}
+
+func codexLockBusy(path string) bool {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false

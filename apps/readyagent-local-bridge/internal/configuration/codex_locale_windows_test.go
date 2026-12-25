@@ -13,7 +13,7 @@ func TestCodexWindowsProfileLockAndRedirect(t *testing.T) {
 	if err := os.MkdirAll(redirected, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if m.codexLocaleRoot() != redirected {
+	if m.codexLocaleRoot() != filepath.Join(redirected, "web", "Codex") {
 		t.Fatal("ignored MSIX redirected profile")
 	}
 	normal := filepath.Dir(path)
@@ -37,5 +37,46 @@ func TestCodexWindowsProfileLockAndRedirect(t *testing.T) {
 	}
 	if _, err = os.Stat(lock); err != nil {
 		t.Fatal("browser lock removed", err)
+	}
+}
+
+func TestCodexWindowsOwlOfflineProfile(t *testing.T) {
+	f, _, _ := localeFixture(t)
+	m := f.manager
+	outer := filepath.Join(os.Getenv("APPDATA"), "Codex")
+	web := filepath.Join(outer, "web", "Codex")
+	if m.codexLocaleRoot() != web {
+		t.Fatal("fresh install did not target Owl")
+	}
+	if err := os.MkdirAll(filepath.Join(outer, "Local Storage", "leveldb"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if m.codexLocaleRoot() != outer {
+		t.Fatal("lost existing Electron profile")
+	}
+	if err := os.MkdirAll(web, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if m.codexLocaleRoot() != web {
+		t.Fatal("stale Electron profile masks upgraded Owl profile")
+	}
+	lock, err := os.Create(filepath.Join(web, "lockfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	m.EnsureDesktopLanguage(TargetCodexDesktop)
+	state := filepath.Join(web, "statsig-state.json")
+	if _, err = os.Stat(state); !os.IsNotExist(err) {
+		t.Fatal("wrote to active Owl profile")
+	}
+	if err = lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.EnsureDesktopLanguage(TargetCodexDesktop)
+	mustReadFile(t, state)
+	mustReadFile(t, filepath.Join(web, "Default", "Local Storage", "leveldb", "CURRENT"))
+	if _, err = os.Stat(filepath.Join(outer, "statsig-state.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote cache outside Owl profile")
 	}
 }
