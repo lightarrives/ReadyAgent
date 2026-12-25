@@ -20,6 +20,7 @@ import (
 )
 
 const ClaudeZHComponent = "claude_zh_offline"
+const claudeZHMacBundle = "ReadyAgent Claude.app"
 
 // Only release engineering may introduce a build. Neither RPC nor remote
 // catalogs may substitute an executable, signer, URL or installation path.
@@ -92,7 +93,7 @@ func (r zhRelease) application(dir string) string {
 	if r.Platform == PlatformWindows {
 		return filepath.Join(dir, "app", "ClaudeZH.exe")
 	}
-	return filepath.Join(dir, "ReadyAgent Claude.app")
+	return filepath.Join(dir, claudeZHMacBundle)
 }
 
 func (r zhRelease) preseed(dir string) bool {
@@ -309,8 +310,20 @@ func (m *Manager) verifyZH(ctx context.Context, r zhRelease, dir string) error {
 			return err
 		}
 	}
-	if !r.preseed(dir) || m.bundleTools.VerifyBundle(ctx, app, req) != nil || m.bundleTools.AssessBundle(ctx, app) != nil {
-		return errPublisherMismatch
+	if !r.preseed(dir) {
+		return newBundleFailure(errPublisherMismatch, "检查 Claude 中文离线组件", errors.New("缺少对应架构的宿主或工作区资源"))
+	}
+	if err := m.bundleTools.VerifyBundle(ctx, app, req); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return newBundleFailure(errPublisherMismatch, "验证 Claude 中文组件签名", err)
+	}
+	if err := m.bundleTools.AssessBundle(ctx, app); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return newBundleFailure(errPublisherMismatch, "系统安全评估 Claude 中文组件", err)
 	}
 	return nil
 }

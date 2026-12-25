@@ -113,9 +113,18 @@ func codesignVerifyIdentity(ctx context.Context, bundlePath, requirement string)
 	return err
 }
 
+func assessmentTimeout(bundlePath string) time.Duration {
+	// The full offline component includes a multi-GB VM and host payload.
+	// Gatekeeper can take longer than two minutes on a cold installation.
+	if filepath.Base(bundlePath) == claudeZHMacBundle {
+		return bundleVerifyTimeout
+	}
+	return bundleAssessTimeout
+}
+
 // spctlAssess asks Gatekeeper whether the bundle may execute.
 func spctlAssess(ctx context.Context, bundlePath string) error {
-	_, err := runTool(ctx, bundleAssessTimeout, "/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=4", bundlePath)
+	_, err := runTool(ctx, assessmentTimeout(bundlePath), "/usr/sbin/spctl", "--assess", "--type", "execute", "--verbose=4", bundlePath)
 	return err
 }
 

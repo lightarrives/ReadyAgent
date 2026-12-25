@@ -2,11 +2,22 @@ package install
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestZHMacOfflineAssessmentTimeout(t *testing.T) {
+	if got := assessmentTimeout("/stage/ReadyAgent Claude.app"); got != 5*time.Minute {
+		t.Fatalf("offline component timeout = %v", got)
+	}
+	if got := assessmentTimeout("/Applications/Claude.app"); got != 2*time.Minute {
+		t.Fatalf("official app timeout = %v", got)
+	}
+}
 
 func TestZHMacLaunchChecksOnlyUnchangedInstallationQuickly(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +45,7 @@ func TestZHMacLaunchChecksOnlyUnchangedInstallationQuickly(t *testing.T) {
 	m.bundleTools.AssessBundle = func(context.Context, string) error {
 		assess++
 		if failAssess {
-			return errPublisherMismatch
+			return errors.New("spctl: timeout /Users/example/Claude.app")
 		}
 		return nil
 	}
@@ -54,6 +65,12 @@ func TestZHMacLaunchChecksOnlyUnchangedInstallationQuickly(t *testing.T) {
 	check := func(installing, success bool, wantFull, wantQuick int) {
 		t.Helper()
 		err := m.checkZH(ctx, r, dir, installing)
+		if failAssess {
+			detail := bundleFailureDetail(err)
+			if !errors.Is(err, errPublisherMismatch) || !strings.Contains(detail, "spctl: timeout") || strings.Contains(detail, "example") {
+				t.Fatalf("missing or unsafe assessment detail: %q", detail)
+			}
+		}
 		if (err == nil) != success || full != wantFull || assess != wantFull || identity != wantQuick {
 			t.Fatalf("result %v, checks full=%d assess=%d quick=%d", err, full, assess, identity)
 		}
