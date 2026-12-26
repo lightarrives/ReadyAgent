@@ -4,6 +4,12 @@ $app = Join-Path $env:GITHUB_WORKSPACE 'src/apps/readyagent-app'
 $output = Join-Path $env:GITHUB_WORKSPACE 'output'
 New-Item -ItemType Directory -Path $output | Out-Null
 Set-Location $app
+# Older tags predate the launcher replacement tests.
+if (Test-Path -LiteralPath 'windows/packaging/launcher.iss') {
+    Get-Command ISCC.exe -ErrorAction Stop | Out-Null
+    python -m unittest discover -s scripts -p test_windows_launcher.py -v
+    if ($LASTEXITCODE -ne 0) { throw 'Windows launcher replacement tests failed' }
+}
 & ./scripts/prepare_webview2_windows.ps1
 Set-Location windows/packaging
 ISCC.exe /Qp "/DMyAppVersion=$env:VERSION" "/O$output" installer.iss
