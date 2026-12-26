@@ -59,10 +59,12 @@
 #define MyAppName "ReadyAgent"
 #define MyAppPublisher "LightArrives"
 #define MyAppExeName "ReadyAgent.exe"
+#define LauncherHash GetSHA256OfFile(MySourceDir + "\" + MyAppExeName)
 
 [Setup]
 ; 保留既有 AppId，确保旧版本可以原位升级。
 AppId={{B9176F5C-0428-51DC-8398-2B43190465AE}
+SetupMutex=ReadyAgent.Setup.B9176F5C-0428-51DC-8398-2B43190465AE
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -95,6 +97,10 @@ VersionInfoDescription={#MyAppName} Setup
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+chinesesimplified.ErrorRenamingTemp=Windows 无法在安装目录中重命名文件。请勿跳过。若重试仍失败，请取消安装并查看安装日志。%n
+english.ErrorRenamingTemp=Windows could not rename a file in the installation folder. Do not skip it. If retry fails, cancel setup and check the setup log.%n
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -108,9 +114,11 @@ Type: filesandordirs; Name: "{app}\local-agent\community-runtime\node_modules\@d
 Type: filesandordirs; Name: "{app}\local-agent\dsh-runtime"
 
 [Files]
+; Keep the existing launcher until its verified replacement can be published.
+Source: "{#MySourceDir}\{#MyAppExeName}"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall; AfterInstall: InstallLauncher
 ; Package only the canonical bridge, even if a previous build left a temporary copy.
 Source: "{#MySourceDir}\readyagent-local-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "readyagent-local-bridge.exe,\bridge-build-*,\local-agent\dsh-runtime\*,\.local-agent-*,\.previous-local-agent-*,\concrt*.dll,\msvcp*.dll,\vcruntime*.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "readyagent-local-bridge.exe,\{#MyAppExeName},\bridge-build-*,\local-agent\dsh-runtime\*,\.local-agent-*,\.previous-local-agent-*,\concrt*.dll,\msvcp*.dll,\vcruntime*.dll"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Use the version of each bundled x64 VC++ library as its minimum.
 #define VcFindHandle
 #define VcFindResult
@@ -137,12 +145,17 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 ; 更新器退出旧客户端后，在原用户的会话中启动新版。
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Check: CanLaunch
 
 ; Launch from the interactive desktop after a silent updater installation.
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait runasoriginaluser; Check: IsUpdaterInstall
 
+[UninstallDelete]
+Type: files; Name: "{app}\{#MyAppExeName}"
+
 [Code]
+#include "launcher.iss"
+
 function NeedsLocalVcLibrary(const Name, Minimum: String): Boolean;
 var
   Installed, Required: Int64;
@@ -161,7 +174,7 @@ end;
 
 function IsUpdaterInstall: Boolean;
 begin
-  Result := WizardSilent and (ExpandConstant('{param:READYAGENTUPDATE|0}') = '1');
+  Result := CanLaunch and WizardSilent and (ExpandConstant('{param:READYAGENTUPDATE|0}') = '1');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
