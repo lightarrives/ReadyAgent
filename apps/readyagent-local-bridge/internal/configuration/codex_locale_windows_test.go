@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestDesktopPickerIsolatesWindowsProfiles(t *testing.T) {
+	outside := t.TempDir()
+	for _, key := range []string{"APPDATA", "LOCALAPPDATA"} {
+		t.Setenv(key, outside)
+	}
+	f := newDesktopPickerFixture(t)
+	f.switchTo(t, TargetCodexDesktop)
+	f.manager.EnsureDesktopLanguage(TargetCodexDesktop)
+	mustReadFile(t, filepath.Join(f.home, "AppData", "Roaming", "Codex", "web", "Codex", "statsig-state.json"))
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal("desktop fixture accessed the inherited profile", err)
+	}
+}
+
 func TestCodexWindowsProfileLockAndRedirect(t *testing.T) {
 	f, path, _ := localeFixture(t)
 	m := f.manager

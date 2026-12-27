@@ -1638,7 +1638,15 @@ void main() {
     expect(find.text('重新配置'), findsNothing);
     expect(find.text('修复配置'), findsNothing);
     expect(service.startVerifyCalls, 0);
-  });
+    final windows = Theme.of(tester.element(find.text('Codex'))).platform == TargetPlatform.windows;
+    final hint = find.textContaining('仅关闭窗口可能仍会使用原服务');
+    expect(hint, windows ? findsOneWidget : findsNothing);
+    if (windows) {
+      await tester.tap(find.byTooltip('关闭提示'));
+      await tester.pumpAndSettle();
+      expect(hint, findsNothing);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.macOS}));
 
   testWidgets('恢复官方服务只刷新目标卡，保留其他服务状态', (tester) async {
     var restored = false;
@@ -1694,7 +1702,8 @@ void main() {
     expect(find.text('Codex 官方账号'), findsOneWidget);
     expect(tester.widget<UiSelect<String>>(
         find.byKey(const ValueKey('tool-service-claude'))).value, claudeBefore);
-  });
+    expect(find.textContaining('完全退出 Codex（包括系统托盘）'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   testWidgets('命令行遗留验证失败不影响桌面端恢复后的卡片状态', (tester) async {
     var restored = false;

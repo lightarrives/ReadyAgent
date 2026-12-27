@@ -14,6 +14,33 @@ import (
 	"github.com/syndtr/goleveldb/leveldb/opt"
 )
 
+func requireFixturePath(t *testing.T, home, path string) {
+	t.Helper()
+	rel, err := filepath.Rel(home, path)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		t.Fatal("test path outside temporary home")
+	}
+}
+
+// Simulate a missing cache without recursively deleting a resolved profile.
+// Only testing.T owns cleanup of the temporary tree.
+func moveFixtureCache(t *testing.T, home, path string) {
+	t.Helper()
+	requireFixturePath(t, home, path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireFixturePath(t, base, resolved)
+	if err := os.Rename(path, filepath.Join(home, "old-cache")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func localeFixture(t *testing.T) (*globalFixture, string, string) {
 	t.Helper()
 	f := newGlobalFixture(t)
@@ -21,6 +48,7 @@ func localeFixture(t *testing.T) (*globalFixture, string, string) {
 	t.Setenv("LOCALAPPDATA", filepath.Join(f.home, "AppData", "Local"))
 	f.switchTo(t, TargetCodexCLI)
 	root := f.manager.codexLocaleRoot()
+	requireFixturePath(t, f.home, root)
 	return f, filepath.Join(root, "statsig-state.json"), filepath.Join(root, "Default", "Local Storage", "leveldb")
 }
 
@@ -57,9 +85,7 @@ func TestCodexOfflineLocale(t *testing.T) {
 	if !bytes.Equal(before, mustReadFile(t, filepath.Join(dir, "CURRENT"))) {
 		t.Fatal("redundant write")
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
+	moveFixtureCache(t, f.home, dir)
 	m.EnsureDesktopLanguage(TargetCodexDesktop)
 	if !bytes.Equal(state, mustReadFile(t, path)) {
 		t.Fatal("changed identifier on upgrade")

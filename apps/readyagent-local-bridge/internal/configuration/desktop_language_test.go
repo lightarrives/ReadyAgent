@@ -206,9 +206,7 @@ func TestCodexOfficialReopenDoesNotRebuildCache(t *testing.T) {
 	root := m.codexLocaleRoot()
 	mustReadFile(t, filepath.Join(root, "statsig-state.json"))
 	f.restore(t, target)
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatal(err)
-	}
+	moveFixtureCache(t, f.home, root)
 	if _, _, err := m.PrepareCodexDesktop(t.Context(), f.installs[target].InstallationID); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +233,34 @@ func TestCodexManagedLanguageManualOptOut(t *testing.T) {
 	f.restore(t, target)
 	if got, err := codexLocale(mustReadFile(t, f.codexPath)); err != nil || got != "en-US" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestCodexManualSystemLanguageSurvivesDetectionAndRestore(t *testing.T) {
+	for _, replacement := range []string{"", `localeOverride = ""`} {
+		t.Run("reset-"+replacement, func(t *testing.T) {
+			f := newDesktopPickerFixture(t)
+			const target = TargetCodexDesktop
+			mustWriteFile(t, f.codexPath, []byte("[desktop]\nlocaleOverride = \"en-US\"\n"), 0600)
+			f.switchTo(t, target)
+			active := mustReadFile(t, f.codexPath)
+			manual := bytes.Replace(active, []byte(`localeOverride = "zh-CN"`), []byte(replacement), 1)
+			if bytes.Equal(manual, active) {
+				t.Fatal("managed language missing")
+			}
+			mustWriteFile(t, f.codexPath, manual, 0600)
+			for range 2 {
+				f.manager.EnsureDesktopLanguage(target)
+			}
+			if !bytes.Equal(mustReadFile(t, f.codexPath), manual) {
+				t.Fatal("detection overwrote system language")
+			}
+			f.restore(t, target)
+			want, _ := codexLocale(manual)
+			if got, err := codexLocale(mustReadFile(t, f.codexPath)); err != nil || got != want {
+				t.Fatal("restore overwrote system language", err)
+			}
+		})
 	}
 }
 

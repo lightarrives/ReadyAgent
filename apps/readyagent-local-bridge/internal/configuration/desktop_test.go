@@ -150,9 +150,11 @@ func newDesktopPickerFixture(t *testing.T) *globalFixture {
 	t.Helper()
 	f := newGlobalFixture(t)
 	if runtime.GOOS == "windows" {
+		t.Setenv("APPDATA", filepath.Join(f.home, "AppData", "Roaming"))
 		t.Setenv("LOCALAPPDATA", filepath.Join(f.home, "AppData", "Local"))
 	}
 	f.withDesktop(t)
+	requireFixturePath(t, f.home, f.manager.codexLocaleRoot())
 	relative, err := filepath.Rel(f.home, f.manager.claudeDesktopLibraryDir())
 	if err != nil || !filepath.IsLocal(relative) {
 		t.Fatal("Claude test library escaped the fixture home")

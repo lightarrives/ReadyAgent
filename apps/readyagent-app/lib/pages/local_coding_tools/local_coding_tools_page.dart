@@ -1181,6 +1181,16 @@ class _CardBodyState extends ConsumerState<_CardBody> {
   bool _checkingInstall = false;
   bool _openingDesktop = false;
   String? _catalogHint;
+  static const _codexRelaunchHint =
+      '如果切换时 Codex 已在运行，请保存任务并完全退出 Codex（包括系统托盘），再点「打开桌面端」。仅关闭窗口可能仍会使用原服务。';
+
+  void _showRelaunchHint(List<LocalCodingTarget> targets) {
+    if (Theme.of(context).platform == TargetPlatform.windows &&
+        targets.contains(LocalCodingTarget.codexDesktop)) {
+      setState(() => _catalogHint = _codexRelaunchHint);
+    }
+  }
+
   bool get _switchingService => widget.switchingService;
   LocalCodingVendor get vendor => widget.vendor;
   List<_RowView> get rows => widget.rows;
@@ -1881,7 +1891,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
     if (_openingDesktop) return;
     setState(() {
       _openingDesktop = true;
-      _catalogHint = null;
+      // Windows may just activate the existing single-instance window.
+      if (_catalogHint != _codexRelaunchHint) _catalogHint = null;
     });
     try {
       if (!await _upgradeBeforeAction(context, ref, vendor) || !context.mounted) return;
@@ -1903,7 +1914,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
               'updated' => '模型列表已更新。如果看不到新模型，请保存任务，完全退出 $_desktopName 后重新打开。',
               'cached_empty' => '本次未获取到可用模型，已沿用上次验证通过的列表，稍后会自动复查。',
               'cached' => '暂时无法更新模型列表，已沿用上次的列表。稍后可再点「打开桌面端」重试。',
-              _ => null,
+              'restarted' => null,
+              _ => _catalogHint,
             };
           }
           TaskGuideScope.report(context, 'open.${vendor.name}', true);
@@ -2043,6 +2055,7 @@ class _CardBodyState extends ConsumerState<_CardBody> {
       final restored = error == null &&
           ref.read(localCodingToolsProvider).value?.batchFor(vendor)?.allSucceeded == true;
       if (restored) {
+        _showRelaunchHint(targets);
         _prepareAfterRestore();
         notifier.dismissBatch(vendor);
         ref.invalidate(_toolServiceInfoProvider((vendor: vendor,
@@ -2296,6 +2309,8 @@ class _CardBodyState extends ConsumerState<_CardBody> {
           if (batch?.items.values.any((item) => item.status == LocalCodingBatchItemStatus.cancelled) != true) {
             _reportToolFailure(error, name, StackTrace.current);
           }
+        } else {
+          _showRelaunchHint(targets);
         }
         notifier.dismissBatch(vendor);
       } on LocalCodingServiceSelectionException catch (error, stack) {
