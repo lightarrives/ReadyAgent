@@ -107,6 +107,22 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Claude 官方账号进页和回前台不补装汉化包，也不提示修复', (tester) async {
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      supportedMethods: const {'install.execute', 'operation.get'},
+      claudeHost: LocalCodingComponentState.missing,
+      localizedClaude: true,
+    ));
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(service.installedComponents, isEmpty);
+    expect(find.text('修复组件'), findsNothing);
+    expect(find.textContaining('中文离线组件'), findsNothing);
+  });
+
   for (final host in [LocalCodingComponentState.missing, LocalCodingComponentState.stale]) {
     testWidgets('进页检测到 Claude 宿主 ${host.name} 时自动补装且不切换账号', (tester) async {
       late final _FakeOperations service;
@@ -3265,6 +3281,7 @@ LocalCodingToolsSnapshot _snapshot({
   bool insufficientBalance = false,
   bool registrationAvailable = true,
   LocalCodingComponentState? claudeHost,
+  bool localizedClaude = false,
   WorkBuddyStatus? workBuddy,
   LocalCodingTarget? policyConflictTarget,
   LocalCodingToolUiState toolUiState =
@@ -3334,7 +3351,9 @@ LocalCodingToolsSnapshot _snapshot({
           generation: 1,
           uiState: stateOf(target),
           components: target == LocalCodingTarget.claudeDesktop && claudeHost != null
-              ? [LocalCodingComponent(id: LocalCodingComponent.claudeCodeHost,
+              ? [LocalCodingComponent(id: localizedClaude
+                      ? LocalCodingComponent.claudeZhOffline
+                      : LocalCodingComponent.claudeCodeHost,
                   state: claudeHost, version: '2.1.260')]
               : const [],
           installedVersion: stateOf(target) ==

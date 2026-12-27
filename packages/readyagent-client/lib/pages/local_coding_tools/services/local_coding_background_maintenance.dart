@@ -125,10 +125,10 @@ class LocalCodingBackgroundMaintenance {
     final config = snapshot.configurations[target];
     if (tool == null || config == null) return;
     if (!snapshot.canInstall ||
-        (!config.switchedToReadyAgent && tool.claudeOfflineComponent == null) ||
+        !config.switchedToReadyAgent ||
         config.pathUnsafe ||
         config.policyConflict ||
-        !tool.componentNeedsProvisioning) {
+        !tool.needsComponentFor(config)) {
       return;
     }
     try {

@@ -263,6 +263,13 @@ class LocalCodingToolState {
     return null;
   }
 
+  // 官方账号启动原版。只有已切换的第三方配置才需要独立中文组件。
+  // 普通 Claude Code 宿主仍按原规则检测，不受语言策略影响。
+  bool needsComponentFor(LocalCodingConfigurationStatus config) =>
+      componentNeedsProvisioning &&
+      (claudeOfflineComponent == null ||
+          (config.switchedToReadyAgent && config.globalSwitched && !config.globalDrifted));
+
   String get claudeProvisioningId =>
       claudeOfflineComponent?.id ?? LocalCodingComponent.claudeCodeHost;
 

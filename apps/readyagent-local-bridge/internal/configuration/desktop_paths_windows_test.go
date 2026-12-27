@@ -70,18 +70,18 @@ func TestWindowsClaudeDesktopHelperCopiesBridge(t *testing.T) {
 	}
 }
 
-func TestClaudeLanguageUsesWindowsDataDirectories(t *testing.T) {
-	home := t.TempDir()
-	local := filepath.Join(home, "local data")
-	roaming := filepath.Join(home, "roaming data")
-	t.Setenv("LOCALAPPDATA", local)
+func TestClaudeLanguageUsesOnlyWindowsGatewayDirectory(t *testing.T) {
+	f := newDesktopPickerFixture(t)
+	local := filepath.Join(f.home, "AppData", "Local")
+	roaming := filepath.Join(f.home, "roaming")
 	t.Setenv("APPDATA", roaming)
-	manager := &Manager{homeDir: home}
-	manager.EnsureDesktopLanguage(TargetClaudeDesktop)
-	for _, root := range []string{filepath.Join(local, "Claude-3p"), filepath.Join(local, "Claude-Data"), filepath.Join(roaming, "Claude")} {
-		cfg, err := decodeJSONObject(mustReadFile(t, filepath.Join(root, "config.json")))
-		if err != nil || cfg["locale"] != "zh-Hans" {
-			t.Errorf("unexpected language at %s: %v", root, err)
+	f.manager.EnsureDesktopLanguage(TargetClaudeDesktop)
+	f.switchTo(t, TargetClaudeDesktop)
+	f.manager.EnsureDesktopLanguage(TargetClaudeDesktop)
+	mustReadFile(t, filepath.Join(local, "Claude-3p", "config.json"))
+	for _, root := range []string{filepath.Join(local, "Claude-Data"), filepath.Join(roaming, "Claude")} {
+		if _, err := os.Stat(filepath.Join(root, "config.json")); !os.IsNotExist(err) {
+			t.Fatal("touched official language", root)
 		}
 	}
 }

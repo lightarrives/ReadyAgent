@@ -857,6 +857,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
             await _refreshSnapshot(target.vendor);
           }
           if (_needsHostComponent(target) &&
+              (connectAllowed || state.value?.snapshot.tools[target]?.claudeOfflineComponent == null) &&
               (plan.action == LocalCodingProgramAction.install ||
                   _componentNeedsProvisioning(target))) {
             final component = await _provisionComponent(target);
@@ -1088,7 +1089,7 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
         // 新版 Claude 桌面端可能钉住新的宿主包版本:缺了就顺手补上。
         if (_needsHostComponent(target)) {
           await _refreshSnapshot(target.vendor);
-          if (_componentNeedsProvisioning(target)) {
+          if (_currentServiceNeedsComponent(target)) {
             final component = await _provisionComponent(target);
             if (component.status != LocalCodingBatchItemStatus.succeeded) {
               return component;
@@ -1136,10 +1137,10 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
     final config = snapshot?.configurations[target];
     return _needsHostComponent(target) && snapshot?.canInstall == true &&
         tool != null && tool.installedVersion.isNotEmpty &&
-        tool.componentNeedsProvisioning &&
+        config != null && tool.needsComponentFor(config) &&
         const {LocalCodingToolUiState.installedUnmanaged, LocalCodingToolUiState.ready,
           LocalCodingToolUiState.configuredUnverified}.contains(tool.uiState) &&
-        config != null && !config.pathUnsafe && !config.policyConflict;
+        !config.pathUnsafe && !config.policyConflict;
   }
 
   /// 仅预置桌面端要求的运行组件，进页自动修复与手动重试共用。
@@ -1160,7 +1161,13 @@ class LocalCodingToolsNotifier extends AsyncNotifier<LocalCodingToolsPageData> {
   bool _needsHostComponent(LocalCodingTarget target) =>
       target == LocalCodingTarget.claudeDesktop;
 
-  /// 快照里该 target 的运行组件是否缺失 / 过期。
+  bool _currentServiceNeedsComponent(LocalCodingTarget target) {
+    final snapshot = state.value?.snapshot;
+    final config = snapshot?.configurations[target];
+    return config != null && snapshot?.tools[target]?.needsComponentFor(config) == true;
+  }
+
+  /// 用户已明确选择第三方时，切换前也可以预置目标组件。
   bool _componentNeedsProvisioning(LocalCodingTarget target) {
     final tool = state.value?.snapshot.tools[target];
     return tool != null && tool.componentNeedsProvisioning;

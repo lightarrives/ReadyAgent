@@ -174,10 +174,11 @@ type claudeGlobalOriginal struct {
 
 // codexGlobalOriginal keeps the pre-switch top-level lines the switch replaced.
 type codexGlobalOriginal struct {
-	ModelProviderLine *string `json:"model_provider_line"`
-	ModelLine         *string `json:"model_line"`
-	ModelCatalogLine  *string `json:"model_catalog_line,omitempty"`
-	AnalyticsLine     *string `json:"analytics_line,omitempty"`
+	Language          *codexLanguageOriginal `json:"desktop_language,omitempty"`
+	ModelProviderLine *string                `json:"model_provider_line"`
+	ModelLine         *string                `json:"model_line"`
+	ModelCatalogLine  *string                `json:"model_catalog_line,omitempty"`
+	AnalyticsLine     *string                `json:"analytics_line,omitempty"`
 }
 
 // claudeGatewayDiscoveryKey makes Claude Code list the gateway's claude-*
@@ -1013,8 +1014,12 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		if err != nil {
 			return Plan{}, err
 		}
-		var extra, modeChange *extraFile
+		var extra, modeChange, legacyMode *extraFile
 		if targetID == TargetClaudeDesktop {
+			legacyMode, err = m.legacyClaudeSignIn()
+			if err != nil {
+				return Plan{}, err
+			}
 			if item.RestoreClaudeAiSignIn {
 				modeChange, err = m.claudeModeChange("3p", "1p")
 				if err != nil {
@@ -1035,7 +1040,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		m.plans[planID] = pendingPlan{
 			Public: public, ExpiresAt: expiresAt, ConfigPath: configPath, ManifestPath: manifestPath,
 			Desired: restored, ConfigBefore: configBefore, ManifestBefore: manifestBefore, Global: true,
-			RestoreRemovesFile: removeFile, Extra: extra, DesktopModeChange: modeChange, BackupBeforeRestore: unowned,
+			RestoreRemovesFile: removeFile, Extra: extra, DesktopModeChange: modeChange, LegacyModeChange: legacyMode, BackupBeforeRestore: unowned,
 		}
 		return public, nil
 	default:
@@ -1075,7 +1080,19 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (st
 			return Status{}, ErrPreconditionChanged
 		}
 	}
-	if change := plan.DesktopModeChange; change != nil {
+	if legacy := plan.LegacyModeChange; legacy != nil {
+		current, err := m.legacyClaudeSignIn()
+		if err != nil {
+			return Status{}, err
+		}
+		if current == nil || !sameSnapshot(legacy.Before, current.Before) {
+			return Status{}, ErrPreconditionChanged
+		}
+	}
+	for _, change := range []*extraFile{plan.DesktopModeChange, plan.LegacyModeChange} {
+		if change == nil {
+			continue
+		}
 		mode := fileModeOr(change.Before, 0o600)
 		if err := m.atomicWriteCAS(change.Path, change.Desired, mode, change.Before); err != nil {
 			return Status{}, err
@@ -1437,12 +1454,20 @@ func (m *Manager) renderGlobal(targetID string, before fileSnapshot, profile Gat
 		originalJSON, _ := json.Marshal(original)
 		return content, originalJSON, nil
 	case familyCodex:
-		text := ""
-		if before.Exists {
-			text = string(before.Bytes)
+		text := string(before.Bytes)
+		original := codexGlobalOriginal{}
+		// First desktop switch: commit the language with the service, using
+		// the same backup and rollback. Leave standalone CLI switches alone.
+		if targetID == TargetCodexDesktop && !switched {
+			prior := &codexLanguageOriginal{}
+			if next, err := codexChinese(before.Bytes, prior); err == nil {
+				original.Language = prior
+				if next != nil {
+					text = string(next)
+				}
+			}
 		}
 		top, rest := splitCodexTopLevel(text)
-		original := codexGlobalOriginal{}
 		kept := make([]string, 0, len(top))
 		for _, line := range top {
 			switch {
@@ -1535,7 +1560,21 @@ func (m *Manager) renderRestore(targetID string, item globalManifest, current fi
 		}
 		return nil, false, ErrGlobalConflict
 	}
-	if item.AppliedSHA256 == current.SHA256 && item.OriginalExisted && item.BackupFile != "" {
+	unchanged := item.AppliedSHA256 == current.SHA256
+	var originalCodex codexGlobalOriginal
+	if globalFamily(targetID) == familyCodex {
+		if json.Unmarshal(item.Original, &originalCodex) != nil {
+			return nil, false, ErrGlobalNotSwitched
+		}
+		if originalCodex.Language != nil {
+			data, err := editCodexLanguage(current.Bytes, originalCodex.Language, true)
+			if err != nil {
+				return nil, false, err
+			}
+			current = snapshotForContent(data, current.Mode)
+		}
+	}
+	if unchanged && item.OriginalExisted && item.BackupFile != "" {
 		// Re-switching can retain a backup from before the desktop language
 		// was initialized or changed. Revert only managed fields in that case.
 		if backup, err := m.readBackup(item.BackupFile); err == nil &&
@@ -1577,10 +1616,7 @@ func (m *Manager) renderRestore(targetID string, item globalManifest, current fi
 		content, err := encodeJSONObject(root)
 		return content, false, err
 	case familyCodex:
-		var original codexGlobalOriginal
-		if err := json.Unmarshal(item.Original, &original); err != nil {
-			return nil, false, ErrGlobalNotSwitched
-		}
+		original := originalCodex
 		top, rest := splitCodexTopLevel(string(current.Bytes))
 		kept := make([]string, 0, len(top))
 		for _, line := range top {

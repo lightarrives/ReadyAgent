@@ -58,3 +58,24 @@ func (m *Manager) initializeLocalizedClaude(ctx context.Context, installationID 
 	}
 	return finish()
 }
+
+// Restore the sign-in selector only for a legacy ReadyAgent gateway that
+// remains active in the original app after migrating to the localized app.
+// Never edit the stock library, credentials or language preferences.
+func (m *Manager) legacyClaudeSignIn() (*extraFile, error) {
+	if !m.isolatedClaudeDesktop() {
+		return nil, nil
+	}
+	stock := &Manager{homeDir: m.homeDir, profiles: m.profiles}
+	if !stock.claudeDesktopApplied() {
+		return nil, nil
+	}
+	status, err := stock.globalStatusLocked(TargetClaudeDesktop)
+	if err != nil {
+		return nil, err
+	}
+	if !status.SwitchedByReadyAgent || status.Drifted || status.CurrentService != ServiceReadyAgent {
+		return nil, nil
+	}
+	return stock.claudeModeChange("3p", "1p")
+}

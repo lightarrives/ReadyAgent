@@ -260,6 +260,7 @@ type pendingPlan struct {
 	// Desktop's _meta.json, desktop_claude.go).
 	Extra             *extraFile
 	DesktopModeChange *extraFile
+	LegacyModeChange  *extraFile
 	// CodexCatalog is the model catalog decision a Codex switch applies, and
 	// CatalogBefore the catalog file it expects to find (codex_catalog.go).
 	DesktopCatalog *claudeDesktopCatalog

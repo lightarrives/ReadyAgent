@@ -54,16 +54,6 @@ func (m *Manager) ensureClaudeDesktopHelper() error {
 	return m.atomicWriteCAS(path, content, 0o700, current)
 }
 
-func (m *Manager) claudeLanguageRoots() map[string]string {
-	if m.isolatedClaudeDesktop() {
-		return map[string]string{"localized": m.claudeDesktopSupportRoot()}
-	}
-	return map[string]string{
-		"official": filepath.Join(m.homeDir, "Library", "Application Support", "Claude"),
-		"gateway":  m.claudeDesktopSupportRoot(),
-	}
-}
-
 func (m *Manager) codexLocaleRoot() string {
 	return filepath.Join(m.homeDir, "Library", "Application Support", "Codex")
 }

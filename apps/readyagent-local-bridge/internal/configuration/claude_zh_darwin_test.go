@@ -3,6 +3,7 @@ package configuration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,5 +60,53 @@ func TestLocalizedMigrationIgnoresDriftedStock(t *testing.T) {
 	}
 	if _, err := os.Stat(m.claudeDesktopConfigPath()); !os.IsNotExist(err) {
 		t.Fatal("imported a deselected provider")
+	}
+}
+
+func TestLocalizedClaudeRestoreLegacyMode(t *testing.T) {
+	for _, scenario := range []string{"managed", "other", "changed-after-plan", "no-manifest"} {
+		t.Run(scenario, func(t *testing.T) {
+			const target = TargetClaudeDesktop
+			f := newDesktopPickerFixture(t)
+			m := f.manager
+			f.switchTo(t, target)
+			path := filepath.Join(m.claudeDesktopSupportRoot(), "claude_desktop_config.json")
+			mustWriteFile(t, path, []byte(`{"deploymentMode":"3p","preferences":{"language":"fr"}}`), 0600)
+			meta := m.claudeDesktopMetaPath()
+			if scenario == "other" {
+				mustWriteFile(t, meta, []byte(`{"appliedId":"other"}`), 0600)
+			}
+			if scenario == "no-manifest" {
+				if err := os.Remove(m.globalManifestPath(target)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.manageClaudeUpdates = true
+			f.switchTo(t, target)
+			ctx := context.Background()
+			plan, err := m.PlanWithType(ctx, target, "", PlanTypeRestoreGlobal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "changed-after-plan" {
+				mustWriteFile(t, meta, []byte(`{"appliedId":"other"}`), 0600)
+			}
+			_, err = m.Execute(ctx, plan.PlanID)
+			if scenario == "changed-after-plan" {
+				if !errors.Is(err, ErrPreconditionChanged) {
+					t.Fatalf("expected conflict, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			want := "3p"
+			if scenario == "managed" {
+				want = "1p"
+			}
+			got, err := decodeJSONObject(mustReadFile(t, path))
+			if err != nil || got["deploymentMode"] != want || got["preferences"].(map[string]any)["language"] != "fr" {
+				t.Fatalf("unexpected legacy settings: %v", got)
+			}
+		})
 	}
 }

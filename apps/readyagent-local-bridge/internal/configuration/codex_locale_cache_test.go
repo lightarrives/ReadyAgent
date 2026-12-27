@@ -19,6 +19,7 @@ func localeFixture(t *testing.T) (*globalFixture, string, string) {
 	f := newGlobalFixture(t)
 	t.Setenv("APPDATA", filepath.Join(f.home, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(f.home, "AppData", "Local"))
+	f.switchTo(t, TargetCodexCLI)
 	root := f.manager.codexLocaleRoot()
 	return f, filepath.Join(root, "statsig-state.json"), filepath.Join(root, "Default", "Local Storage", "leveldb")
 }
@@ -55,12 +56,6 @@ func TestCodexOfflineLocale(t *testing.T) {
 	}
 	if !bytes.Equal(before, mustReadFile(t, filepath.Join(dir, "CURRENT"))) {
 		t.Fatal("redundant write")
-	}
-	f.switchTo(t, TargetCodexCLI)
-	m.EnsureDesktopLanguage(TargetCodexDesktop)
-	f.restore(t, TargetCodexCLI)
-	if locale, err := codexLocale(mustReadFile(t, f.codexPath)); err != nil || locale != "zh-CN" {
-		t.Fatal("lost locale on restore", err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
@@ -178,7 +173,7 @@ func TestCodexLocaleLiveAndStaleLocks(t *testing.T) {
 
 func TestCodexLocaleIgnoresSymlinkAndManualPreference(t *testing.T) {
 	f, path, dir := localeFixture(t)
-	mustWriteFile(t, f.codexPath, []byte("[desktop]\nlocaleOverride='ja-JP'\n"), 0600)
+	mustWriteFile(t, f.codexPath, append(mustReadFile(t, f.codexPath), []byte("[desktop]\nlocaleOverride='ja-JP'\n")...), 0600)
 	f.manager.EnsureDesktopLanguage(TargetCodexDesktop)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("unexpected bootstrap")
@@ -220,7 +215,7 @@ func TestCodexLocaleRejectsBrokenStrings(t *testing.T) {
 
 func TestCodexLocaleRechecksPreferenceBeforeWrite(t *testing.T) {
 	f, path, dir := localeFixture(t)
-	mustWriteFile(t, f.codexPath, []byte("[desktop]\nlocaleOverride='zh-CN'\n"), 0600)
+	mustWriteFile(t, f.codexPath, append(mustReadFile(t, f.codexPath), []byte("[desktop]\nlocaleOverride='zh-CN'\n")...), 0600)
 	if !f.manager.wantsCodexChinese() {
 		t.Fatal("missing initial preference")
 	}
@@ -229,7 +224,7 @@ func TestCodexLocaleRechecksPreferenceBeforeWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	mustWriteFile(t, f.codexPath, []byte("[desktop]\nlocaleOverride='en-US'\n"), 0600)
+	mustWriteFile(t, f.codexPath, bytes.Replace(mustReadFile(t, f.codexPath), []byte("zh-CN"), []byte("en-US"), 1), 0600)
 	if err := f.manager.ensureCodexLocale(filepath.Dir(path)); !errors.Is(err, ErrPreconditionChanged) {
 		t.Fatalf("concurrent opt-out: %v", err)
 	}

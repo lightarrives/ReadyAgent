@@ -4,10 +4,21 @@ import 'package:readyagent_client/pages/local_coding_tools/services/local_coding
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_tools_service.dart';
 
 void main() {
-  test('旧用户补齐中文完整包，不再单独装宿主，不切换账号', () async {
+  test('官方账号无论是否保存过凭证都不后台下载中文组件', () async {
+    for (final authorized in [true, false]) {
+      final service = _FakeOperations(_snapshot(
+          componentMissing: true, localized: true, authorized: authorized));
+      await LocalCodingBackgroundMaintenance(service).run();
+      expect(service.components, isEmpty);
+      expect(service.switched, isEmpty);
+    }
+  });
+
+  test('已使用第三方的旧用户补齐中文完整包，不再单独装宿主', () async {
     for (final missing in [true, false]) {
       final service = _FakeOperations(
-          _snapshot(componentMissing: missing, localized: true, authorized: false));
+          _snapshot(componentMissing: missing, localized: true, authorized: false,
+              switched: {LocalCodingTarget.claudeDesktop}));
       await LocalCodingBackgroundMaintenance(service,
               pollInterval: const Duration(milliseconds: 1))
           .run();

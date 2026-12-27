@@ -2276,7 +2276,11 @@ class _CardBodyState extends ConsumerState<_CardBody> {
                     if (!mounted || ref.read(_serviceSwitchesProvider).contains(selectedVendor)) return false;
                     return _confirmDesktopRestart(context, selectedVendor);
                   });
-              if (changesProgram && mounted) dialog = _showBatchDialog(context, selectedVendor);
+              final needsOffline = targets.any((target) =>
+                  latest.snapshot.tools[target]?.claudeOfflineComponent?.needsProvisioning == true);
+              if ((changesProgram || needsOffline) && mounted) {
+                dialog = _showBatchDialog(context, selectedVendor);
+              }
               error = await run;
               batch = container.read(localCodingToolsProvider).value?.batchFor(selectedVendor);
               return batch?.items.values.any((item) =>
@@ -3831,7 +3835,7 @@ _RowState _resolveRowState({
   if (tool.uiState == LocalCodingToolUiState.notInstalled) {
     return _RowState.notInstalled;
   }
-  if (tool.componentNeedsProvisioning) return _RowState.componentMissing;
+  if (tool.needsComponentFor(config)) return _RowState.componentMissing;
   if (repairFailed) return _RowState.needsAttention;
   // 验证失败只对配置仍指向ReadyAgent的形态有意义。恢复官方配置之后遗留的失败记录
   // (Codex 两形态共用配置,只恢复桌面端也会把命令行带回官方)不再算"需要处理",

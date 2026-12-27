@@ -607,7 +607,7 @@ class LocalCodingToolsService implements LocalCodingToolsOperations {
       final config = snapshot.configurations[target];
       if (tool == null || config == null || !tool.supportsEnable ||
           tool.installedVersion.isEmpty || tool.errorCode.isNotEmpty ||
-          tool.upgradeVersion.isNotEmpty || tool.componentNeedsProvisioning ||
+          tool.upgradeVersion.isNotEmpty || tool.needsComponentFor(config) ||
           tool.resultUnreadable || config.pathUnsafe || config.policyConflict ||
           config.globalDrifted || snapshot.repairErrors.containsKey(target)) {
         return false;
