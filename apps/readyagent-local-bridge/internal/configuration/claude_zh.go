@@ -1,6 +1,9 @@
 package configuration
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // InitializeLocalizedClaude carries over the service selection once. Rebuild the
 // entry with our own helper and the current credential profile, never copy cookies,
@@ -59,23 +62,106 @@ func (m *Manager) initializeLocalizedClaude(ctx context.Context, installationID 
 	return finish()
 }
 
+// UseLocalizedClaude resolves the application from the same profile used by
+// preflight. An inconsistent switch must never launch a different gateway.
+func (m *Manager) UseLocalizedClaude() (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	status, err := m.globalStatusLocked(TargetClaudeDesktop)
+	if err != nil {
+		return false, err
+	}
+	if status.SwitchedByReadyAgent {
+		if status.Drifted || status.CurrentService != ServiceReadyAgent {
+			return false, ErrClaudeModelSetup
+		}
+		return true, nil
+	}
+	// Older builds sometimes restored only the isolated profile. Repair a
+	// leftover stock selector on open even if there is no new restore plan.
+	changes, err := m.legacyClaudeSignIn()
+	if err != nil || len(changes) == 0 {
+		return false, err
+	}
+	_, err = m.applyClaudeSelectors(changes)
+	return false, err
+}
+
 // Restore the sign-in selector only for a legacy ReadyAgent gateway that
 // remains active in the original app after migrating to the localized app.
-// Never edit the stock library, credentials or language preferences.
-func (m *Manager) legacyClaudeSignIn() (*extraFile, error) {
+// Keep all entries, credentials and language preferences.
+func (m *Manager) legacyClaudeSignIn() ([]*extraFile, error) {
 	if !m.isolatedClaudeDesktop() {
 		return nil, nil
 	}
 	stock := &Manager{homeDir: m.homeDir, profiles: m.profiles}
-	if !stock.claudeDesktopApplied() {
-		return nil, nil
+	meta, err := stock.snapshot(stock.claudeDesktopMetaPath(), false)
+	if err != nil || !claudeDesktopEntrySelected(meta) {
+		return nil, err
 	}
-	status, err := stock.globalStatusLocked(TargetClaudeDesktop)
+	// The old gateway may no longer be in the active provider set. Establish
+	// ownership from the stock manifest, managed fingerprint and exact helper,
+	// independently of the newly selected provider or saved credentials.
+	const target = TargetClaudeDesktop
+	state, err := stock.snapshot(stock.globalManifestPath(target), false)
 	if err != nil {
 		return nil, err
 	}
-	if !status.SwitchedByReadyAgent || status.Drifted || status.CurrentService != ServiceReadyAgent {
+	item, ok := decodeGlobalManifest(target, state.Bytes)
+	if !ok {
 		return nil, nil
 	}
-	return stock.claudeModeChange("3p", "1p")
+	config, err := stock.snapshot(stock.globalConfigPath(target), false)
+	if err != nil || stock.globalDrifted(target, item, config) {
+		return nil, err
+	}
+	root, err := decodeJSONObject(config.Bytes)
+	if err != nil || root["inferenceProvider"] != "gateway" || root["inferenceCredentialHelper"] != stock.claudeDesktopHelperPath() {
+		return nil, nil
+	}
+	// Claude 20 can clear deploymentMode on logout and offer the applied
+	// gateway on the next sign-in screen. Deselect it without deleting it
+	// or activating the first remaining third-party account.
+	index, err := decodeJSONObject(meta.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	index["appliedId"] = ""
+	desired, err := encodeJSONObject(index)
+	if err != nil {
+		return nil, err
+	}
+	changes := []*extraFile{{Path: stock.claudeDesktopMetaPath(), Before: meta, Desired: desired}}
+	mode, err := stock.claudeModeChange("3p", "1p")
+	if err != nil {
+		return nil, err
+	}
+	if mode != nil {
+		changes = append(changes, mode)
+	}
+	return changes, nil
+}
+
+// Selector changes share the enclosing switch's rollback, including when
+// Claude writes its preferences between our snapshot and the second write.
+func (m *Manager) applyClaudeSelectors(changes []*extraFile) (func() error, error) {
+	written := 0
+	undo := func() error {
+		var result error
+		for i := written - 1; i >= 0; i-- {
+			c := changes[i]
+			applied := snapshotForContent(c.Desired, fileModeOr(c.Before, 0600))
+			if err := m.restoreSnapshotCAS(c.Path, applied, c.Before); err != nil {
+				result = ErrRollbackFailed
+			}
+		}
+		return result
+	}
+	for _, c := range changes {
+		if err := m.atomicWriteCAS(c.Path, c.Desired, fileModeOr(c.Before, 0600), c.Before); err != nil {
+			return nil, errors.Join(err, undo())
+		}
+		written++
+	}
+	return undo, nil
 }

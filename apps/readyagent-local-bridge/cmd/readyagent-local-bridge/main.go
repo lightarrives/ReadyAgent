@@ -352,18 +352,15 @@ func main() {
 		OpenTerminal:            launch.NewMacOSTerminalOpener(homeDir),
 		Execute:                 launch.NewMacOSExecutor(),
 		BeforeOpenClaudeDesktop: checkClaudeDesktop,
-		ResolveClaudeApplication: func(ctx context.Context, version string) (string, error) {
+		ResolveClaudeApplication: func(ctx context.Context) (string, error) {
 			if localized == nil {
 				return "", nil
 			}
-			status, err := configurations.GlobalStatus(ctx, configuration.TargetClaudeDesktop)
-			if err != nil {
+			useLocalized, err := configurations.UseLocalizedClaude()
+			if err != nil || !useLocalized {
 				return "", err
 			}
-			if !status.SwitchedByReadyAgent || status.Drifted || status.CurrentService != configuration.ServiceReadyAgent {
-				return "", nil
-			}
-			return installs.ClaudeZHApplication(ctx, version)
+			return installs.ClaudeZHApplication(ctx)
 		},
 		BeforeOpenCodexDesktop: configurations.PrepareCodexDesktop,
 		AfterCodexQuit:         func() { configurations.EnsureDesktopLanguage(configuration.TargetCodexDesktop) },

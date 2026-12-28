@@ -2,7 +2,7 @@
 
 ReadyAgent 使用原有 Claude 行。官方账号仍启动原版，第三方配置校验通过后从用户目录启动汉化组件。macOS 汉化版使用独立的用户目录和钥匙串服务。Windows 仍沿用原有数据目录，请先退出另一份 Claude。Bridge 保留原来的凭证助手、服务商恢复和模型列表刷新逻辑，只有受管配置会写入 `disableAutoUpdates`。不修改官方应用文件、系统更新策略、WindowsApps、Claude CLI 或权限模式。官方程序独立运行时及恢复官方后的更新由官方管理。
 
-发布单位为系统、架构、Claude 版本和 ZIP 的 SHA-256。Bridge 内置的 [版本锁](../../internal/install/claude_zh_releases.json) 决定可用的构建。没有锁的架构继续使用原有流程，不能用测试包填充生产版本锁。新版本的组件随更新后的 Bridge 分发。官方应用版本高于锁定版本时继续走原版，等待对应的汉化构建。
+发布单位为系统、架构、Claude 版本和 ZIP 的 SHA-256。Bridge 内置的 [版本锁](../../internal/install/claude_zh_releases.json) 决定可用的构建。没有锁的架构继续使用原有流程，不能用测试包填充生产版本锁。新版本的组件随更新后的 Bridge 分发。官方账号始终启动原版。第三方服务使用独立的已签名汉化包，官方应用升级不改变这个选择。只在汉化组件之间检查降级。
 
 ## 构建
 
@@ -46,7 +46,7 @@ python package.py "$env:STAGE" --subject "$env:SIGNING_CN"
 
 ## macOS 镜像下载安装测试
 
-在已安装官方 Claude 的 Mac 上，从 Bridge 根目录执行以下命令。架构必须匹配版本锁，且官方版不能高于锁定版本。测试会下载完整 ZIP，请将 TMPDIR 指向有足够空间容纳下载、解压和校验文件的本地磁盘。
+在已安装官方 Claude 的 Mac 上，从 Bridge 根目录执行以下命令。架构必须匹配版本锁，官方版可以高于锁定版本。测试会下载完整 ZIP，请将 TMPDIR 指向有足够空间容纳下载、解压和校验文件的本地磁盘。
 
 ```sh
 READYAGENT_CLAUDE_ZH_SMOKE=1 go test -count=1 -timeout 55m -v -run '^TestClaudeZHMirrorInstall$' ./internal/install

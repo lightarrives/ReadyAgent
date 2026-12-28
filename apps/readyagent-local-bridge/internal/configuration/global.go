@@ -1014,9 +1014,10 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		if err != nil {
 			return Plan{}, err
 		}
-		var extra, modeChange, legacyMode *extraFile
+		var extra, modeChange *extraFile
+		var legacySelectors []*extraFile
 		if targetID == TargetClaudeDesktop {
-			legacyMode, err = m.legacyClaudeSignIn()
+			legacySelectors, err = m.legacyClaudeSignIn()
 			if err != nil {
 				return Plan{}, err
 			}
@@ -1040,7 +1041,7 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 		m.plans[planID] = pendingPlan{
 			Public: public, ExpiresAt: expiresAt, ConfigPath: configPath, ManifestPath: manifestPath,
 			Desired: restored, ConfigBefore: configBefore, ManifestBefore: manifestBefore, Global: true,
-			RestoreRemovesFile: removeFile, Extra: extra, DesktopModeChange: modeChange, LegacyModeChange: legacyMode, BackupBeforeRestore: unowned,
+			RestoreRemovesFile: removeFile, Extra: extra, DesktopModeChange: modeChange, LegacySelectors: legacySelectors, BackupBeforeRestore: unowned,
 		}
 		return public, nil
 	default:
@@ -1080,27 +1081,33 @@ func (m *Manager) executeGlobalLocked(ctx context.Context, plan pendingPlan) (st
 			return Status{}, ErrPreconditionChanged
 		}
 	}
-	if legacy := plan.LegacyModeChange; legacy != nil {
+	changes := plan.LegacySelectors
+	if len(changes) > 0 {
 		current, err := m.legacyClaudeSignIn()
 		if err != nil {
 			return Status{}, err
 		}
-		if current == nil || !sameSnapshot(legacy.Before, current.Before) {
+		if len(current) != len(changes) {
 			return Status{}, ErrPreconditionChanged
 		}
-	}
-	for _, change := range []*extraFile{plan.DesktopModeChange, plan.LegacyModeChange} {
-		if change == nil {
-			continue
+		for i, c := range changes {
+			if current[i].Path != c.Path || !sameSnapshot(c.Before, current[i].Before) {
+				return Status{}, ErrPreconditionChanged
+			}
 		}
-		mode := fileModeOr(change.Before, 0o600)
-		if err := m.atomicWriteCAS(change.Path, change.Desired, mode, change.Before); err != nil {
+	}
+	if plan.DesktopModeChange != nil {
+		changes = append(changes, plan.DesktopModeChange)
+	}
+	if len(changes) > 0 {
+		undo, err := m.applyClaudeSelectors(changes)
+		if err != nil {
 			return Status{}, err
 		}
 		defer func() {
 			if resultErr != nil {
-				if err := m.restoreSnapshotCAS(change.Path, snapshotForContent(change.Desired, mode), change.Before); err != nil {
-					resultErr = errors.Join(resultErr, ErrRollbackFailed)
+				if err := undo(); err != nil {
+					resultErr = errors.Join(resultErr, err)
 				}
 			}
 		}()

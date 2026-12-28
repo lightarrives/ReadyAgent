@@ -174,16 +174,24 @@ func TestZHManagedProvisionAndUpgrade(t *testing.T) {
 		if r.state(m.homeDir) != claudecode.StatePresent {
 			t.Fatal("component not ready")
 		}
-		app, err := m.ClaudeZHApplication(ctx, version)
+		app, err := m.ClaudeZHApplication(ctx)
 		if err != nil || !strings.HasSuffix(app, "ReadyAgent Claude.app") {
 			t.Fatal(err, app)
 		}
 		if _, err = m.PlanComponent(ctx, TargetClaudeDesktop, ClaudeZHComponent); err == nil {
 			t.Fatal("duplicate download")
 		}
-		if app, err = m.ClaudeZHApplication(ctx, "999.1.1"); err != nil || app != "" {
-			t.Fatal("downgrade")
+		got := reporter(ctx, TargetClaudeDesktop, detect.Candidate{Version: "999.1.1"})
+		if len(got) != 1 || got[0].ID != ClaudeZHComponent || got[0].Version != version || !got[0].OfflineReady {
+			t.Fatalf("stock upgrade changed the managed component: %+v", got)
 		}
+	}
+	// Install even if the signed original is already newer than the component.
+	resolve := m.resolveInstallation
+	m.resolveInstallation = func(ctx context.Context, target, id string) (detect.ResolvedInstallation, error) {
+		installed, err := resolve(ctx, target, id)
+		installed.Version = "999.1.1"
+		return installed, err
 	}
 	deploy("19.56994.1", true)
 	valid := zhLock
@@ -194,7 +202,7 @@ func TestZHManagedProvisionAndUpgrade(t *testing.T) {
 	deploy("19.56994.2", false)
 	running = false
 	zhLock = valid
-	if _, err := m.ClaudeZHApplication(ctx, "19.56994.1"); err != nil {
+	if _, err := m.ClaudeZHApplication(ctx); err != nil {
 		t.Fatal("previous release lost", err)
 	}
 	deploy("19.56994.2", true)

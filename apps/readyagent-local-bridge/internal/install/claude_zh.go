@@ -124,12 +124,11 @@ func ClaudeZHComponents(home, platform, arch string) detect.ComponentsFunc {
 	if !enabled {
 		return nil
 	}
-	return func(ctx context.Context, target string, candidate detect.Candidate) []detect.Component {
+	// The localized archive includes its own host and runtime. Only compare
+	// its version with other managed releases, never with the stock app.
+	return func(_ context.Context, target string, _ detect.Candidate) []detect.Component {
 		if target != TargetClaudeDesktop {
 			return nil
-		}
-		if catalog.CompareVersions(candidate.Version, r.Version) > 0 {
-			return detect.ClaudeDesktopComponents(home, arch)(ctx, target, candidate)
 		}
 		state := r.state(home)
 		return []detect.Component{{ID: ClaudeZHComponent, Version: r.Version, State: state, OfflineReady: state == claudecode.StatePresent}}
@@ -149,7 +148,7 @@ func (m *Manager) prepareRequestedComponent(ctx context.Context, target, id stri
 		return componentPlan{}, operation.Fail(installCode(target, "NOT_INSTALLED"), err)
 	}
 	installed, err := m.resolveInstallation(ctx, target, state.InstallationID)
-	if err != nil || !filepath.IsAbs(installed.RealPath) || catalog.CompareVersions(installed.Version, r.Version) > 0 {
+	if err != nil || !filepath.IsAbs(installed.RealPath) {
 		return componentPlan{}, operation.Fail(installCode(target, "DETECT_MISMATCH"), err)
 	}
 	if r.state(m.homeDir) == claudecode.StatePresent {
@@ -330,10 +329,10 @@ func (m *Manager) verifyZH(ctx context.Context, r zhRelease, dir string) error {
 
 // Resolve only a build installed under the private component root. The launch
 // manager still validates the registered original and the active profile first.
-func (m *Manager) ClaudeZHApplication(ctx context.Context, version string) (string, error) {
+func (m *Manager) ClaudeZHApplication(ctx context.Context) (string, error) {
 	r, ok := readZH(zhLock, m.platform, m.arch)
-	if !ok || catalog.CompareVersions(version, r.Version) > 0 {
-		return "", nil
+	if !ok {
+		return "", errPublisherMismatch
 	}
 	if r.state(m.homeDir) != claudecode.StatePresent {
 		return "", errPublisherMismatch

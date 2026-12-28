@@ -308,8 +308,8 @@ func TestLocalizedClaudeResolvesAfterPreflightAndFailsClosed(t *testing.T) {
 			return Installation{TargetID: target, InstallationID: id, Executable: original, Version: "1.46388.4"}, nil
 		},
 		BeforeOpenClaudeDesktop: func(context.Context, string) (string, int64, error) { preflight = true; return "", 0, nil },
-		ResolveClaudeApplication: func(_ context.Context, version string) (string, error) {
-			if !preflight || version != "1.46388.4" {
+		ResolveClaudeApplication: func(context.Context) (string, error) {
+			if !preflight {
 				t.Fatal("missing preflight")
 			}
 			return selected, check

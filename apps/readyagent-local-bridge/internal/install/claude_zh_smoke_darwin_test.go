@@ -56,7 +56,7 @@ func TestClaudeZHMirrorInstall(t *testing.T) {
 	if err != nil || final.State != operation.StateSucceeded {
 		t.Fatalf("install: %s %s %s %v", final.State, final.Stage, describeCode(final.ErrorCode), err)
 	}
-	path, err := m.ClaudeZHApplication(ctx, plan.Version)
+	path, err := m.ClaudeZHApplication(ctx)
 	if err != nil || !strings.HasPrefix(path, home+string(filepath.Separator)) || filepath.Base(path) != "ReadyAgent Claude.app" {
 		t.Fatalf("failed to resolve signed installation: %v", err)
 	}

@@ -111,7 +111,7 @@ type ManagerConfig struct {
 	BeforeOpenCodexDesktop     DesktopPreflight
 	AfterCodexQuit             func()
 	BeforeOpenClaudeDesktop    DesktopPreflight
-	ResolveClaudeApplication   func(context.Context, string) (string, error)
+	ResolveClaudeApplication   func(context.Context) (string, error)
 	OpenApplication            ApplicationOpener
 	Now                        func() time.Time
 	Random                     io.Reader
@@ -211,7 +211,7 @@ type Manager struct {
 	beforeOpenCodexDesktop     DesktopPreflight
 	afterCodexQuit             func()
 	beforeOpenClaudeDesktop    DesktopPreflight
-	resolveClaudeApplication   func(context.Context, string) (string, error)
+	resolveClaudeApplication   func(context.Context) (string, error)
 	openApplication            ApplicationOpener
 	findDesktop                func(context.Context, string, int64) func(context.Context) error
 	now                        func() time.Time
@@ -810,7 +810,7 @@ func (m *Manager) executeDesktop(ctx context.Context, plan pendingPlan, restartD
 	}
 	managed := ""
 	if installation.TargetID == TargetClaudeDesktop && m.resolveClaudeApplication != nil && (!plan.refreshOnly || catalogStatus == "added" || restartDesktop) {
-		managed, err = m.resolveClaudeApplication(ctx, installation.Version)
+		managed, err = m.resolveClaudeApplication(ctx)
 		if err != nil {
 			return failed, ErrInstallationChanged
 		}
