@@ -1021,12 +1021,6 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			if err != nil {
 				return Plan{}, err
 			}
-			if item.RestoreClaudeAiSignIn {
-				modeChange, err = m.claudeModeChange("3p", "1p")
-				if err != nil {
-					return Plan{}, err
-				}
-			}
 			metaBefore, err := m.snapshot(m.claudeDesktopMetaPath(), false)
 			if err != nil {
 				return Plan{}, err
@@ -1034,6 +1028,17 @@ func (m *Manager) planGlobalLocked(ctx context.Context, targetID, installationID
 			metaDesired, removeMeta, err := m.claudeDesktopMetaRestore(item, metaBefore)
 			if err != nil {
 				return Plan{}, err
+			}
+			// On Windows Claude can first persist 3p after the switch. When
+			// removing our only gateway, don't leave it without a provider.
+			// Preserve a user's other gateway and any manual selection.
+			lastGateway := runtime.GOOS == "windows" && claudeDesktopEntrySelected(metaBefore) &&
+				(removeMeta || emptyClaudeDesktopLibrary(metaDesired))
+			if item.RestoreClaudeAiSignIn || lastGateway {
+				modeChange, err = m.claudeModeChange("3p", "1p")
+				if err != nil {
+					return Plan{}, err
+				}
 			}
 			extra = &extraFile{Path: m.claudeDesktopMetaPath(), Before: metaBefore, Desired: metaDesired, Remove: removeMeta}
 		}

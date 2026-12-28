@@ -367,6 +367,12 @@ func claudeDesktopEntrySelected(meta fileSnapshot) bool {
 	return err == nil && root["appliedId"] == ReadyAgentClaudeDesktopConfigID
 }
 
+func emptyClaudeDesktopLibrary(content []byte) bool {
+	root, err := decodeJSONObject(content)
+	entries, ok := root["entries"].([]any)
+	return err == nil && ok && len(entries) == 0 && root["appliedId"] == ""
+}
+
 // claudeDesktopFingerprint covers the managed keys of ReadyAgent's entry.
 func claudeDesktopFingerprint(content []byte) (string, error) {
 	return claudeDesktopKeysFingerprint(content, claudeDesktopManagedKeys)

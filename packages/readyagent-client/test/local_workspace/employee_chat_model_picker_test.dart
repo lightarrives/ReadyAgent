@@ -136,6 +136,24 @@ void main() {
     }
   });
 
+  test('Claude picks up new BeeBridge models without reviving disabled or removed IDs', () {
+    const provider = AiProviderConfig(id: 'bee', name: 'BeeBridge', enabled: true,
+      baseUrl: 'https://example.test', catalogId: 'beebridge', models: [
+        AiModelConfig(id: '1', modelId: 'claude-opus-5-5', displayName: 'Opus'),
+        AiModelConfig(id: '2', modelId: 'claude-disabled', displayName: '', enabled: false),
+        AiModelConfig(id: '3', modelId: 'claude-removed', displayName: ''),
+      ]);
+    const ids = {'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-opus-5-6',
+      'claude-disabled', 'gpt-5', '-claude-flag', 'bad claude-id'};
+    final menu = EmployeeModelCatalog.fromProvider(LocalCodingVendor.claude,
+        provider, 'rev', provider.baseUrl, available: ids);
+    expect(menu.models.keys, ['claude-opus-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6']);
+    expect(menu.models['claude-opus-5-5'], 'Opus');
+    final other = EmployeeModelCatalog.fromProvider(LocalCodingVendor.claude,
+        provider.copyWith(catalogId: 'custom'), 'rev', provider.baseUrl, available: ids);
+    expect(other.models.keys, ['claude-opus-5-5']);
+  });
+
   test('BeeBridge exposes enabled versioned Claude models and binds their service', () {
     const provider = AiProviderConfig(id: 'bee', name: 'BeeBridge', enabled: true,
       baseUrl: 'https://example.test/v1', catalogId: 'beebridge', models: [

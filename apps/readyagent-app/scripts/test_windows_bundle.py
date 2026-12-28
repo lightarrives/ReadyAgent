@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bundle_local_agent_windows import copy_tree, filesystem_path, promote_stage, publish_runtime
+from bundle_local_bridge_windows import publish_verified_bridge
 
 
 class WindowsBundlePromotion(unittest.TestCase):
@@ -34,6 +35,29 @@ class WindowsBundlePromotion(unittest.TestCase):
         error = OSError('rename failed')
         error.winerror = code
         return error
+
+    def test_bridge_retries_transient_locks_and_keeps_identical_output(self):
+        for same in (True, False):
+            stage, output = Mock(), Mock()
+            stage.read_bytes.return_value = b'new'
+            output.read_bytes.return_value = b'new' if same else b'old'
+            action = stage.unlink if same else stage.replace
+            action.side_effect = [self.failure(32), self.failure(5), None]
+            with patch('bundle_local_bridge_windows.time.sleep'):
+                publish_verified_bridge(stage, output)
+            self.assertEqual(action.call_count, 3)
+            self.assertEqual(stage.replace.call_count, 0 if same else 3)
+            output.unlink.assert_not_called()
+
+    def test_bridge_stops_on_persistent_lock_or_other_error(self):
+        for code, end in ((32, 11), (2, 1)):
+            stage, output = Mock(), Mock()
+            output.exists.return_value = False
+            stage.replace.side_effect = self.failure(code)
+            with patch('bundle_local_bridge_windows.time.monotonic', side_effect=[0, end]):
+                with self.assertRaises(OSError):
+                    publish_verified_bridge(stage, output)
+            stage.replace.assert_called_once_with(output)
 
     def test_transient_windows_refusal_recovers(self):
         for code in (5, 32):

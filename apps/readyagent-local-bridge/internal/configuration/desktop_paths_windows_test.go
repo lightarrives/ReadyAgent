@@ -4,11 +4,47 @@ package configuration
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestWindowsClaudeRestoreAfterFirstGatewayLaunch(t *testing.T) {
+	t.Run("no library", func(t *testing.T) { checkFirstGatewayRestore(t, false) })
+	t.Run("empty library", func(t *testing.T) { checkFirstGatewayRestore(t, true) })
+}
+
+func checkFirstGatewayRestore(t *testing.T, emptyLibrary bool) {
+	outside := t.TempDir()
+	t.Setenv("LOCALAPPDATA", outside)
+	f := newDesktopPickerFixture(t)
+	const target = TargetClaudeDesktop
+	app := f.installs[target]
+	app.Version = "19.56994.1"
+	f.installs[target] = app
+	f.manager.supportedVersions[target] = "19.9903.1"
+	path := filepath.Join(f.manager.claudeDesktopSupportRoot(), "claude_desktop_config.json")
+	requireFixturePath(t, f.home, path)
+	requireFixturePath(t, f.home, f.manager.claudeDesktopHelperPath())
+	if emptyLibrary {
+		mustWriteFile(t, f.manager.claudeDesktopMetaPath(), []byte(`{"appliedId":"","entries":[]}`), 0600)
+	}
+	f.switchTo(t, target)
+	// On first launch Claude itself can persist 3p after the switch, so
+	// there was no explicit 1p preference for the bridge to back up.
+	mustWriteFile(t, path, []byte(`{"deploymentMode":"3p","other":true}`), 0600)
+	f.restore(t, target)
+	var prefs map[string]any
+	if err := json.Unmarshal(mustReadFile(t, path), &prefs); err != nil ||
+		prefs["deploymentMode"] != "1p" || prefs["other"] != true {
+		t.Fatalf("official restore left a gateway without a profile: %v, %v", prefs, err)
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal("Claude fixture wrote to inherited LOCALAPPDATA", err)
+	}
+}
 
 // TestWindowsClaudeDesktopHelperCopiesBridge covers the credential helper
 // Claude Desktop runs on Windows: a copy of the whole Bridge executable,

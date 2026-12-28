@@ -7,9 +7,27 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import time
 
 
 BRIDGE = Path(__file__).resolve().parents[2] / 'readyagent-local-bridge'
+
+
+def publish_verified_bridge(executable, output):
+    # Windows can briefly lock the freshly probed image even after it exits.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if output.exists() and output.read_bytes() == executable.read_bytes():
+                executable.unlink()  # Only the redundant, temporary copy.
+            else:
+                executable.replace(output)
+            return
+        except OSError as error:
+            remaining = deadline - time.monotonic()
+            if getattr(error, 'winerror', None) not in (5, 32) or remaining <= 0:
+                raise
+            time.sleep(min(0.25, remaining))
 
 
 def verify(executable):
@@ -78,8 +96,7 @@ def main():
                            cwd=BRIDGE, env=env, check=True)
             verify(executable)
             # Avoid disturbing a running helper when the build is identical.
-            if not output.exists() or output.read_bytes() != executable.read_bytes():
-                executable.replace(output)
+            publish_verified_bridge(executable, output)
         # A move preserves the private build directory's ACL. Inherit the
         # application directory's permissions so unelevated clients can read
         # and execute the public helper, including on byte-identical rebuilds.
