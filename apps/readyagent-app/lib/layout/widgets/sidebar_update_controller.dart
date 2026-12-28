@@ -18,6 +18,7 @@ class SidebarUpdateController {
   final Set<String?> _promptedBuilds = {};
 
   SidebarUpdateAction get primaryAction => switch (_stage) {
+        SidebarUpdateState.installFailed => SidebarUpdateAction.recover,
         SidebarUpdateState.readyToRestart => SidebarUpdateAction.restart,
         SidebarUpdateState.downloaded => SidebarUpdateAction.prepare,
         SidebarUpdateState.available ||
@@ -49,6 +50,11 @@ class SidebarUpdateController {
         markSparkleDownloadComplete(event.packageType);
       case SidebarUpdateEventType.installReady:
         markInstallReady(buildNumber: event.buildNumber);
+      case SidebarUpdateEventType.installFailed:
+        _stage = SidebarUpdateState.installFailed;
+        _progress = null;
+      case SidebarUpdateEventType.installerLaunched:
+        markRestarting();
       case SidebarUpdateEventType.failed:
         markDownloadFailed();
     }
@@ -61,7 +67,7 @@ class SidebarUpdateController {
     bool cacheReady = false,
     String? buildNumber,
   }) {
-    if (isBusy) return;
+    if (isBusy || _stage == SidebarUpdateState.installFailed) return;
     if (pendingInstall) {
       restorePendingInstall(buildNumber);
     } else if (cacheReady) {
@@ -88,7 +94,8 @@ class SidebarUpdateController {
   void applyServerUpdateAvailability(bool isAvailable,
       {String? latestBuildNumber}) {
     if (!isAvailable) {
-      if (_stage == SidebarUpdateState.available ||
+      if (_stage == SidebarUpdateState.installFailed ||
+          _stage == SidebarUpdateState.available ||
           _stage == SidebarUpdateState.downloaded) {
         _stage = null;
         _pendingBuildNumber = null;
@@ -98,7 +105,8 @@ class SidebarUpdateController {
     }
     final latest = BigInt.tryParse(latestBuildNumber ?? '');
     final pending = BigInt.tryParse(_pendingBuildNumber ?? '');
-    if (_stage == SidebarUpdateState.downloaded &&
+    if ((_stage == SidebarUpdateState.downloaded ||
+            _stage == SidebarUpdateState.installFailed) &&
         latest != null &&
         pending != null &&
         latest != pending) {

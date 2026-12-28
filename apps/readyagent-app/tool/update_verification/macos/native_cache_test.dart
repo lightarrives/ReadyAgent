@@ -110,6 +110,7 @@ void main() {
 
     if (rejectSignature) {
       final rejected = await waitFor('rejected');
+      expect(rejected['event'], 'failed: signature');
       stderr.writeln(
           'Native Sparkle rejected the invalid publisher signature: $rejected');
       expect(await installedBuild(), '100');

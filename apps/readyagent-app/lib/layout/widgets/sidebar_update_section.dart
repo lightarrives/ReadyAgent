@@ -6,6 +6,7 @@ import 'package:readyagent_client/services/app_update_service.dart';
 import 'package:readyagent_client/services/desktop_update_service.dart';
 import 'package:readyagent_ui/readyagent_ui.dart';
 
+import 'desktop_update_failure_dialog.dart';
 import 'forced_update_dialog.dart';
 import 'sidebar_update_controller.dart';
 import 'sidebar_update_event.dart';
@@ -31,6 +32,7 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   int _updateRevision = 0;
   StreamSubscription<Map<String, dynamic>>? _updateEventSub;
   bool _restartDialogVisible = false;
+  bool _failureDialogVisible = false;
 
   /// 强制升级：弹窗显示期间跟着侧栏的升级状态刷新。
   final _forcedStatus =
@@ -38,7 +40,8 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   bool _forcedDialogVisible = false;
   late final _installCommand = SidebarUpdateInstallCommand(
     controller: _update,
-    install: () => DesktopUpdateService.installPendingUpdate(restartWhenReady: true),
+    install: () =>
+        DesktopUpdateService.installPendingUpdate(restartWhenReady: true),
     onChanged: (change) {
       if (mounted) _updateState(change);
     },
@@ -74,7 +77,9 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final lastCheck = _lastAutomaticCheck;
     if (state == AppLifecycleState.resumed &&
-        (lastCheck == null || DateTime.now().difference(lastCheck) >= const Duration(minutes: 5))) {
+        (lastCheck == null ||
+            DateTime.now().difference(lastCheck) >=
+                const Duration(minutes: 5))) {
       unawaited(_restoreAndRefreshAppUpdateInfo());
     }
   }
@@ -93,6 +98,9 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
     final parsed = SidebarUpdateEvent.fromMap(event);
     if (parsed == null) return;
     _updateState(() => _update.accept(parsed));
+    if (parsed.type == SidebarUpdateEventType.installFailed) {
+      unawaited(_recoverInstall());
+    }
     if (parsed.type == SidebarUpdateEventType.installReady) {
       unawaited(_promptRestart());
     }
@@ -139,8 +147,7 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
           latestBuildNumber: info.latestBuildNumber,
         ),
       );
-      if ((PlatformUtils.isMacOS || PlatformUtils.isWindows) &&
-          info.isForced) {
+      if ((PlatformUtils.isMacOS || PlatformUtils.isWindows) && info.isForced) {
         unawaited(_showForcedUpdate(info));
       }
       // 自动下载只在 available 时触发；failed 状态不自动重试，避免
@@ -170,6 +177,9 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
 
   Future<void> _checkForUpdatesFromSidebar() async {
     switch (_update.primaryAction) {
+      case SidebarUpdateAction.recover:
+        await _recoverInstall();
+        return;
       case SidebarUpdateAction.none:
         return;
       case SidebarUpdateAction.prepare:
@@ -242,10 +252,51 @@ class _SidebarUpdateSectionState extends State<SidebarUpdateSection>
     }
   }
 
+  Future<void> _recoverInstall() async {
+    final failure = DesktopUpdateService.lastFailure;
+    if (failure == null || _failureDialogVisible || !mounted) return;
+    _failureDialogVisible = true;
+    final UpdateRecovery? choice;
+    try {
+      choice = await showDialog<UpdateRecovery>(
+        context: context,
+        builder: (_) => DesktopUpdateFailureDialog(failure: failure),
+      );
+    } finally {
+      _failureDialogVisible = false;
+    }
+    if (!mounted ||
+        choice == null ||
+        _update.primaryAction != SidebarUpdateAction.recover) {
+      return;
+    }
+    if (choice == UpdateRecovery.retry) {
+      _updateState(() => _update.markDownloadComplete());
+      await _executeInstall();
+      return;
+    }
+    _updateState(() => _update.markDownloadStarted(_update.pendingBuildNumber));
+    final result = await DesktopUpdateService.redownload();
+    if (!mounted) return;
+    if (result == DesktopUpdateCheckResult.downloaded) {
+      BotToast.showText(text: '完整包已下载，请点击安装并重启');
+    } else if (result == DesktopUpdateCheckResult.upToDate) {
+      BotToast.showText(text: '当前没有可用更新');
+    } else if (result != DesktopUpdateCheckResult.failed) {
+      _updateState(() => _update.accept(
+          const SidebarUpdateEvent(SidebarUpdateEventType.installFailed)));
+      BotToast.showText(text: '更新组件暂不可用或仍在运行，请稍后重试');
+    }
+  }
+
   Future<void> _executeInstall() async {
     final restarting = _update.primaryAction == SidebarUpdateAction.restart;
     final result = await _installCommand.execute();
-    if (!mounted || result != UpdateInstallResult.failed) return;
+    if (!mounted ||
+        result != UpdateInstallResult.failed ||
+        DesktopUpdateService.lastFailure != null) {
+      return;
+    }
     BotToast.showText(text: restarting ? '重启失败，请稍后重试' : '安装失败，请稍后重试');
   }
 

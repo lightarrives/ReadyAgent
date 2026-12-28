@@ -7,6 +7,8 @@ enum SidebarUpdateEventType {
   sparkleDownloadStarted,
   sparkleDownloadComplete,
   installReady,
+  installFailed,
+  installerLaunched,
   failed,
 }
 
@@ -37,6 +39,8 @@ class SidebarUpdateEvent {
       'sparkleDownloadComplete' =>
         SidebarUpdateEventType.sparkleDownloadComplete,
       'installReady' => SidebarUpdateEventType.installReady,
+      'installFailed' => SidebarUpdateEventType.installFailed,
+      'installerLaunched' => SidebarUpdateEventType.installerLaunched,
       'failed' || 'cancelled' || 'notFound' => SidebarUpdateEventType.failed,
       _ => null,
     };

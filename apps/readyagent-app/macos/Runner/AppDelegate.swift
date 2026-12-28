@@ -4,6 +4,8 @@ import Sparkle
 
 final class PendingUpdateInstaller {
   private var handler: (() -> Void)?
+  var onTerminationDelayed: (() -> Void)?
+  private var reminder: DispatchWorkItem?
   private(set) var pendingVersionString: String?
 
   var hasPendingInstall: Bool {
@@ -11,6 +13,7 @@ final class PendingUpdateInstaller {
   }
 
   func prepare(_ handler: @escaping () -> Void, versionString: String? = nil, restartWhenReady: Bool = false) {
+    reminder?.cancel()
     self.handler = handler
     self.pendingVersionString = versionString
     if restartWhenReady { scheduleInstall() }
@@ -23,11 +26,20 @@ final class PendingUpdateInstaller {
     }
     // Sparkle permits retrying this handler when the app cancels termination.
     // Do not lose the install action before installation actually succeeds.
+    // If termination is cancelled (e.g. unsaved work), keep the action
+    // available. Never force quit or retry without the user's consent.
+    reminder?.cancel()
+    if let onTerminationDelayed {
+      let item = DispatchWorkItem(block: onTerminationDelayed)
+      reminder = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: item)
+    }
     handler()
     return true
   }
 
   func clear() {
+    reminder?.cancel()
     handler = nil
     pendingVersionString = nil
   }
@@ -144,6 +156,80 @@ final class SilentUserDriver: NSObject, SPUUserDriver {
     acknowledgement()
   }
   func dismissUpdateInstallation() {}
+}
+
+// Only send stable categories and numeric codes to Flutter. NSError.userInfo
+// and localized descriptions can contain private file paths and feed tokens.
+enum UpdateDiagnostics {
+  static func preflight(app: URL = Bundle.main.bundleURL,
+                        archiveBytes: Int64) -> [String: Any]? {
+    let app = app.resolvingSymlinksInPath()
+    let parent = app.deletingLastPathComponent()
+    let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    let volume = try? parent.resourceValues(forKeys: [.volumeIsReadOnlyKey])
+    if volume?.volumeIsReadOnly == true || app.pathComponents.contains("AppTranslocation")
+        || app.path.hasPrefix(temp.path + "/") || app.path.hasPrefix("/private/tmp/") {
+      return ["reason": "location"]
+    }
+    let fm = FileManager.default
+    if !fm.isWritableFile(atPath: temp.path) { return ["reason": "tempPermission"] }
+    // Sparkle can request elevation for a system-wide install.
+    if !fm.isWritableFile(atPath: parent.path) && parent.path != "/Applications" {
+      return ["reason": "permission"]
+    }
+    // Estimate staging space for the second copy and extraction, per volume.
+    let sameVolume = (try? parent.resourceValues(forKeys: [.volumeURLKey]).volume)
+      == (try? temp.resourceValues(forKeys: [.volumeURLKey]).volume)
+    for (dir, factor) in [(parent, sameVolume ? 3 : 2), (temp, 1)] {
+      if let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+          .volumeAvailableCapacityForImportantUsage,
+         archiveBytes <= Int64.max / Int64(factor), archiveBytes > free / Int64(factor) {
+        return ["reason": "space", "availableBytes": free,
+                "requiredBytes": archiveBytes * Int64(factor)]
+      }
+    }
+    return nil
+  }
+
+  static func failure(_ error: Error) -> [String: Any] {
+    var current: NSError? = error as NSError
+    var codes: [Int] = []
+    var reason = "install"
+    while let e = current, codes.count < 8 {
+      codes.append(e.code)
+      if e.domain == SUSparkleErrorDomain {
+        switch e.code {
+        case 1003, 1005: reason = "location"
+        case 1000, 1002, 1004: reason = "feed"
+        case 2000: reason = "tempPermission"
+        case 2001: reason = "transfer"
+        case 3000: reason = "extract"
+        case 3001, 3002: reason = "signature"
+        case 4004: reason = "relaunch"
+        case 4006, 4009: reason = "version"
+        case 4001, 4007, 4008: reason = "authorization"
+        case 4012: reason = "permission"
+        default: break
+        }
+      } else if e.domain == NSPOSIXErrorDomain {
+        switch Int32(truncatingIfNeeded: e.code) {
+        case ENOSPC: reason = "space"
+        case EACCES, EPERM: reason = "permission"
+        case EROFS: reason = "location"
+        default: break
+        }
+      } else if e.domain == NSCocoaErrorDomain {
+        switch e.code {
+        case NSFileWriteOutOfSpaceError: reason = "space"
+        case NSFileWriteNoPermissionError: reason = "permission"
+        case NSFileWriteVolumeReadOnlyError: reason = "location"
+        default: break
+        }
+      }
+      current = e.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return ["event": "failed", "reason": reason, "codes": codes]
+  }
 }
 
 @main
@@ -302,6 +388,9 @@ class AppDelegate: FlutterAppDelegate, SPUUpdaterDelegate {
   ) -> Bool {
     if updateCheckIntent.finishCycle() {
       NSLog("[Update] source=sparkle willInstallUpdateOnQuit: storing pending install handler")
+      pendingUpdateInstaller.onTerminationDelayed = { [weak self] in
+        self?.pushUpdateEvent(["event": "failed", "reason": "termination"])
+      }
       pendingUpdateInstaller.prepare(immediateInstallHandler, versionString: item.versionString,
                                      restartWhenReady: restartAfterPreparation)
       NSLog("[Update] source=sparkle willInstallUpdateOnQuit: handler set")
@@ -324,7 +413,7 @@ class AppDelegate: FlutterAppDelegate, SPUUpdaterDelegate {
   func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
     NSLog("[Update] source=sparkle updaterDidNotFindUpdate domain=\((error as NSError).domain) code=\((error as NSError).code)")
     updateCheckIntent.finishCycle()
-    pushUpdateEvent(["event": "notFound"])
+    pushUpdateEvent(["event": "notFound", "codes": [(error as NSError).code]])
   }
 
   func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
@@ -337,7 +426,8 @@ class AppDelegate: FlutterAppDelegate, SPUUpdaterDelegate {
     }
     updateCheckIntent.finishCycle()
     pendingUpdateInstaller.clear()
-    pushUpdateEvent(["event": "failed"])
+    restartAfterPreparation = false
+    pushUpdateEvent(UpdateDiagnostics.failure(error))
   }
 
   func userDidCancelDownload(_ updater: SPUUpdater) {

@@ -170,6 +170,11 @@ class MainFlutterWindow: NSWindow {
       case "installUpdateInBackground":
         let args = call.arguments as? [String: Any]
         let feedURL = args?["feedUrl"] as? String
+        let bytes = (args?["archiveBytes"] as? NSNumber)?.int64Value ?? 0
+        if let problem = UpdateDiagnostics.preflight(archiveBytes: bytes) {
+          result(FlutterError(code: "update_preflight", message: nil, details: problem))
+          return
+        }
         let launched = (NSApplication.shared.delegate as? AppDelegate)?.installUpdateInBackgroundFromFlutter(
           feedURLString: feedURL, restartWhenReady: args?["restartWhenReady"] as? Bool ?? false) ?? false
         result(launched)

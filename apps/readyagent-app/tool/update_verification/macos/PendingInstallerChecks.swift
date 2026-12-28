@@ -3,6 +3,15 @@ import Foundation
 @main
 struct PendingInstallerChecks {
     static func main() {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("Test.app")
+        precondition(UpdateDiagnostics.preflight(app: temp, archiveBytes: 1024)?["reason"] as? String == "location")
+        let full = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        let wrapped = NSError(domain: "SUSparkleErrorDomain", code: 4005,
+                              userInfo: [NSUnderlyingErrorKey: full, NSLocalizedDescriptionKey: "private"])
+        let result = UpdateDiagnostics.failure(wrapped)
+        precondition(result["reason"] as? String == "space")
+        precondition(result["codes"] as? [Int] == [4005, Int(ENOSPC)])
+        precondition(!String(describing: result).contains("private"))
         let installer = PendingUpdateInstaller()
         var calls = 0
         var scheduled: (() -> Void)?

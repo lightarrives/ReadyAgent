@@ -95,13 +95,17 @@ class ForcedUpdateDialog extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                      stage == SidebarUpdateState.downloading && progress != null
+                      stage == SidebarUpdateState.downloading &&
+                              progress != null
                           ? '${stage!.title} ${(progress * 100).round()}%'
                           : stage!.title,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                           fontSize: 12, color: colors.onSurfaceVariant)),
-                ] else if (ready)
+                ] else if (stage == SidebarUpdateState.installFailed)
+                  FilledButton(
+                      onPressed: onDownload, child: const Text('查看失败原因和重试'))
+                else if (ready)
                   FilledButton(
                       onPressed: onInstall,
                       child: Text(stage == SidebarUpdateState.readyToRestart

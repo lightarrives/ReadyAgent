@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +9,7 @@ import 'package:readyagent_ui/utils/platform_utils.dart';
 import 'app_update_service.dart';
 import 'package:readyagent_client/config/app_config.dart';
 import 'desktop_update_cache.dart';
+import 'desktop_update_failure.dart';
 
 enum DesktopUpdateCheckResult {
   unavailable,
@@ -71,6 +75,15 @@ class DesktopUpdateCoordinator {
   Future<DesktopUpdateCheckResult>? _checkOperation;
   Future<bool>? _installOperation;
   int _nativeRevision = 0;
+  CachedDesktopUpdate? _target;
+  String _stage = '启动安装器';
+  DesktopUpdateFailure? lastFailure;
+
+  void _fail(DesktopUpdateFailure failure) {
+    lastFailure = failure;
+    _log('update failed stage=${failure.stage} code=${failure.code}');
+    _updateEventsController.add({'event': 'installFailed', 'failure': failure});
+  }
 
   var _cache = DesktopUpdateCache.local();
   Future<AppUpdateInfo?> Function() _fetchInfo =
@@ -96,11 +109,14 @@ class DesktopUpdateCoordinator {
     _checkOperation = null;
     _installOperation = null;
     _nativeRevision = 0;
+    _target = null;
+    lastFailure = null;
     _lastLoggedProgressBucket = -1;
     _lastLoggedState = null;
   }
 
-  final MethodChannel _channel = MethodChannel('com.lightarrives.readyagent/update');
+  final MethodChannel _channel =
+      MethodChannel('com.lightarrives.readyagent/update');
 
   final StreamController<Map<String, dynamic>> _updateEventsController =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -116,9 +132,25 @@ class DesktopUpdateCoordinator {
       if (call.method == 'updateEvent') {
         final args = Map<String, dynamic>.from(call.arguments as Map);
         final revision = ++_nativeRevision;
-        _log('native event: $args');
-        if (const {'failed', 'cancelled', 'notFound', 'installerLaunched'}
-            .contains(args['event'])) {
+        final event = args['event'];
+        if (event == 'windowsUpdateFound') {
+          _stage = 'Windows 读取并校验本地安装包';
+          return;
+        }
+        if (event == 'sparkleDownloadStarted') _stage = '读取本地安装包';
+        if (event == 'installPreparing') _stage = '校验并解压安装包';
+        if (event == 'installReady') _stage = '安装并重启';
+        if (event == 'failed' || event == 'notFound') {
+          _fail(DesktopUpdateFailure.native(args, _stage, _target));
+          return;
+        }
+        if (event == 'installerLaunched') {
+          _stage = '启动系统安装程序';
+          _updateEventsController.add(args);
+          return;
+        }
+        if (event == 'cancelled') {
+          if (lastFailure != null) return;
           CachedDesktopUpdate? cached;
           try {
             cached = await _restoreCache();
@@ -128,9 +160,6 @@ class DesktopUpdateCoordinator {
           if (revision != _nativeRevision) return;
           if (cached != null) {
             _notifyReady(cached);
-            if (args['event'] == 'failed') {
-              _log('native install failed; cached package retained');
-            }
             return;
           }
         }
@@ -163,9 +192,10 @@ class DesktopUpdateCoordinator {
       _preparation ??=
           _prepareCache(feedUrl).whenComplete(() => _preparation = null);
 
-  Future<CachedDesktopUpdate?> _prepareCache(String? feedUrl) async {
+  Future<CachedDesktopUpdate?> _prepareCache(String? feedUrl,
+      {bool forceFull = false}) async {
     _log('cache preparation started; cache_package=selecting');
-    final cached = await _restoreCache();
+    final cached = forceFull ? null : await _restoreCache();
     if (cached != null) {
       _log('cache restored; cache_package=${cached.packageType} '
           'version=${cached.version} build=${cached.buildNumber} '
@@ -215,9 +245,12 @@ class DesktopUpdateCoordinator {
     });
     try {
       final downloaded = await _cache.download(
-          updateInfo, Uri.parse(AppConfig.communityEdition && updateInfo.appcastUrl.isNotEmpty
-              ? updateInfo.appcastUrl
-              : feedUrl ?? AppUpdateService.appcastUrl()),
+          updateInfo,
+          Uri.parse(
+              AppConfig.communityEdition && updateInfo.appcastUrl.isNotEmpty
+                  ? updateInfo.appcastUrl
+                  : feedUrl ?? AppUpdateService.appcastUrl()),
+          forceFull: forceFull,
           onProgress: (received, total, {required packageType}) {
         _updateEventsController.add({
           'event': 'downloadProgress',
@@ -241,8 +274,7 @@ class DesktopUpdateCoordinator {
     } catch (error) {
       _log('cache download failed; cache_package=selected '
           'type=${error.runtimeType}');
-      _updateEventsController
-          .add({'event': 'failed', 'message': error.toString()});
+      if (!forceFull) _updateEventsController.add({'event': 'failed'});
       rethrow;
     }
   }
@@ -301,43 +333,128 @@ class DesktopUpdateCoordinator {
       _installOperation ??= _install(prepare: true, feedUrl: feedUrl)
           .whenComplete(() => _installOperation = null);
 
-  Future<bool> _install({required bool prepare, String? feedUrl, bool restartWhenReady = false}) async {
+  Future<bool> _install(
+      {required bool prepare,
+      String? feedUrl,
+      bool restartWhenReady = false}) async {
     if (!_updatesEnabled || !PlatformUtils.isDesktop) return false;
+    lastFailure = null;
+    _stage = '启动安装器';
+    _nativeRevision++;
     try {
       final native = await _nativeState();
+      bool started;
       if (native.pendingInstall) {
-        return await _channel.invokeMethod<bool>('installPendingUpdate') ??
-            false;
+        _stage = '安装并重启';
+        started =
+            await _channel.invokeMethod<bool>('installPendingUpdate') ?? false;
+      } else {
+        if (native.nativeSessionActive) return true;
+        if (prepare && await _ensureCached(feedUrl) == null) return false;
+        _stage = '读取本地安装包';
+        _target = await _restoreCache();
+        final cached = _target;
+        if (cached == null) {
+          _fail(DesktopUpdateFailure(stage: _stage, reason: 'cache'));
+          return false;
+        }
+        final url = await _cache.installationFeed(cached);
+        _stage = _cache.platform == 'windows' ? 'Windows 检查本地更新清单' : '启动安装器';
+        started =
+            await _channel.invokeMethod<bool>('installUpdateInBackground', {
+                  'feedUrl': url.toString(),
+                  'archiveBytes': cached.size,
+                  if (restartWhenReady) 'restartWhenReady': true,
+                }) ??
+                false;
       }
-      if (native.nativeSessionActive) return true;
-      if (prepare && await _ensureCached(feedUrl) == null) return false;
-      return await _installCachedUpdate(restartWhenReady);
+      if (!started && lastFailure == null) {
+        _fail(DesktopUpdateFailure(
+            stage: _stage, reason: 'bridge', target: _target));
+      }
+      return started;
     } catch (error) {
-      _log('install failed; type=${error.runtimeType}');
+      if (error is PlatformException &&
+          error.code == 'update_preflight' &&
+          error.details is Map) {
+        _fail(DesktopUpdateFailure.native(error.details, '安装前检查', _target));
+      } else {
+        _fail(_classify(error, 'bridge'));
+      }
       return false;
     }
   }
 
-  /// Installs the package that has already been durably cached. This path must
-  /// not call [_ensureCached], because that method is allowed to download a
-  /// newer server release and would turn an install click back into a download.
-  Future<bool> _installCachedUpdate(bool restartWhenReady) async {
-    final cached = await _restoreCache();
-    if (cached == null) {
-      _log('install requested but no cached update exists');
-      return false;
-    }
-    _log('install cached update; build=${cached.buildNumber}');
-    final feedUrl = (await _cache.installationFeed(cached)).toString();
-    return await _channel.invokeMethod<bool>('installUpdateInBackground', {
-          'feedUrl': feedUrl,
-          if (restartWhenReady) 'restartWhenReady': true,
-        }) ??
-        false;
+  DesktopUpdateFailure _classify(Object error, String fallback) {
+    final cause = error is DioException ? error.error : error;
+    final code = cause is FileSystemException ? cause.osError?.errorCode : null;
+    final reason = switch (code) {
+      28 when !Platform.isWindows => 'space',
+      112 || 39 when Platform.isWindows => 'space',
+      1 || 13 when !Platform.isWindows => 'permission',
+      5 when Platform.isWindows => 'permission',
+      _ when cause is FormatException && cause.message.contains('SHA-256') =>
+        'signature',
+      _ when cause is FormatException => 'feed',
+      _ when cause is SocketException && fallback == 'bridge' => 'transfer',
+      _ => fallback,
+    };
+    return DesktopUpdateFailure(
+        stage: _stage,
+        reason: reason,
+        target: _target,
+        codes: [
+          if (code != null) code,
+          if (error is DioException && error.response != null)
+            error.response!.statusCode ?? 0
+        ]);
   }
 
-  Future<bool> installPendingUpdate({bool restartWhenReady = false}) => _installOperation ??=
-      _install(prepare: false, restartWhenReady: restartWhenReady).whenComplete(() => _installOperation = null);
+  /// Explicit recovery must fetch a current feed and full package. Never
+  /// silently fall back to the same cached bytes on a network failure.
+  Future<DesktopUpdateCheckResult> redownload() {
+    // An in-flight normal check may reuse the very package we need to replace.
+    if (_checkOperation != null) {
+      return Future.value(DesktopUpdateCheckResult.installing);
+    }
+    return _checkOperation =
+        _redownload().whenComplete(() => _checkOperation = null);
+  }
+
+  Future<DesktopUpdateCheckResult> _redownload() async {
+    if (!_updatesEnabled || !PlatformUtils.isDesktop) {
+      return DesktopUpdateCheckResult.unavailable;
+    }
+    final state = await _nativeState();
+    if (_installOperation != null ||
+        state.nativeSessionActive ||
+        state.pendingInstall ||
+        _preparation != null) {
+      return DesktopUpdateCheckResult.installing;
+    }
+    _stage = '重新下载完整安装包';
+    _nativeRevision++;
+    lastFailure = null;
+    try {
+      _preparation = _prepareCache(null, forceFull: true);
+      final updated = await _preparation;
+      if (updated == null) {
+        _updateEventsController.add({'event': 'notFound'});
+        return DesktopUpdateCheckResult.upToDate;
+      }
+      return DesktopUpdateCheckResult.downloaded;
+    } catch (error) {
+      _fail(_classify(error, 'download'));
+      return DesktopUpdateCheckResult.failed;
+    } finally {
+      _preparation = null;
+    }
+  }
+
+  Future<bool> installPendingUpdate({bool restartWhenReady = false}) =>
+      _installOperation ??=
+          _install(prepare: false, restartWhenReady: restartWhenReady)
+              .whenComplete(() => _installOperation = null);
 
   Future<DesktopUpdateState> _nativeState() async {
     try {
@@ -431,6 +548,9 @@ class DesktopUpdateService {
       _coordinator.installUpdateInBackground(feedUrl: feedUrl);
   static Future<bool> installPendingUpdate({bool restartWhenReady = false}) =>
       _coordinator.installPendingUpdate(restartWhenReady: restartWhenReady);
+  static DesktopUpdateFailure? get lastFailure => _coordinator.lastFailure;
+  static Future<DesktopUpdateCheckResult> redownload() =>
+      _coordinator.redownload();
   static Future<DesktopUpdateState> getUpdateState() =>
       _coordinator.getUpdateState();
   static Future<String?> updateFeedUrl() => _coordinator.updateFeedUrl();

@@ -11,6 +11,7 @@ enum SidebarUpdateState {
     description: '完成后将自动重启',
     isBusy: true,
   ),
+  installFailed(title: '更新未完成', description: '查看原因和重试'),
   failed(title: '下载失败', description: '点击重试');
 
   const SidebarUpdateState({
@@ -24,4 +25,4 @@ enum SidebarUpdateState {
   final bool isBusy;
 }
 
-enum SidebarUpdateAction { none, download, prepare, restart }
+enum SidebarUpdateAction { none, download, prepare, restart, recover }

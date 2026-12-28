@@ -196,13 +196,15 @@ class DesktopUpdateCache {
   }
 
   Future<CachedDesktopUpdate> download(AppUpdateInfo info, Uri feedUrl,
-      {DesktopDownloadProgressCallback? onProgress}) {
-    return _download ??= _downloadUpdate(info, feedUrl, onProgress: onProgress)
+      {bool forceFull = false, DesktopDownloadProgressCallback? onProgress}) {
+    return _download ??= _downloadUpdate(info, feedUrl,
+            forceFull: forceFull, onProgress: onProgress)
         .whenComplete(() => _download = null);
   }
 
   Future<CachedDesktopUpdate> _downloadUpdate(AppUpdateInfo info, Uri feedUrl,
-      {DesktopDownloadProgressCallback? onProgress}) async {
+      {bool forceFull = false,
+      DesktopDownloadProgressCallback? onProgress}) async {
     final requestedBuild = BigInt.tryParse(info.latestBuildNumber);
     if (requestedBuild == null || requestedBuild <= BigInt.zero) {
       throw const FormatException('更新描述缺少有效构建号');
@@ -210,7 +212,9 @@ class DesktopUpdateCache {
     // 只复用"正是服务端要装的那一版"的缓存:构建号更高的缓存同样不算数,它多半
     // 是已被取代或下线的包(2026-09-16)。
     final existing = await restore(latestBuild: info.latestBuildNumber);
-    if (existing != null && existing.buildNumber == info.latestBuildNumber) {
+    if (!forceFull &&
+        existing != null &&
+        existing.buildNumber == info.latestBuildNumber) {
       return existing;
     }
     if (!{'macos', 'windows'}.contains(platform) ||
@@ -218,8 +222,10 @@ class DesktopUpdateCache {
       throw const FormatException('桌面更新地址必须使用 HTTPS');
     }
     // Community discovery already checked this exact per-architecture feed.
-    final xml = info.appcastXml ?? (await _dio.get<String>(feedUrl.toString(),
-        options: Options(responseType: ResponseType.plain))).data;
+    final xml = info.appcastXml ??
+        (await _dio.get<String>(feedUrl.toString(),
+                options: Options(responseType: ResponseType.plain)))
+            .data;
     final appcast = XmlDocument.parse(xml ?? '');
     final channel = appcast.rootElement.getElement('channel');
     final items = channel?.findElements('item').toList() ?? [];
@@ -265,11 +271,16 @@ class DesktopUpdateCache {
     }
     // Keep Sparkle's signed delta descriptors. Cache the matching delta first;
     // a download failure falls back to the full package in this same release.
+    if (forceFull) {
+      // Do not let Sparkle select the same broken delta over the network.
+      selected.children
+          .removeWhere((e) => e is XmlElement && e.name.local == 'deltas');
+    }
     final root = await _directory();
     final folder = Directory.fromUri(root.uri.resolve('${const Uuid().v4()}/'));
     await folder.create(recursive: true);
     final candidates = <({XmlElement enclosure, String type})>[
-      if (delta != null) (enclosure: delta, type: 'delta'),
+      if (!forceFull && delta != null) (enclosure: delta, type: 'delta'),
       (enclosure: enclosure, type: 'full'),
     ];
     Object? lastError;
@@ -291,7 +302,8 @@ class DesktopUpdateCache {
         // Treat malformed Delta metadata like a missing signature so the full
         // package remains available. Native Sparkle verifies authenticity.
       }
-      if (!_isAllowedUpdateUri(url) ||
+      if (url == null ||
+          !_isAllowedUpdateUri(url) ||
           length == null ||
           length < 0 ||
           !signatureValid) {
@@ -328,6 +340,15 @@ class DesktopUpdateCache {
         activeEnclosure.setAttribute('length', actualSize.toString());
         final completedAppcast = appcast.toXmlString();
         final digest = (await sha256.bind(partial.openRead()).first).toString();
+        // A CDN path includes the publisher's digest. Detect corrupt bytes
+        // before caching them, in addition to the native signature check.
+        if (url.toString().startsWith(AppUpdateService.mirror) &&
+            url.pathSegments.length >= 2 &&
+            RegExp(r'^[a-f0-9]{64}$')
+                .hasMatch(url.pathSegments[url.pathSegments.length - 2]) &&
+            url.pathSegments[url.pathSegments.length - 2] != digest) {
+          throw const FormatException('更新包 SHA-256 不匹配');
+        }
         await partial.rename(selectedUpdate.archive.path);
         final manifest = File.fromUri(folder.uri.resolve('manifest.json.part'));
         await manifest.writeAsString(
@@ -371,6 +392,7 @@ class DesktopUpdateCache {
             'error_type=${error.runtimeType} '
             'status=${error is DioException ? error.response?.statusCode ?? 0 : 0}');
         if (candidate.type == 'full') {
+          if (await folder.exists()) await folder.delete(recursive: true);
           Error.throwWithStackTrace(error, stackTrace);
         }
       }

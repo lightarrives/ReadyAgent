@@ -106,6 +106,110 @@ void main() {
         await directory.delete(recursive: true);
       });
 
+      test('failure and notFound survive the existing cache and dismissal',
+          () async {
+        final instance = cache();
+        final old = await instance.download(info, feedUrl);
+        final coordinator = DesktopUpdateCoordinator(cache: instance);
+        const channel = MethodChannel('com.lightarrives.readyagent/update');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getUpdateState') return {'pendingInstall': false};
+          expect(call.arguments['archiveBytes'], old.size);
+          expect(call.arguments['restartWhenReady'], isTrue);
+          return true;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        coordinator.registerUpdateEventHandler();
+        final events = <Map<String, dynamic>>[];
+        final sub = coordinator.updateEvents.listen(events.add);
+        addTearDown(sub.cancel);
+        for (final event in ['failed', 'notFound']) {
+          events.clear();
+          expect(await coordinator.installPendingUpdate(restartWhenReady: true),
+              isTrue);
+          for (final kind in [event, 'cancelled']) {
+            await messenger.handlePlatformMessage(
+                channel.name,
+                const StandardMethodCodec()
+                    .encodeMethodCall(MethodCall('updateEvent', {
+                  'event': kind,
+                  'reason': 'signature',
+                  'codes': [4005, 3002],
+                  'message': 'private-path'
+                })),
+                (_) {});
+          }
+          await Future<void>.delayed(Duration.zero);
+          expect(events.single['event'], 'installFailed');
+          expect(coordinator.lastFailure!.reason,
+              event == 'failed' ? 'signature' : 'version');
+          expect(coordinator.lastFailure!.target!.buildNumber, '110');
+          expect(coordinator.lastFailure!.codes, [4005, 3002]);
+          expect(await old.archive.exists(), isTrue);
+        }
+      });
+
+      test(
+          'preflight error keeps a specific reason without leaking native messages',
+          () async {
+        final instance = cache();
+        await instance.download(info, feedUrl);
+        final coordinator = DesktopUpdateCoordinator(cache: instance);
+        const channel = MethodChannel('com.lightarrives.readyagent/update');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getUpdateState') return {'pendingInstall': false};
+          throw PlatformException(
+              code: 'update_preflight',
+              message: 'secret-path',
+              details: {
+                'reason': 'space',
+                'availableBytes': 1048576,
+                'requiredBytes': 3145728,
+                'url': 'secret-token'
+              });
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final event = coordinator.updateEvents.first;
+        expect(await coordinator.installPendingUpdate(), isFalse);
+        expect((await event)['event'], 'installFailed');
+        final failure = coordinator.lastFailure!;
+        expect(failure.message, contains('3 MiB'));
+        expect(failure.message, contains('1 MiB'));
+        expect(jsonEncode(await failure.report()), isNot(contains('secret')));
+      });
+
+      test('explicit re-download never reuses the old file or a matching delta',
+          () async {
+        final instance = cache();
+        final old = await instance.download(info, feedUrl);
+        final fresh = await instance.download(info, feedUrl, forceFull: true);
+        expect(fresh.packageType, 'full');
+        expect(fresh.archive.path, isNot(old.archive.path));
+        expect(await old.archive.exists(), isFalse);
+        expect(fresh.appcast, isNot(contains('sparkle:deltas')));
+        expect(adapter.requestedUris.last.path, '/package');
+        expect(adapter.requests, 2);
+      });
+
+      test(
+          'failed full retry reports failure and never claims stale cache is new',
+          () async {
+        final instance = cache();
+        final old = await instance.download(info, feedUrl);
+        final coordinator = DesktopUpdateCoordinator(
+            cache: instance,
+            fetchInfo: () async => throw const SocketException('offline'));
+        final event = coordinator.updateEvents.first;
+        expect(await coordinator.redownload(), DesktopUpdateCheckResult.failed);
+        expect((await event)['event'], 'installFailed');
+        expect(coordinator.lastFailure!.reason, 'download');
+        expect(await old.archive.exists(), isTrue);
+      });
+
       test(
           'check waits for preparation started by install and receives failure',
           () async {
@@ -212,6 +316,16 @@ void main() {
         final restored = await cache().restore();
         expect(restored, isNotNull);
         expect(restored!.archive.path, cached.archive.path);
+      });
+
+      test('domestic digest mismatch cannot replace a cached installer',
+          () async {
+        final instance = cache();
+        final old = await instance.download(info, feedUrl);
+        adapter.packageOrigin = '${AppUpdateService.mirror}v1.1/${'0' * 64}';
+        await expectLater(instance.download(info, feedUrl, forceFull: true),
+            throwsFormatException);
+        expect((await instance.restore())!.archive.path, old.archive.path);
       });
 
       test('concurrent requests share one completed package', () async {

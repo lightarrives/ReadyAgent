@@ -47,12 +47,12 @@ std::atomic<HWND> g_main_window{nullptr};
 constexpr UINT kUpdateEvent = WM_APP + 18;
 constexpr wchar_t kEventWindowClass[] = L"ReadyAgentUpdateEvents";
 
-enum class UpdateEvent : WPARAM { cancelled, failed, notFound, installerLaunched };
+enum class UpdateEvent : WPARAM { cancelled, failed, notFound, installerLaunched, found };
 
 // WinSparkle invokes callbacks on its worker threads. Only the platform thread
 // may deliver Flutter messages; post a small enum to a message-only window.
 void Emit(UpdateEvent event) {
-  g_update_in_progress = false;
+  if (event != UpdateEvent::found) g_update_in_progress = false;
   if (const HWND window = g_event_window.load()) {
     PostMessageW(window, kUpdateEvent, static_cast<WPARAM>(event), 0);
   }
@@ -61,8 +61,8 @@ void Emit(UpdateEvent event) {
 LRESULT CALLBACK UpdateWindowProc(HWND window, UINT message, WPARAM value,
                                  LPARAM param) {
   if (message == kUpdateEvent && g_channel) {
-    const char* events[] = {"cancelled", "failed", "notFound", "installerLaunched"};
-    if (value < 4) {
+    const char* events[] = {"cancelled", "failed", "notFound", "installerLaunched", "windowsUpdateFound"};
+    if (value < ARRAYSIZE(events)) {
       g_channel->InvokeMethod("updateEvent", std::make_unique<EncodableValue>(
           EncodableMap{{EncodableValue("event"), EncodableValue(events[value])}}));
     }
@@ -79,7 +79,10 @@ void Log(const char* msg) {
 }
 
 // WinSparkle 回调（均为 __cdecl 无参）：定位「有没有走到、判没判到更新、是否报错」。
-void __cdecl OnDidFindUpdate() { Log("[WinSparkle] didFindUpdate\n"); }
+void __cdecl OnDidFindUpdate() {
+  Emit(UpdateEvent::found);
+  Log("[WinSparkle] didFindUpdate\n");
+}
 void __cdecl OnDidNotFindUpdate() {
   Emit(UpdateEvent::notFound);
   Log("[WinSparkle] didNotFindUpdate (当前已是最新或版本不高于本地)\n");
@@ -88,7 +91,10 @@ void __cdecl OnUpdateError() {
   Emit(UpdateEvent::failed);
   Log("[WinSparkle] error (appcast 拉取/解析失败、网络或验签问题)\n");
 }
-void __cdecl OnUpdateDismissed() { Emit(UpdateEvent::cancelled); }
+void __cdecl OnUpdateDismissed() {
+  // The SDK also dismisses its window *after* reporting an error.
+  if (g_update_in_progress.exchange(false)) Emit(UpdateEvent::cancelled);
+}
 void __cdecl OnShutdownRequested() {
   if (const HWND window = g_main_window.load()) {
     PostMessageW(window, WM_CLOSE, 0, 0);
@@ -131,9 +137,7 @@ bool EnsureInitialized(const std::string& override_url) {
   win_sparkle_set_user_run_installer_callback(&OnRunInstaller);
   // Display version and app identity still come from Runner.rc VERSIONINFO.
   win_sparkle_init();
-  Log("[WinSparkle] init done, appcast=");
-  Log(g_appcast_url.c_str());
-  Log("\n");
+  Log("[WinSparkle] init done\n");
   g_initialized = true;
   return true;
 }
@@ -153,6 +157,60 @@ std::string ReadFeedUrlArg(const EncodableValue* args) {
   }
   const auto* value = std::get_if<std::string>(&it->second);
   return value ? *value : std::string();
+}
+
+// The signed Inno installer elevates for Program Files. Test staging access
+// in TEMP, not the unelevated process's write access to Program Files.
+EncodableMap CheckInstallLocation(const EncodableValue* args) {
+  wchar_t exe[32768], temp[MAX_PATH + 1];
+  const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+  const DWORD m = GetTempPathW(MAX_PATH + 1, temp);
+  auto problem = [](const char* reason, DWORD code = 0) {
+    EncodableMap result{{EncodableValue("reason"), EncodableValue(reason)}};
+    if (code) result[EncodableValue("codes")] =
+        EncodableValue(flutter::EncodableList{EncodableValue(static_cast<int64_t>(code))});
+    return result;
+  };
+  if (!n || n >= 32768) return problem("location");
+  if (!m || m > MAX_PATH) return problem("tempPermission");
+  if (_wcsnicmp(exe, temp, m) == 0) return problem("location");
+  const auto dir = std::wstring(exe).substr(0, std::wstring(exe).find_last_of(L"\\") + 1);
+  wchar_t volume[MAX_PATH + 1];
+  DWORD flags = 0;
+  if (GetVolumePathNameW(exe, volume, MAX_PATH + 1) &&
+      GetVolumeInformationW(volume, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) &&
+      (flags & FILE_READ_ONLY_VOLUME)) {
+    return problem("location");
+  }
+  int64_t size = 0;
+  if (const auto* map = args ? std::get_if<EncodableMap>(args) : nullptr) {
+    const auto it = map->find(EncodableValue("archiveBytes"));
+    if (it != map->end() &&
+        (std::holds_alternative<int32_t>(it->second) || std::holds_alternative<int64_t>(it->second))) {
+      size = it->second.LongValue();
+    }
+  }
+  // WinSparkle stages a second copy, and setup extracts into the app volume.
+  for (const auto& path : {dir, std::wstring(temp)}) {
+    ULARGE_INTEGER free_bytes{};
+    const int factor = dir.size() >= 2 && dir[1] == L':' && _wcsnicmp(exe, temp, 2) == 0
+                           ? 3 : (path == dir ? 2 : 1);
+    if (size > 0 && size <= INT64_MAX / factor &&
+        GetDiskFreeSpaceExW(path.c_str(), &free_bytes, nullptr, nullptr) &&
+        free_bytes.QuadPart < static_cast<ULONGLONG>(size * factor)) {
+      auto error = problem("space");
+      error[EncodableValue("availableBytes")] = EncodableValue(static_cast<int64_t>(free_bytes.QuadPart));
+      error[EncodableValue("requiredBytes")] = EncodableValue(size * factor);
+      return error;
+    }
+  }
+  wchar_t probe[MAX_PATH + 1];
+  if (!GetTempFileNameW(temp, L"RAU", 0, probe)) {
+    const DWORD code = GetLastError();
+    return problem(code == ERROR_DISK_FULL ? "space" : "tempPermission", code);
+  }
+  if (!DeleteFileW(probe)) return problem("tempPermission", GetLastError());
+  return {};
 }
 
 }  // namespace
@@ -209,6 +267,11 @@ void WinSparkleBridgeRegister(flutter::FlutterEngine* engine, HWND main_window) 
           win_sparkle_check_update_without_ui();
           result->Success(EncodableValue(true));
         } else if (method == "installUpdateInBackground") {
+          const auto problem = CheckInstallLocation(call.arguments());
+          if (!problem.empty()) {
+            result->Error("update_preflight", "", EncodableValue(problem));
+            return;
+          }
           if (!EnsureInitialized(feed_url)) {
             result->Success(EncodableValue(false));
             return;

@@ -6,6 +6,7 @@
 
 ```sh
 flutter test --no-pub test/desktop_update_cache_test.dart test/desktop_update_service_test.dart test/android_update_test.dart test/app_update_service_test.dart
+flutter test --no-pub test/desktop_update_failure_test.dart test/desktop_update_check_feedback_test.dart test/sidebar_update_controller_test.dart test/sidebar_update_flow_test.dart test/forced_update_dialog_test.dart
 flutter test --no-pub test/mobile_pages_ui_test.dart --plain-name '任务卡片尺寸与执行按钮居中'
 ```
 
@@ -30,6 +31,21 @@ EASYO_REJECT_SIGNATURE=1 flutter test --no-pub tool/update_verification/macos/na
 ```
 
 预期：Sparkle 返回签名错误，仍为 100，缓存保留。测试完成后关闭独立夹具应用，再清理本轮 `$EASYO_UPDATE_PROBE` 目录；不要对真实ReadyAgent执行退出或清理。
+
+### 复测左下角「安装并重启」
+
+每个用例使用独立目录。下面两个标记分别启用安装位置预检和就绪后立即安装。使用可写的用户缓存目录，避免系统临时目录触发位置拦截。
+
+```sh
+export EASYO_UPDATE_PROBE="$(mktemp -d "$HOME/Library/Caches/ra-upgrade.XXXXXX")"
+python3 tool/update_verification/macos/build_fixture.py
+touch "$EASYO_UPDATE_PROBE/check-location" "$EASYO_UPDATE_PROBE/one-click"
+flutter test --no-pub tool/update_verification/macos/native_cache_test.dart --reporter expanded
+```
+
+正常包应自动重启到 101。另建目录并在最后一行命令前加 `EASYO_REJECT_SIGNATURE=1`，应记录 `failed: signature` 并保留 100。将启用预检的 100 夹具放入只读磁盘映像运行时，`native-events.jsonl` 应记录 `preflight: location`。测试后退出夹具，卸载测试映像并清理本轮目录。
+
+Windows 真机用隔离测试账号复测正常升级、TEMP 不可写、磁盘空间不足、取消授权和损坏的更新包。确认安装前检查能给出原因，WinSparkle 仅返回通用错误时显示最后执行的阶段，关闭窗口后仍能从侧栏查看错误。检查「重新下载完整包」发起新的下载，导出的 JSON 不包含账号、令牌、本地路径或下载地址。用户主动取消安装后应能再次发起更新。
 
 ### macOS Delta 与两个完整包回退
 

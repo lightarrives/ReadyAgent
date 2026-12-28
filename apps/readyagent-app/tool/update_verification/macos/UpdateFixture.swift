@@ -36,6 +36,12 @@ final class UpdateFixture: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         window.makeKeyAndOrderFront(nil)
         write("started")
         guard Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "100" else { return }
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("check-location").path),
+           let problem = UpdateDiagnostics.preflight(archiveBytes: 1024) {
+            write("preflight: " + (problem["reason"] as? String ?? "unknown"))
+            NSApp.terminate(nil)
+            return
+        }
         updater = SPUUpdater(hostBundle: Bundle.main, applicationBundle: Bundle.main,
                              userDriver: SilentUserDriver(onExtractionStarted: {}, onExtractionProgress: { _ in }, onDownloadProgress: { _, _ in }), delegate: self)
         updater.automaticallyChecksForUpdates = false
@@ -63,7 +69,11 @@ final class UpdateFixture: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         write("ready")
         return true
     }
-    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) { write("failed: \(error)") }
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let diagnostic = UpdateDiagnostics.failure(error)
+        appendEvent(diagnostic)
+        write("failed: " + (diagnostic["reason"] as? String ?? "unknown"))
+    }
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) { write("notFound: \(error)") }
 }
 let app = NSApplication.shared

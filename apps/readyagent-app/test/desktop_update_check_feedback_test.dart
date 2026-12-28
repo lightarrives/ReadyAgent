@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:nexwork/layout/widgets/sidebar_profile_popover.dart';
+import 'package:nexwork/layout/widgets/sidebar_update_section.dart';
 import 'package:readyagent_client/pages/login/services/auth_api.dart';
 import 'package:readyagent_client/pages/settings/settings_page.dart';
 import 'package:readyagent_client/services/app_update_service.dart';
@@ -41,12 +42,20 @@ class _PendingCache extends DesktopUpdateCache {
   @override
   bool get isDownloading => progress != null && !downloadResult.isCompleted;
 
+  CachedDesktopUpdate? ready;
+  bool fullRequested = false;
   @override
-  Future<CachedDesktopUpdate?> restore({String latestBuild = ''}) async => null;
+  Future<CachedDesktopUpdate?> restore({String latestBuild = ''}) async =>
+      ready;
+
+  @override
+  Future<Uri> installationFeed(CachedDesktopUpdate update) async =>
+      Uri.parse('http://127.0.0.1:1234/appcast.xml');
 
   @override
   Future<CachedDesktopUpdate> download(AppUpdateInfo info, Uri feedUrl,
-      {DesktopDownloadProgressCallback? onProgress}) {
+      {bool forceFull = false, DesktopDownloadProgressCallback? onProgress}) {
+    fullRequested = forceFull;
     progress = onProgress;
     return downloadResult.future;
   }
@@ -76,6 +85,62 @@ void main() {
     await cache.close();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets(
+      'sidebar install failure opens diagnostics, dismiss and recover with full package',
+      (tester) async {
+    cache.ready = CachedDesktopUpdate(
+        directory: Directory.systemTemp,
+        buildNumber: '14100',
+        version: '1.4.1',
+        platform: 'macos',
+        size: 12345,
+        digest: 'test',
+        appcast: '');
+    await DesktopUpdateService.configureForTesting(
+        cache: cache, fetchInfo: () async => _available);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var installs = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getUpdateState') return {'pendingInstall': false};
+      expect(call.method, 'installUpdateInBackground');
+      installs++;
+      return true;
+    });
+    await tester.pumpWidget(MaterialApp(
+        builder: BotToastInit(),
+        home: const Scaffold(
+            body: SizedBox(width: 196, child: SidebarUpdateSection()))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装并重启'));
+    await tester.pump();
+    expect(installs, 1);
+    await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('updateEvent', {
+          'event': 'failed',
+          'reason': 'signature',
+          'codes': [4005, 3002]
+        })),
+        (_) {});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('UPDATE-SIGNATURE-4005-3002'), findsOneWidget);
+    expect(find.text('更新包已下载'), findsNothing);
+    await tester.tapAt(const Offset(740, 15));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看原因和重试'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新下载完整包'));
+    await tester.pump();
+    expect(cache.fullRequested, isTrue);
+    cache.downloadResult.complete(cache.ready);
+    await tester.pumpAndSettle();
+    expect(find.text('安装并重启'), findsOneWidget);
+    expect(installs, 1);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('about shows live progress while the check Future is pending',
