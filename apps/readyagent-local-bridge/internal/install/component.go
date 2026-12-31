@@ -332,7 +332,7 @@ func (m *Manager) runComponent(ctx context.Context, report *operation.Reporter, 
 		if err := m.placeZH(ctx, temporary.Name(), r); err != nil {
 			return nil, m.mapPlaceError(targetID, err)
 		}
-		return m.detectComponentInstalled(ctx, report, targetID)
+		return m.detectComponentInstalled(ctx, report, targetID, component.componentID)
 	}
 	storage, err := openDirectoryChain(m.homeDir, claudecode.StorageDirParts(), true, 0o700)
 	if err != nil {
@@ -346,7 +346,7 @@ func (m *Manager) runComponent(ctx context.Context, report *operation.Reporter, 
 		}
 		return nil, m.mapPlaceError(targetID, placeErr)
 	}
-	return m.detectComponentInstalled(ctx, report, targetID)
+	return m.detectComponentInstalled(ctx, report, targetID, component.componentID)
 }
 
 // placeHostBundle extracts the verified archive into a hidden staging folder
@@ -518,7 +518,7 @@ func (m *Manager) placeHostBundle(ctx context.Context, storage *os.File, compone
 }
 
 // detectComponentInstalled re-runs detection until the component is present.
-func (m *Manager) detectComponentInstalled(ctx context.Context, report *operation.Reporter, targetID string) (any, error) {
+func (m *Manager) detectComponentInstalled(ctx context.Context, report *operation.Reporter, targetID, componentID string) (any, error) {
 	report.Stage(StageDetecting, false)
 	var state detect.State
 	var err error
@@ -531,16 +531,20 @@ func (m *Manager) detectComponentInstalled(ctx context.Context, report *operatio
 			}
 		}
 		state, err = m.detect(ctx, targetID)
-		if err == nil && state.UIState == detect.UIStateInstalledUnmanaged && componentPresent(state) {
+		if err == nil && state.UIState == detect.UIStateInstalledUnmanaged && componentPresent(state, componentID) {
 			return Result{ToolState: state}, nil
 		}
 	}
-	return nil, operation.Fail(installCode(targetID, "DETECT_MISMATCH"), err)
+	detail := "安装后未检测到可用的 Claude Code 运行组件，请重新检测。"
+	if componentID == ClaudeZHComponent {
+		detail = "Claude 中文组件安装后仍缺失或版本不匹配，请重新检测并修复组件。"
+	}
+	return nil, operation.FailDetail(installCode(targetID, "DETECT_MISMATCH"), detail, err)
 }
 
-func componentPresent(state detect.State) bool {
+func componentPresent(state detect.State, componentID string) bool {
 	for _, component := range state.Components {
-		if component.ID == claudecode.ComponentID || component.ID == ClaudeZHComponent {
+		if component.ID == componentID {
 			return component.State == claudecode.StatePresent
 		}
 	}

@@ -5,10 +5,96 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexwork/pages/local_coding_tools/local_coding_failure_dialog.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:readyagent_client/pages/local_coding_tools/models/local_coding_models.dart';
 import 'package:readyagent_client/pages/local_coding_tools/services/local_coding_trace.dart';
 import 'package:readyagent_ui/themes/app_theme.dart';
 
 void main() {
+  test(
+      'diagnostics save only the displayed attempt and safe installation fields',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    PackageInfo.setMockInitialValues(
+        appName: 'ReadyAgent',
+        packageName: 'test',
+        version: '1.0.28',
+        buildNumber: '12801',
+        buildSignature: '');
+    final dir = await Directory.systemTemp.createTemp('installation-report-');
+    addTearDown(() => dir.delete(recursive: true));
+    final destination = File.fromUri(dir.uri.resolve('export.json'));
+    const target = LocalCodingTarget.claudeDesktop;
+    const code = 'LCT-CLAUDE_DESKTOP-INSTALL-UPGRADE_FAILED';
+    const detail = '预期版本 19.9903.1，实际检测到 1.0.0，请检查是否存在多个版本。';
+    const tool = LocalCodingToolState(
+        target: target,
+        generation: 1,
+        uiState: LocalCodingToolUiState.installedUnmanaged,
+        installedVersion: '1.0.0',
+        installationId: 'private-id',
+        verificationLevel: 'l0',
+        nextActions: [],
+        components: [
+          LocalCodingComponent(
+              id: LocalCodingComponent.claudeZhOffline,
+              state: LocalCodingComponentState.missing,
+              version: '19.56994.1')
+        ]);
+    Future<List<int>> report(String message) =>
+        LocalCodingTrace.exportDiagnostics(
+            LocalCodingDiagnostics(
+                target: target,
+                bridgeVersion: '0.3.0-dev',
+                suggestions: ['private-note'],
+                stage: 'detecting',
+                kind: 'install',
+                errorCode: code,
+                occurredAt: '2025-01-01T00:00:18Z',
+                errorDetail: message),
+            tool,
+            testDirectory: dir);
+    Future<void> archive(int index, String toolId, String time) =>
+        File.fromUri(dir.uri.resolve('bridge-100-$index.json'))
+            .writeAsString(jsonEncode({
+              'target': toolId,
+              'kind': 'install',
+              'stage': 'detecting',
+              'code': code,
+              'time': time,
+              'raw': 'private-raw',
+              'stack': ['install.go:$index']
+            }))
+            .then((_) {});
+    await archive(1, target.id, '2025-01-01T00:00:18.800Z');
+    await archive(
+        2, LocalCodingTarget.codexDesktop.id, '2025-01-01T00:00:18.800Z');
+    await archive(3, target.id, '2025-01-01T00:00:17Z');
+    expect(
+        await LocalCodingFailureDialog.saveLog(
+            'export.json', () => report(detail),
+            choosePath: (_) async => destination.path),
+        isTrue);
+    final text = await destination.readAsString();
+    final result = jsonDecode(text);
+    expect(result['client']['detail'], detail);
+    expect(
+        result['client']['snapshot']['components']['claude_zh_offline']
+            ['state'],
+        'missing');
+    expect(result['bridge'].single['stack'], ['install.go:1']);
+    expect(text, isNot(contains('private-')));
+    await archive(4, target.id, '2025-01-01T00:00:18.900Z');
+    final redacted = utf8.decode(await report('private-value /test/path'));
+    expect(jsonDecode(redacted)['bridge'], isEmpty);
+    expect(redacted, isNot(contains('private-')));
+    expect(
+        await LocalCodingFailureDialog.saveLog(
+            'export.json', () => throw StateError('cancel'),
+            choosePath: (_) async => null),
+        isFalse);
+  });
+
   for (final narrow in [false, true]) {
     testWidgets(
         'diagnostic dialog copies and saves only its operation, narrow=$narrow',

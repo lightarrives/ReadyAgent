@@ -771,7 +771,7 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 		result, err := m.detectInstalled(ctx, report, targetID, asset)
 		if err != nil {
 			if switchingMode(mode) && ctx.Err() == nil {
-				return nil, operation.Fail(installCode(targetID, switchFailure(mode)), err)
+				return nil, switchDetectionFailure(targetID, mode, err)
 			}
 			return nil, err
 		}
@@ -875,7 +875,7 @@ func (m *Manager) switchLink(ctx context.Context, report *operation.Reporter, pl
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, operation.Fail(installCode(targetID, switchFailure(plan.public.Mode)), err)
+		return nil, switchDetectionFailure(targetID, plan.public.Mode, err)
 	}
 	if previous != "" {
 		if linkDir, openErr := openDirectoryChain(m.homeDir, paths.linkDir, false, 0o755); openErr == nil {
@@ -946,6 +946,7 @@ func (m *Manager) detectInstalled(ctx context.Context, report *operation.Reporte
 	// concluding the installation does not match.
 	var state detect.State
 	var err error
+	var detail string
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
 			select {
@@ -955,12 +956,12 @@ func (m *Manager) detectInstalled(ctx context.Context, report *operation.Reporte
 			}
 		}
 		state, err = m.detect(ctx, targetID)
-		if err == nil && state.UIState == detect.UIStateInstalledUnmanaged && state.InstalledVersion == asset.Version &&
-			state.InstallSource == detect.SourceOfficial && (!asset.claudeOffline() || offlineReady(state)) {
+		detail = m.postInstallIssue(ctx, asset, state, err)
+		if detail == "" {
 			return Result{ToolState: state}, nil
 		}
 	}
-	return Result{}, operation.Fail(installCode(targetID, "DETECT_MISMATCH"), err)
+	return Result{}, operation.FailDetail(installCode(targetID, "DETECT_MISMATCH"), detail, err)
 }
 
 func (m *Manager) place(targetDir *os.File, fileName string, scratch *os.File, source Source, binarySHA256 string) error {

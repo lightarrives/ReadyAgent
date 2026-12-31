@@ -161,7 +161,7 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 	result, err := m.detectInstalled(ctx, report, targetID, asset)
 	if err != nil {
 		if switchingMode(mode) && ctx.Err() == nil {
-			return nil, operation.Fail(installCode(targetID, switchFailure(mode)), err)
+			return nil, switchDetectionFailure(targetID, mode, err)
 		}
 		return nil, err
 	}

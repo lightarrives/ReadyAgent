@@ -1346,7 +1346,7 @@ String _friendlyDomainMessage(String code) {
     case 'PATH_NOT_APPLIED':
       return '终端未识别新安装的命令行，请检查 PATH 中的命令搜索顺序';
     case 'UPGRADE_FAILED':
-      return '升级未完成，已保留原版本，请查看诊断详情';
+      return '升级后未通过本地检测，请重新检测并查看诊断详情';
     case 'NOT_REPAIRABLE':
       return '当前状态不满足一键修复条件';
     case 'REQUIREMENTS_UNMET':
@@ -1404,6 +1404,7 @@ String _friendlyDomainMessage(String code) {
     case 'VALIDATION_FAILED':
       return '本地配置校验未通过，请查看诊断中的失败阶段和错误码';
     case 'ROLLBACK_FAILED':
+      if (parts.contains('INSTALL')) return '回退后未通过本地检测，请重新检测并查看诊断详情';
       return '写入失败且未能恢复原有配置，请查看诊断详情';
     case 'INSTALLATION_CHANGED':
       return '安装已发生变化，请重新检测后再验证';

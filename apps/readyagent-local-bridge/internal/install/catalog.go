@@ -202,7 +202,7 @@ func (a Asset) claudeOffline() bool {
 
 func offlineReady(state detect.State) bool {
 	for _, c := range state.Components {
-		if c.OfflineReady {
+		if c.ID == claudecode.ComponentID && c.OfflineReady {
 			return true
 		}
 	}

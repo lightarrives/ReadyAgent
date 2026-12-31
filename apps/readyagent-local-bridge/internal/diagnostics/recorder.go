@@ -309,7 +309,7 @@ func (r *Recorder) Latest(targetID string) Latest {
 func Suggestions(errorCode string) []string {
 	parts := strings.Split(errorCode, "-")
 	if len(parts) != 4 {
-		return []string{"重试", "上传详细诊断并联系支持"}
+		return []string{"重试", "下载诊断日志并联系管理员"}
 	}
 	switch parts[2] + "-" + parts[3] {
 	case "INSTALL-DOWNLOAD_FAILED":
@@ -332,11 +332,11 @@ func Suggestions(errorCode string) []string {
 		return []string{"运行组件文件仍被其他进程占用，已等待后重试", "稍后再试；持续失败时发送诊断给支持"}
 	case "INSTALL-CONFLICT":
 		return []string{"检查本机已有的同名安装或软链接", "移除冲突文件后重试"}
-	case "INSTALL-DETECT_MISMATCH":
-		return []string{"重新检测", "上传详细诊断并联系支持"}
+	case "INSTALL-DETECT_MISMATCH", "INSTALL-UPGRADE_FAILED", "INSTALL-ROLLBACK_FAILED", "INSTALL-ADOPT_FAILED":
+		return []string{"重新检测", "下载诊断日志并联系管理员"}
 	case "INSTALL-RUNNING_CHECK_FAILED":
 		// 不是"正在运行"：是ReadyAgent没能确认它有没有在运行（枚举进程超时或被安全软件拦）。
-		return []string{"ReadyAgent 没能确认这个应用是否正在运行，不是发现了占用", "稍后重试；反复出现请上传详细诊断并联系支持"}
+		return []string{"ReadyAgent 没能确认这个应用是否正在运行，不是发现了占用", "稍后重试；反复出现请下载诊断日志并联系管理员"}
 	case "INSTALL-ALREADY_INSTALLED", "INSTALL-NOT_REPAIRABLE":
 		return []string{"重新检测"}
 	case "INSTALL-REQUIREMENTS_UNMET", "INSTALL-UNSUPPORTED_ARCH":
@@ -377,7 +377,7 @@ func Suggestions(errorCode string) []string {
 	case "GATEWAY-QUOTA_EXHAUSTED":
 		return []string{"检查权益余量", "稍后重试"}
 	case "GATEWAY-PROTOCOL_MISMATCH":
-		return []string{"重试", "上传详细诊断并联系支持"}
+		return []string{"重试", "下载诊断日志并联系管理员"}
 	case "LAUNCH-PROCESS_FAILED":
 		return []string{"重新检测", "重新安装工具"}
 	case "LAUNCH-PROJECT_PERMISSION_DENIED":
@@ -401,6 +401,6 @@ func Suggestions(errorCode string) []string {
 	case "DETECT-BUNDLED_LAUNCHER":
 		return []string{"codex 命令指向桌面端内置脚本，请检查独立 Codex CLI 的安装和 PATH 顺序"}
 	default:
-		return []string{"重试", "上传详细诊断并联系支持"}
+		return []string{"重试", "下载诊断日志并联系管理员"}
 	}
 }

@@ -4575,10 +4575,7 @@ class _RequirementIssuesTable extends StatelessWidget {
   }
 }
 
-/// 诊断详情。失败现场可一键交给支持：本地环境千差万别，失败又常发生在第三方 CLI
-/// 里，只靠用户截图或复述定位不了（2026-09-16 两位测试用户的问题都是远程登机器才
-/// 查清的）。上报成功只告诉用户"已记录、支持会联系"：编号对用户没有意义，他也不
-/// 知道去哪儿联系（2026-09-17 产品拍板）；支持侧在 Admin「问题反馈」按账号与时间定位。
+/// Keep the failure shown in this dialog, even if a later check succeeds.
 class _DiagnosticsDialog extends ConsumerStatefulWidget {
   const _DiagnosticsDialog({required this.diagnostics});
 
@@ -4590,23 +4587,35 @@ class _DiagnosticsDialog extends ConsumerStatefulWidget {
 }
 
 class _DiagnosticsDialogState extends ConsumerState<_DiagnosticsDialog> {
-  bool _sending = false;
-  String _reference = '';
+  bool _saving = false;
+  String? _feedback;
 
   LocalCodingDiagnostics get diagnostics => widget.diagnostics;
 
-  Future<void> _send() async {
-    setState(() => _sending = true);
-    final reference = await ref
-        .read(localCodingToolsProvider.notifier)
-        .reportDiagnostics(diagnostics.target);
-    if (!mounted) return;
+  Future<void> _download() async {
+    if (_saving) return;
+    final failure = diagnostics;
+    final tool = ref.read(localCodingToolsProvider).value?.snapshot.tools[failure.target];
     setState(() {
-      _sending = false;
-      _reference = reference ?? '';
+      _saving = true;
+      _feedback = null;
     });
-    if (reference == null) {
-      BotToast.showText(text: '发送失败，请稍后重试');
+    String? message;
+    try {
+      final saved = await LocalCodingFailureDialog.saveLog(
+        'ReadyAgent-${failure.target.id}-${DateTime.now().millisecondsSinceEpoch}.json',
+        () => LocalCodingTrace.exportDiagnostics(failure, tool),
+      );
+      if (saved) message = '诊断日志已保存，可发送给管理员协助排查。';
+    } catch (_) {
+      message = '无法保存诊断日志，请换一个文件夹重试。';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _feedback = message;
+        });
+      }
     }
   }
 
@@ -4614,7 +4623,7 @@ class _DiagnosticsDialogState extends ConsumerState<_DiagnosticsDialog> {
   Widget build(BuildContext context) {
     return UiContentDialog(
       size: UiDialogSize.compact,
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4661,22 +4670,18 @@ class _DiagnosticsDialogState extends ConsumerState<_DiagnosticsDialog> {
                           color: AppearanceColors.onSurface(context, const Color(0xFF101828)), fontSize: 13)),
                 ),
             ],
-            if (_reference.isNotEmpty) ...[
+            if (_feedback != null) ...[
               const SizedBox(height: 16),
-              Text(
-                '问题已记录，支持人员会尽快联系你。',
-                style: TextStyle(color: AppearanceColors.onSurface(context, const Color(0xFF101828)), fontSize: 13),
-              ),
+              Text(_feedback!),
             ],
             const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                if (_reference.isEmpty)
-                  TextButton(
-                    onPressed: _sending ? null : _send,
-                    child: Text(_sending ? '发送中…' : '发送给支持'),
-                  ),
+                TextButton(
+                  onPressed: _saving ? null : _download,
+                  child: Text(_saving ? '正在保存…' : '下载诊断日志'),
+                ),
                 const SizedBox(width: 8),
                 FilledButton(
                   onPressed: () => Navigator.of(context).pop(),

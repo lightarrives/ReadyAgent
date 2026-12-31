@@ -520,7 +520,7 @@ func TestComponentInstallUsesCatalogHostSourceFirst(t *testing.T) {
 		t.Fatalf("hits official=%d catalog=%d", officialHits.Load(), catalogHits.Load())
 	}
 	state, err := f.detector.Detect(context.Background(), TargetClaudeDesktop)
-	if err != nil || !componentPresent(state) {
+	if err != nil || !componentPresent(state, claudecode.ComponentID) {
 		t.Fatalf("component after catalog provisioning = %+v, %v", state, err)
 	}
 	// The executable the npm tarball carried is what got placed.
@@ -542,7 +542,7 @@ func TestComponentInstallUsesCatalogHostSourceFirst(t *testing.T) {
 	if officialHits.Load() != 1 || catalogHits.Load() != 1 {
 		t.Fatalf("fallback hits official=%d catalog=%d", officialHits.Load(), catalogHits.Load())
 	}
-	if state, err := f.detector.Detect(context.Background(), TargetClaudeDesktop); err != nil || !componentPresent(state) {
+	if state, err := f.detector.Detect(context.Background(), TargetClaudeDesktop); err != nil || !componentPresent(state, claudecode.ComponentID) {
 		t.Fatalf("component after official fallback = %+v, %v", state, err)
 	}
 }

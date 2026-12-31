@@ -4,6 +4,10 @@ import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:math';
 
+import 'package:package_info_plus/package_info_plus.dart';
+
+import '../models/local_coding_models.dart';
+
 /// One UI action may use multiple short-lived Bridge processes. The operation
 /// id joins their private reports. Never put RPC payloads or error text here.
 class LocalCodingTrace {
@@ -25,6 +29,8 @@ class LocalCodingTrace {
       Zone.current[_zoneKey] as LocalCodingTrace?;
   static final _safeLabel = RegExp(r'^[a-zA-Z0-9_.-]{1,80}$');
   static final _safeVersion = RegExp(r'^\d+(\.\d+){1,4}([+-]\d+)?$');
+  static final _versionInMessage =
+      RegExp(r'\bv?\d{1,8}(?:\.\d{1,8}){1,4}(?:[+-]\d{1,8})?\b');
   static final _file = RegExp(r'^client-\d+-[a-f0-9]{24}\.json$');
   final _steps = <String>[];
   final _timer = Stopwatch()..start();
@@ -142,11 +148,106 @@ class LocalCodingTrace {
         'stack': _origin,
       };
 
-  /// The current action may still be unwinding when the dialog opens.
-  /// Use its in-memory report and only the Bridge records with the same id.
-  Future<List<int>> exportReport() async {
+  // Archived Bridge records are redacted at source. Never attach an
+  // unrelated attempt, a raw gateway response or arbitrary exception text.
+  static Future<List<int>> exportDiagnostics(
+      LocalCodingDiagnostics failure, LocalCodingToolState? tool,
+      {Directory? testDirectory}) async {
+    final target = failure.target;
+    final trace =
+        LocalCodingTrace._('diagnostics', target.vendor.name, testDirectory);
+    final time = DateTime.tryParse(failure.occurredAt)?.toUtc();
+    final code = failure.errorCode;
+    final kind = failure.kind;
+    final stage = failure.stage;
     final reports = <Map<String, dynamic>>[];
-    final dir = _directory;
+    if (time != null && !failure.isEmpty) {
+      try {
+        reports.addAll(await _archives(trace._directory, (data) {
+          if (data['target'] != target.id ||
+              data['code'] != code ||
+              data['kind'] != kind ||
+              data['stage'] != stage ||
+              data['time'] is! String) {
+            return false;
+          }
+          final stamp = DateTime.tryParse(data['time'] as String)?.toUtc();
+          // diagnostics.get_latest has second precision. Ambiguous attempts
+          // within one second are omitted rather than guessed.
+          return stamp != null &&
+              stamp.millisecondsSinceEpoch ~/ 1000 ==
+                  time.millisecondsSinceEpoch ~/ 1000;
+        }));
+      } on FileSystemException {
+        // A missing or unreadable archive must not prevent local export.
+      }
+    }
+    PackageInfo? app;
+    try {
+      app = await PackageInfo.fromPlatform();
+    } catch (_) {
+      // Platform plugins may be unavailable while recovering from a failure.
+    }
+    final detail = failure.errorDetail;
+    // Only the local install checker emits these short messages. Omit
+    // third-party text, command output and anything resembling a path.
+    final localDetection = kind == 'install' &&
+        stage == 'detecting' &&
+        detail.length <= 150 &&
+        RegExp(r'^[一-龥。，、（） ]+$').hasMatch(detail
+            .replaceAll('Claude Code', '')
+            .replaceAll('Claude', '')
+            .replaceAll(_versionInMessage, ''));
+    return utf8.encode(const JsonEncoder.withIndent('  ').convert({
+      'client': {
+        'os': Platform.operatingSystem,
+        if (RegExp(r'^\d+\.\d+\.\d+(?:-dev)?$').hasMatch(failure.bridgeVersion))
+          'bridgeVersion': failure.bridgeVersion,
+        if (app != null) 'app': '${app.version}+${app.buildNumber}',
+        'target': target.id,
+        if (time != null) 'time': time.toIso8601String(),
+        if (_safeLabel.hasMatch(kind)) 'kind': kind,
+        if (_safeLabel.hasMatch(stage)) 'stage': stage,
+        if (RegExp(r'^LCT-[A-Z_]+-[A-Z_]+-[A-Z_]+$').hasMatch(code))
+          'code': code,
+        if (localDetection) 'detail': detail,
+        if (localCodingRelayStatus(detail).isNotEmpty)
+          'httpStatus': localCodingRelayStatus(detail),
+        if (tool != null && tool.target == target)
+          'snapshot': {
+            'state': tool.uiState.name,
+            if (_safeVersion.hasMatch(tool.installedVersion))
+              'installed': tool.installedVersion,
+            if (_safeVersion.hasMatch(tool.availableVersion))
+              'available': tool.availableVersion,
+            'components': {
+              for (final c in tool.components)
+                if (c.id == LocalCodingComponent.claudeCodeHost ||
+                    c.id == LocalCodingComponent.claudeZhOffline)
+                  c.id: {
+                    'state': c.state.name,
+                    if (_safeVersion.hasMatch(c.version)) 'version': c.version
+                  },
+            },
+          },
+      },
+      'bridge': [
+        if (reports.length == 1)
+          {
+            for (final key in const [
+              'time', 'operationId', 'bridge', 'os', 'arch', 'target', 'kind',
+              'stage', 'code', 'reason', 'session', 'stack', 'config',
+              'modelDiscovery'
+            ])
+              if (reports.single.containsKey(key)) key: reports.single[key],
+          },
+      ],
+    }));
+  }
+
+  static Future<List<Map<String, dynamic>>> _archives(
+      Directory? dir, bool Function(Map<String, dynamic>) matches) async {
+    final reports = <Map<String, dynamic>>[];
     final bridgeFile = RegExp(r'^bridge-\d+-\d+\.json$');
     if (dir != null &&
         await FileSystemEntity.type(dir.path, followLinks: false) ==
@@ -158,7 +259,7 @@ class LocalCodingTrace {
         try {
           if (await file.length() > 64 * 1024) continue;
           final data = jsonDecode(await file.readAsString());
-          if (data is Map<String, dynamic> && data['operationId'] == id) {
+          if (data is Map<String, dynamic> && matches(data)) {
             reports.add(data);
             if (reports.length == 16) break;
           }
@@ -170,6 +271,14 @@ class LocalCodingTrace {
         }
       }
     }
+    return reports;
+  }
+
+  /// The current action may still be unwinding when the dialog opens.
+  /// Use its in-memory report and only the Bridge records with the same id.
+  Future<List<int>> exportReport() async {
+    final reports =
+        await _archives(_directory, (data) => data['operationId'] == id);
     reports
         .sort((a, b) => a['time'].toString().compareTo(b['time'].toString()));
     return utf8.encode(const JsonEncoder.withIndent('  ').convert({

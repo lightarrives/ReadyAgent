@@ -16,14 +16,14 @@ class LocalCodingFailureDialog extends StatefulWidget {
     required this.stage,
     required this.code,
     required this.trace,
-    this.choosePath = _choosePath,
+    this.choosePath = chooseLogPath,
   });
 
   final String title, message, provider, stage, code;
   final LocalCodingTrace trace;
   final Future<String?> Function(String name) choosePath;
 
-  static Future<String?> _choosePath(String name) async {
+  static Future<String?> chooseLogPath(String name) async {
     final location = await getSaveLocation(
       suggestedName: name,
       acceptedTypeGroups: const [
@@ -31,6 +31,18 @@ class LocalCodingFailureDialog extends StatefulWidget {
       ],
     );
     return location?.path;
+  }
+
+  static Future<bool> saveLog(String name, Future<List<int>> Function() report,
+      {Future<String?> Function(String name) choosePath =
+          chooseLogPath}) async {
+    final location = await choosePath(name);
+    if (location == null) return false;
+    final data = await report();
+    await XFile.fromData(Uint8List.fromList(data),
+            name: name, mimeType: 'application/json')
+        .saveTo(location);
+    return true;
   }
 
   @override
@@ -66,13 +78,11 @@ class _LocalCodingFailureDialogState extends State<LocalCodingFailureDialog> {
     _notify(null);
     try {
       final name = 'ReadyAgent-${widget.trace.vendor}-${widget.trace.id}.json';
-      final location = await widget.choosePath(name);
-      if (location == null) return;
-      final data = await widget.trace.exportReport();
-      await XFile.fromData(Uint8List.fromList(data),
-              name: name, mimeType: 'application/json')
-          .saveTo(location);
-      _notify('诊断日志已保存');
+      if (await LocalCodingFailureDialog.saveLog(
+          name, widget.trace.exportReport,
+          choosePath: widget.choosePath)) {
+        _notify('诊断日志已保存');
+      }
     } catch (_) {
       _notify('无法保存诊断日志，请换一个文件夹重试。', failed: true);
     } finally {

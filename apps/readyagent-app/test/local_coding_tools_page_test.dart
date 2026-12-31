@@ -123,6 +123,70 @@ void main() {
     expect(find.textContaining('中文离线组件'), findsNothing);
   });
 
+  testWidgets('第三方 Claude 缺少汉化组件时只补一次，不重装官方包也不验证模型', (tester) async {
+    late final _FakeOperations service;
+    service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: true,
+      supportedMethods: const {'install.execute', 'operation.get'},
+      localizedClaude: true,
+      desktopCurrentService: LocalCodingCurrentService.readyagent,
+      claudeHost: service.installedComponents.isEmpty
+          ? LocalCodingComponentState.missing : LocalCodingComponentState.present,
+    ));
+    service.startInstallResponse = _operation(
+      target: LocalCodingTarget.claudeDesktop, kind: LocalCodingOperationKind.install,
+      state: LocalCodingOperationState.running, stage: 'downloading');
+    service.pollResponse = _operation(
+      target: LocalCodingTarget.claudeDesktop, kind: LocalCodingOperationKind.install,
+      state: LocalCodingOperationState.succeeded, stage: 'detecting');
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(service.installedComponents, ['claude_desktop:claude_zh_offline']);
+    expect(service.installedTargets, isEmpty);
+    expect(service.switchedTargets, isEmpty);
+    expect(service.verifiedTargets, isEmpty);
+    expect(find.text('修复组件'), findsNothing);
+  });
+
+  testWidgets('安装后校验失败保留具体原因和本地诊断下载入口', (tester) async {
+    const target = LocalCodingTarget.claudeDesktop;
+    const code = 'LCT-CLAUDE_DESKTOP-INSTALL-UPGRADE_FAILED';
+    const detail = '预期版本 19.9903.1，实际检测到 1.0.0，请检查是否存在多个版本。';
+    final service = _FakeOperations(inspect: () async => _snapshot(
+      authorized: false, registrationAvailable: false,
+      supportedMethods: const {'install.execute', 'operation.get', 'requirements.get', 'diagnostics.get_latest'},
+      desktopUiState: LocalCodingToolUiState.notInstalled,
+    ));
+    service.startInstallResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.install,
+        state: LocalCodingOperationState.running, stage: 'downloading');
+    service.pollResponse = _operation(target: target,
+        kind: LocalCodingOperationKind.install,
+        state: LocalCodingOperationState.failed, stage: 'detecting',
+        errorCode: code, errorDetail: detail);
+    service.diagnosticsResponse = const LocalCodingDiagnostics(target: target,
+        bridgeVersion: '0.3.0', suggestions: ['重新检测'], kind: 'install',
+        stage: 'detecting', errorCode: code, errorDetail: detail);
+    await _pumpPage(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装桌面端').at(1));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(detail), findsWidgets);
+    expect(find.textContaining('已保留原版本'), findsNothing);
+    await tester.tap(find.text('诊断详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载诊断日志'), findsOneWidget);
+    expect(find.text('发送给支持'), findsNothing);
+    expect(find.text(detail), findsOneWidget);
+  });
+
   for (final host in [LocalCodingComponentState.missing, LocalCodingComponentState.stale]) {
     testWidgets('进页检测到 Claude 宿主 ${host.name} 时自动补装且不切换账号', (tester) async {
       late final _FakeOperations service;
