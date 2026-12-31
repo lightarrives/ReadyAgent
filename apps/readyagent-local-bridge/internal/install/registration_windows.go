@@ -125,7 +125,20 @@ func packageRegistrationScript(asset Asset, path, mode, pipe, sid string) string
 	if mode != ModeInstall {
 		update = "-ForceUpdateFromAnyVersion"
 	}
+	// Only an upgrade of one of our two pinned MSIX families may pause its
+	// bundled service. Never accept a service name from the catalog or pipe.
+	service, executable := "", ""
+	if mode == ModeUpgrade {
+		switch asset.PackageFamilyName() {
+		case "OpenAI.Codex_2p2nqsd0c76g0":
+			service, executable = "CodexSandboxService.OpenAI.Codex", "codex-windows-sandbox-service.exe"
+		case "Claude_pzs8sxrjxfjjc":
+			service, executable = "CoworkVMService", "cowork-svc.exe"
+		}
+	}
 	return strings.NewReplacer(
+		"__SERVICE_NAME__", psQuote(service), "__SERVICE_EXE__", psQuote(executable),
+		"__PACKAGE_FAMILY__", psQuote(asset.PackageFamilyName()),
 		"__USER_SID__", psQuote(sid), "__PIPE_NAME__", psQuote(pipe),
 		"__PACKAGE_PATH__", psQuote(path), "__SOURCE_LOCKS__", strings.Join(locks, ","),
 		"__SIGNER__", psQuote(asset.SignerName), "__PACKAGE_NAME__", psQuote(asset.PackageName),

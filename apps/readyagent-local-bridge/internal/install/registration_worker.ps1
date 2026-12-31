@@ -5,6 +5,49 @@ $ProgressPreference = 'SilentlyContinue'
 # Do not import user-supplied modules into the elevated worker (or inherit a
 # PowerShell 7 module path when this worker deliberately runs Windows PS 5.1).
 $env:PSModulePath = "$PSHOME\Modules"
+
+function Get-DeploymentCode($failure) {
+    # Some versions of Add-AppxPackage wrap the deployment HRESULT.
+    if ($failure.InvocationInfo.MyCommand.Name -eq 'Add-AppxPackage' -and $failure.Exception.Message -match 'HRESULT\s*[:：]\s*(0x[0-9A-Fa-f]{8})\b') {
+        return $Matches[1]
+    }
+    return '0x{0:X8}' -f $failure.Exception.HResult
+}
+
+function Test-OnlyPackageService {
+    $app = @(Get-AppxPackage -Name __PACKAGE_NAME__)
+    if ($app.Count -ne 1 -or $app[0].PackageFamilyName -cne __PACKAGE_FAMILY__ -or !$app[0].InstallLocation) { return $false }
+    $root = $app[0].InstallLocation.TrimEnd('\') + '\'
+    $owners = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    })
+    if ($owners.Count -ne 1 -or $owners[0].SessionId -ne 0 -or $owners[0].Name -ne __SERVICE_EXE__) { return $false }
+    $service = Get-CimInstance Win32_Service -Filter ("Name='" + __SERVICE_NAME__ + "'")
+    return ($service.State -eq 'Running' -and $service.ProcessId -eq $owners[0].ProcessId)
+}
+
+function Install-LockedPackage {
+    try {
+        Add-AppxPackage -Path __PACKAGE_PATH__ __UPDATE_FLAG__ -ErrorAction Stop
+    } catch {
+        # Both desktops auto-start a packaged system service even before
+        # their first launch. Never force-close a user's running app.
+        if (!__SERVICE_NAME__ -or (Get-DeploymentCode $_) -ne '0x80073D02') { throw }
+        $onlyService = $false
+        try { $onlyService = Test-OnlyPackageService } catch { }
+        if (!$onlyService) { throw }
+        Stop-Service -Name __SERVICE_NAME__ -ErrorAction Stop
+        try {
+            Add-AppxPackage -Path __PACKAGE_PATH__ __UPDATE_FLAG__ -ErrorAction Stop
+        } finally {
+            # A failed retry also needs the old version's service back.
+            if ((Get-Service -Name __SERVICE_NAME__).Status -eq 'Stopped') {
+                Start-Service -Name __SERVICE_NAME__ -ErrorAction Stop
+            }
+        }
+    }
+}
+
 $pipe = $null
 $package = $null
 $writer = $null
@@ -67,17 +110,13 @@ try {
     $identity = $manifest.DocumentElement.SelectSingleNode("*[local-name()='Identity']")
     $application = $manifest.DocumentElement.SelectSingleNode("*[local-name()='Applications']/*[local-name()='Application']")
     if ($null -eq $identity -or $null -eq $application -or $identity.GetAttribute('Name') -cne __PACKAGE_NAME__ -or -not $identity.GetAttribute('Version').StartsWith(__PACKAGE_VERSION__, [StringComparison]::Ordinal) -or $identity.GetAttribute('ProcessorArchitecture') -cne __PACKAGE_ARCH__) { throw 'Package identity mismatch' }
-    Add-AppxPackage -Path __PACKAGE_PATH__ __UPDATE_FLAG__ -ErrorAction Stop
+    Install-LockedPackage
     $writer.WriteLine('ok')
 } catch {
     # Only a numeric system code crosses into the ordinary client. Native error
     # text may contain profile paths and remains in the Windows deployment log.
     if ($null -ne $writer) {
-        $code = '0x{0:X8}' -f $_.Exception.HResult
-        # Appx cmdlets may wrap the deployment HRESULT in a PowerShell exception.
-        if ($_.InvocationInfo.MyCommand.Name -eq 'Add-AppxPackage' -and $_.Exception.Message -match 'HRESULT\s*[:：]\s*(0x[0-9A-Fa-f]{8})\b') {
-            $code = $Matches[1]
-        }
+        $code = Get-DeploymentCode $_
         try { $writer.WriteLine("error:$code") } catch {}
     }
     exit 3

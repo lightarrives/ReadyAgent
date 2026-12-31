@@ -162,3 +162,81 @@ func TestInteractiveEarlyAuthorization(t *testing.T) {
 	}
 	t.Log("Consent accepted before download; worker closed without installation")
 }
+
+// Run the actual worker's registration functions in Windows PowerShell with
+// fake OS calls. Never touch the user's packages, processes or services.
+func TestMSIXUpgradeServiceRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, family, mode, service, image string
+	}{
+		{"OpenAI.Codex", "2p2nqsd0c76g0", ModeUpgrade, "CodexSandboxService.OpenAI.Codex", "codex-windows-sandbox-service.exe"},
+		{"Claude", "pzs8sxrjxfjjc", ModeUpgrade, "CoworkVMService", "cowork-svc.exe"},
+		{"Claude", "other", ModeUpgrade, "", ""},
+		{"OpenAI.Codex", "2p2nqsd0c76g0", ModeInstall, "", ""},
+	} {
+		t.Run(tc.name+"-"+tc.family+"-"+tc.mode, func(t *testing.T) {
+			asset := Asset{PackageName: tc.name, PackagePublisherID: tc.family}
+			script := packageRegistrationScript(asset, "test.msix", tc.mode, "test", "S-1-5-18")
+			functions, _, ok := strings.Cut(script, "$pipe = $null")
+			if !ok || !strings.Contains(functions, "function Install-LockedPackage") {
+				t.Fatal("could not isolate worker functions")
+			}
+			if tc.service == "" {
+				if !strings.Contains(functions, "Stop-Service -Name ''") {
+					t.Fatal("unexpected service access")
+				}
+				return
+			}
+			script = functions + "\n$expected = " + psQuote(tc.service) + "\n$image = " + psQuote(tc.image) +
+				"\n$family = " + psQuote(asset.PackageFamilyName()) + `
+function Get-AppxPackage { [pscustomobject]@{ PackageFamilyName=$family; InstallLocation='C:\Apps\old' } }
+function Get-CimInstance($ClassName,$Filter) {
+    if ($ClassName -eq 'Win32_Service') {
+        if ($Filter -ne "Name='$expected'") { throw 'wrong service' }
+        $id = if ($case -eq 'other process') { 83 } else { 42 }
+        return [pscustomobject]@{State='Running'; ProcessId=$id}
+    }
+    if ($case -eq 'probe error') { throw 'unavailable' }
+    [pscustomobject]@{Name=$image; ProcessId=42; SessionId=0; ExecutablePath="C:\Apps\old\app\resources\$image"}
+    if ($case -eq 'user app') {
+        [pscustomobject]@{Name='app.exe'; ProcessId=80; SessionId=1; ExecutablePath='C:\Apps\old\app\app.exe'}
+    }
+}
+function Stop-Service($Name) {
+    if ($Name -ne $expected) {throw 'wrong service'}
+    $script:sequence += 'stop '
+}
+function Get-Service($Name) { [pscustomobject]@{Status='Stopped'} }
+function Start-Service($Name) {
+    if ($Name -ne $expected) {throw 'wrong service'}
+    $script:sequence += 'start '
+}
+function Add-AppxPackage {
+    $script:sequence += 'add '
+    if ($case -eq 'success') {return}
+    if ($case -eq 'denied') {throw [UnauthorizedAccessException]::new()}
+    if ($sequence -eq 'add ' -or $case -eq 'retry fails') {
+        throw [Runtime.InteropServices.COMException]::new('busy',0x80073D02)
+    }
+}
+foreach ($case in 'success','service','retry fails','other process','user app','probe error','denied') {
+    $script:sequence = ''
+    $result = 'ok'
+    try { Install-LockedPackage } catch { $result = Get-DeploymentCode $_ }
+    $want = if ($case -in 'service','retry fails') {'add stop add start '} else {'add '}
+    $code = switch ($case) {
+        'denied' {'0x80070005'}
+        'success' {'ok'}
+        'service' {'ok'}
+        default {'0x80073D02'}
+    }
+    if ($sequence -ne $want -or $result -ne $code) {throw "$case got $sequence$result expected $want$code"}
+}
+`
+			out, code, err := runPowerShell(context.Background(), 30*time.Second, script)
+			if err != nil || code != 0 {
+				t.Fatalf("worker mock: %v exit %d: %s", err, code, out)
+			}
+		})
+	}
+}
