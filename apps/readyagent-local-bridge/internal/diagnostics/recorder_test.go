@@ -141,3 +141,27 @@ func TestDetectTimeoutOnlyRecommendsRechecking(t *testing.T) {
 		t.Fatal("confirmed damage should still offer repair")
 	}
 }
+
+func TestInstallDestinationAndReasonAreRedacted(t *testing.T) {
+	dir := t.TempDir()
+	r := NewPersistentRecorder("1.0.28+12801", nil, filepath.Join(dir, "diagnostics.json"))
+	r.Destination("codex_cli", filepath.Join(dir, "private-user", "bin", "codex.exe"), "0.177.3")
+	r.Record("codex_cli", KindInstall, "installing", "LCT-CODEX_CLI-INSTALL-ACCESS_DENIED")
+	files, err := filepath.Glob(filepath.Join(dir, "errors", "bridge-*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatal("missing installation report")
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, "private-user") || strings.Contains(text, filepath.Base(dir)) {
+		t.Fatal("raw installation path")
+	}
+	for _, field := range []string{"1.0.28+12801", "Destinations", "ParentMode", "codex.exe", "0.177.3", "拒绝访问"} {
+		if !strings.Contains(text, field) {
+			t.Errorf("missing %s", field)
+		}
+	}
+}

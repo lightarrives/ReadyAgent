@@ -41,11 +41,12 @@ void main() {
               state: LocalCodingComponentState.missing,
               version: '19.56994.1')
         ]);
-    Future<List<int>> report(String message) =>
+    Future<List<int>> report(String message,
+            [String bridgeVersion = '0.3.0-dev']) =>
         LocalCodingTrace.exportDiagnostics(
             LocalCodingDiagnostics(
                 target: target,
-                bridgeVersion: '0.3.0-dev',
+                bridgeVersion: bridgeVersion,
                 suggestions: ['private-note'],
                 stage: 'detecting',
                 kind: 'install',
@@ -78,6 +79,17 @@ void main() {
     final text = await destination.readAsString();
     final result = jsonDecode(text);
     expect(result['client']['detail'], detail);
+    expect(result['client']['arch'], isNotEmpty);
+    expect(result['client']['bridgeVersion'], '0.3.0-dev');
+    final release = jsonDecode(utf8.decode(await report(detail, '1.0.28+12801')));
+    expect(release['client']['bridgeVersion'], '1.0.28+12801');
+    expect(utf8.decode(await report(detail, '1.0.28+private-key')),
+        isNot(contains('private-key')));
+    final native =
+        jsonDecode(utf8.decode(await report('Windows HRESULT 0x80070005')));
+    expect(native['client']['nativeError'], 'Windows HRESULT 0x80070005');
+    expect(utf8.decode(await report('Windows HRESULT 0x80070005 private-key')),
+        isNot(contains('private-key')));
     expect(
         result['client']['snapshot']['components']['claude_zh_offline']
             ['state'],

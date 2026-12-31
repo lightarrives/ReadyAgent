@@ -178,6 +178,15 @@ func (r *Recorder) RecordDiscovery(targetID, kind, stage, errorCode string, disc
 }
 
 var localFailureDetails = map[string]string{
+	"INSTALL-ACCESS_DENIED":              "Windows 拒绝访问安装位置，请检查写入权限、文件占用或设备策略。",
+	"INSTALL-TARGET_IN_USE":              "安装所需的文件正在使用，请保存工作并完全退出相关程序后重试。",
+	"INSTALL-DOWNLOAD_FAILED":            "安装包下载失败，请检查网络后重试。",
+	"INSTALL-PUBLISHER_MISMATCH":         "安装包签名或内容未通过验证，已停止安装。",
+	"INSTALL-HASH_MISMATCH":              "安装包完整性校验失败，已停止安装。",
+	"INSTALL-SIZE_MISMATCH":              "安装包大小与预期不符，已停止安装。",
+	"INSTALL-UPGRADE_FAILED":             "升级后未通过本地检测，请查看检测详情。",
+	"INSTALL-DETECT_MISMATCH":            "安装后未通过本地检测，请查看检测详情。",
+	"INSTALL-REGISTRATION_FAILED":        "Windows 应用注册失败，请检查系统部署记录。",
 	"LAUNCH-NO_CLAUDE_MODELS":            "未找到可供 Claude 使用的模型。",
 	"LAUNCH-CATALOG_NO_MODELS":           "未找到可供 Codex 选择的文本模型。",
 	"LAUNCH-MODEL_LIST_CACHED":           "本次未获取到可用模型，已沿用同一凭证的已验证列表。",
@@ -312,6 +321,8 @@ func Suggestions(errorCode string) []string {
 		return []string{"重试", "下载诊断日志并联系管理员"}
 	}
 	switch parts[2] + "-" + parts[3] {
+	case "INSTALL-ACCESS_DENIED":
+		return []string{"检查安装位置的写入权限及设备策略", "保存工作并完全退出相关程序后重试"}
 	case "INSTALL-DOWNLOAD_FAILED":
 		return []string{"检查网络后重试", "稍后重新下载安装"}
 	case "INSTALL-PUBLISHER_MISMATCH":

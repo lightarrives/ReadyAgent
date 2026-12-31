@@ -9,6 +9,8 @@ import (
 	"github.com/lightarrives/ReadyAgent/apps/readyagent-local-bridge/internal/operation"
 )
 
+func removeDownload(path string) { _ = os.Remove(path) }
+
 // dirModeUnsafe enforces the Unix invariant that a directory the installer
 // traverses or writes into is not group/world-writable.
 func dirModeUnsafe(info os.FileInfo) bool { return info.Mode().Perm()&0o022 != 0 }

@@ -31,6 +31,7 @@ type sessionTrace struct {
 	App           string
 	Steps         []string
 	Installations map[string]fileFact
+	Destinations  map[string]fileFact `json:"Destinations,omitempty"`
 	ProbeFailure  *probeFailure
 }
 type fileFact struct{ Path, Mode, ParentMode, Source, Version string }
@@ -45,6 +46,12 @@ func label(v string) string {
 		return v
 	}
 	return ""
+}
+func bridgeVersionLabel(v string) string {
+	if strings.Contains(v, "+") {
+		return version(v)
+	}
+	return label(v)
 }
 func version(v string) string {
 	if versionPattern.MatchString(v) {
@@ -117,6 +124,22 @@ func (r *Recorder) Installation(target, source, path, v string) {
 	r.trace.Installations[label(target)] = f
 }
 
+// Destination is the intended path even when no executable was installed.
+// Never serialize a raw path or interpret Windows file mode as an ACL.
+func (r *Recorder) Destination(target, path, v string) {
+	if r.path == "" {
+		return
+	}
+	f := fact(path)
+	f.Version = version(v)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.trace.Destinations == nil {
+		r.trace.Destinations = map[string]fileFact{}
+	}
+	r.trace.Destinations[label(target)] = f
+}
+
 // Capture the probe stack before it unwinds. Never print raw stack arguments.
 func stack() []string {
 	pcs := make([]uintptr, 48)
@@ -165,7 +188,7 @@ func (r *Recorder) archiveLocked(target string, item record) {
 	_, reason, _ := strings.Cut(suffix, "-")
 	event := map[string]any{
 		"time": item.occurredAt.Format(time.RFC3339Nano), "operationId": id,
-		"bridge": label(r.bridgeVersion), "os": runtime.GOOS, "arch": runtime.GOARCH,
+		"bridge": bridgeVersionLabel(r.bridgeVersion), "os": runtime.GOOS, "arch": runtime.GOARCH,
 		"target": label(target), "kind": label(item.kind), "stage": label(item.stage), "code": item.errorCode,
 		"reason": localFailureDetails[reason], "session": r.trace, "stack": stack(),
 	}

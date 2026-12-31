@@ -1291,6 +1291,9 @@ String _friendlyDomainMessage(String code) {
   // 占用类错误必须指名道姓:泛指"该工具"时,用户退了 Codex 却不知道真正在跑
   // 的进程叫 ChatGPT(2026-09-16 测试反馈)。CLI 不会走到这里——命令行装的是
   // 版本化目录,升级不碰正在跑的那份。
+  if (tail == 'ACCESS_DENIED' && parts.contains('INSTALL')) {
+    return 'Windows 拒绝访问安装位置，请检查写入权限、文件占用或设备策略';
+  }
   if (tail == 'TARGET_IN_USE') {
     return switch (parts.length >= 4 ? parts[1] : '') {
       'CODEX_DESKTOP' =>

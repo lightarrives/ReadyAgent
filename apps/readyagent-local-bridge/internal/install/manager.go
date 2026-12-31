@@ -66,12 +66,14 @@ type ManagerConfig struct {
 	AllowedHosts  []string
 	Transport     http.RoundTripper
 	Detect        DetectFunc
-	Operations    *operation.Registry
-	OSVersion     func() (string, error)
-	FreeBytes     func(string) (uint64, error)
-	Writable      func(string) bool
-	Now           func() time.Time
-	Random        io.Reader
+	// TraceDestination records the planned location, not a verified installation.
+	TraceDestination func(target, path, version string)
+	Operations       *operation.Registry
+	OSVersion        func() (string, error)
+	FreeBytes        func(string) (uint64, error)
+	Writable         func(string) bool
+	Now              func() time.Time
+	Random           io.Reader
 	// SourceFilter optionally restricts which sources are attempted (tests and
 	// the real-download smoke use it to pin one source).
 	SourceFilter func(Source) bool
@@ -209,6 +211,7 @@ type Manager struct {
 	arch                string
 	assets              map[string]Asset
 	detect              DetectFunc
+	traceDestination    func(target, path, version string)
 	operations          *operation.Registry
 	client              *downloadClient
 	osVersion           func() (string, error)
@@ -272,8 +275,9 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	}
 	manager := &Manager{
 		homeDir: homeDir, arch: config.Arch, assets: assets, detect: config.Detect, operations: config.Operations,
-		client:    newDownloadClient(config.Transport, allowedHosts, userAgent),
-		osVersion: config.OSVersion, freeBytes: config.FreeBytes, writable: config.Writable,
+		traceDestination: config.TraceDestination,
+		client:           newDownloadClient(config.Transport, allowedHosts, userAgent),
+		osVersion:        config.OSVersion, freeBytes: config.FreeBytes, writable: config.Writable,
 		now: config.Now, random: config.Random, filter: config.SourceFilter, plans: make(map[string]pendingPlan),
 		systemApplicationsDir: filepath.Clean(strings.TrimSpace(config.SystemApplicationsDir)),
 		bundleTools:           config.BundleTools.withDefaults(),
@@ -551,6 +555,9 @@ func (m *Manager) Execute(ctx context.Context, planID string) (operation.Envelop
 		TargetID: targetID, Kind: operation.KindInstall, InitialStage: StagePreflight, Cancellable: true,
 		CancelCode: installCode(targetID, "SYSTEM_CANCELLED"), FailureCode: installCode(targetID, "DOWNLOAD_FAILED"),
 		Run: func(ctx context.Context, report *operation.Reporter) (any, error) {
+			if m.traceDestination != nil && plan.component == nil {
+				defer m.traceDestination(targetID, m.layoutFor(plan.asset).finalPath(), plan.asset.Version)
+			}
 			return m.run(ctx, report, plan, scratch)
 		},
 		Cleanup: scratch.remove,
@@ -579,7 +586,7 @@ func (s *scratchFile) remove() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.path != "" {
-		_ = os.Remove(s.path)
+		removeDownload(s.path)
 		s.path = ""
 	}
 }
@@ -628,12 +635,12 @@ func (m *Manager) run(ctx context.Context, report *operation.Reporter, plan pend
 
 	downloads, err := openDirectoryChain(m.homeDir, m.downloadDirParts(), true, 0o700)
 	if err != nil {
-		return nil, operation.Fail(installCode(targetID, "DOWNLOAD_FAILED"), err)
+		return nil, m.downloadLocationError(targetID, err)
 	}
 	temporary, temporaryName, err := createTemporaryAt(downloads, targetID+"-")
 	_ = downloads.Close()
 	if err != nil {
-		return nil, operation.Fail(installCode(targetID, "DOWNLOAD_FAILED"), err)
+		return nil, m.downloadLocationError(targetID, err)
 	}
 	scratch.set(temporary.Name())
 	defer temporary.Close()
@@ -1080,6 +1087,13 @@ func (m *Manager) mapDownloadError(ctx context.Context, targetID string, err err
 	}
 }
 
+func (m *Manager) downloadLocationError(targetID string, err error) error {
+	if m.platform == PlatformWindows && errors.Is(err, os.ErrPermission) {
+		return operation.Fail(installCode(targetID, "ACCESS_DENIED"), err)
+	}
+	return operation.Fail(installCode(targetID, "DOWNLOAD_FAILED"), err)
+}
+
 func (m *Manager) mapPlaceError(targetID string, err error) error {
 	var failure *operation.Failure
 	if errors.As(err, &failure) {
@@ -1094,12 +1108,13 @@ func (m *Manager) mapPlaceError(targetID string, err error) error {
 		return operation.Fail(installCode(targetID, "SYSTEM_CANCELLED"), err)
 	case errors.Is(err, errConflict), errors.Is(err, errUnsafePath):
 		return operation.Fail(installCode(targetID, "CONFLICT"), err)
+	case m.platform == PlatformWindows && errors.Is(err, os.ErrPermission):
+		// Access denied alone does not establish that another process holds the file.
+		return operation.Fail(installCode(targetID, "ACCESS_DENIED"), err)
 	case pathHeldByAnotherProcess(err):
 		// Windows: a rename or delete refused while the security software
-		// still holds the freshly placed files (ERROR_ACCESS_DENIED /
-		// ERROR_SHARING_VIOLATION) is not a conflict with the user's own
-		// files; the App's wording for CONFLICT sent 12800 testers hunting
-		// for settings they never changed.
+		// still holds the freshly placed files (ERROR_SHARING_VIOLATION)
+		// is not a conflict with the user's own files.
 		return operation.Fail(installCode(targetID, "TARGET_IN_USE"), err)
 	case errors.Is(err, errArchiveInvalid):
 		return operation.FailDetail(installCode(targetID, "PUBLISHER_MISMATCH"), bundleFailureDetail(err), err)

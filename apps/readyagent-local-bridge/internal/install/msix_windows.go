@@ -124,7 +124,7 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 	if err := os.Link(downloadPath, packagePath); err != nil {
 		return nil, m.mapPlaceError(targetID, err)
 	}
-	defer os.Remove(packagePath)
+	defer removeDownload(packagePath)
 	// Register verifies Authenticode and the pinned signer on the locked
 	// package. Checking here as well ran the same slow Windows trust lookup
 	// twice and reported its shorter process timeout as a publisher mismatch.
@@ -154,7 +154,7 @@ func (m *Manager) installPackage(ctx context.Context, report *operation.Reporter
 		}
 		var hr registrationHRESULT
 		if errors.As(err, &hr) {
-			return nil, operation.FailDetail(installCode(targetID, "REGISTRATION_FAILED"), hr.Error(), err)
+			return nil, operation.FailDetail(installCode(targetID, hr.reason()), hr.Error(), err)
 		}
 		return nil, operation.Fail(installCode(targetID, "REGISTRATION_FAILED"), err)
 	}

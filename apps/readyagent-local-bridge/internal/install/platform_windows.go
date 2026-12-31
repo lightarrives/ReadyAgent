@@ -11,6 +11,25 @@ import (
 	"time"
 )
 
+// A filesystem filter can block DeleteFile for minutes after verification.
+// Only bound the wait for best-effort cleanup of our random download files.
+// Never time out verification, registration, rollback or installed-file writes.
+func removeDownload(path string) {
+	waitForDownloadCleanup(path, os.Remove, time.Second)
+}
+
+func waitForDownloadCleanup(path string, remove func(string) error, budget time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = remove(path)
+	}()
+	select {
+	case <-done:
+	case <-time.After(budget):
+	}
+}
+
 // Windows permission bits reported by os.Stat are synthetic (0777 for every
 // directory), so the Unix mode invariants do not apply; safety comes from the
 // per-user ACLs of the profile the installer stays inside and from the

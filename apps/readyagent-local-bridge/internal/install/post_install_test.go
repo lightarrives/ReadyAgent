@@ -119,3 +119,27 @@ func TestPostInstallVerificationReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsOfflineClaudeChecksStockRuntimeWithoutLocalization(t *testing.T) {
+	m := &Manager{platform: PlatformWindows}
+	for _, a := range DefaultAssets() {
+		if a.TargetID != TargetClaudeDesktop || a.PlatformName() != PlatformWindows || !a.claudeOffline() {
+			continue
+		}
+		s := detect.State{UIState: detect.UIStateInstalledUnmanaged, InstallSource: detect.SourceOfficial, InstalledVersion: a.Version,
+			Components: []detect.Component{{ID: claudecode.ComponentID, State: claudecode.StatePresent, OfflineReady: true}}}
+		if issue := m.postInstallIssue(context.Background(), a, s, nil); issue != "" || needsUpgrade(a, s) {
+			t.Fatalf("stock runtime should be sufficient: %s", issue)
+		}
+		s.Components = nil
+		if issue := m.postInstallIssue(context.Background(), a, s, nil); issue == "" || !needsUpgrade(a, s) {
+			t.Fatal("missing runtime ignored")
+		}
+		s.InstalledVersion = "99.0.0"
+		if needsUpgrade(a, s) {
+			t.Fatal("would downgrade newer Claude")
+		}
+		return
+	}
+	t.Fatal("no official offline Windows asset")
+}

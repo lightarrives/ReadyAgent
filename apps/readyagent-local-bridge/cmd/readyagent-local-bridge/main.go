@@ -394,6 +394,7 @@ func main() {
 	installs, err = install.NewManager(install.ManagerConfig{
 		HomeDir: homeDir, Platform: platform, Arch: arch, BridgeVersion: bridgeVersion,
 		Assets: install.DefaultAssets(), Detect: tools.Detect, Operations: operations,
+		TraceDestination: recorder.Destination,
 		// M3 Task 8: component installs read the pinned Claude Code host
 		// manifest from the installed Claude.app.
 		ResolveInstallation: detector.ResolveInstallation,

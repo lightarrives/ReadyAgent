@@ -44,6 +44,17 @@ var workerHRESULT = regexp.MustCompile(`^error:(0x[0-9A-Fa-f]{8})$`)
 
 type registrationHRESULT string
 
+func (hr registrationHRESULT) reason() string {
+	switch strings.ToUpper(string(hr)) {
+	case "0X80070005":
+		return "ACCESS_DENIED"
+	case "0X80073D02", "0X80070020":
+		return "TARGET_IN_USE"
+	default:
+		return "REGISTRATION_FAILED"
+	}
+}
+
 func (hr registrationHRESULT) Error() string { return "Windows HRESULT " + string(hr) }
 
 type registrationSignatureError string

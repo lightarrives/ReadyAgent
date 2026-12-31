@@ -4644,6 +4644,10 @@ class _DiagnosticsDialogState extends ConsumerState<_DiagnosticsDialog> {
                       ? 'ReadyAgent 本地校验 · ${_appKindLabel(diagnostics.kind)}'
                       : '${diagnostics.kind.isEmpty ? '-' : diagnostics.kind} / ${diagnostics.stage.isEmpty ? '-' : diagnostics.stage}'),
               _dgRow('错误码', diagnostics.errorCode),
+              if (diagnostics.kind == 'install' &&
+                  (diagnostics.errorDetail.isEmpty ||
+                      diagnostics.errorDetail.startsWith('Windows HRESULT ')))
+                _dgRow('失败原因', localCodingErrorMessage(diagnostics.errorCode)),
               if (diagnostics.errorDetail.isNotEmpty)
                 _dgRow(localCodingErrorDetailLabel(diagnostics.errorDetail),
                     diagnostics.errorDetail,

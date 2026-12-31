@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 
@@ -201,7 +202,9 @@ class LocalCodingTrace {
     return utf8.encode(const JsonEncoder.withIndent('  ').convert({
       'client': {
         'os': Platform.operatingSystem,
-        if (RegExp(r'^\d+\.\d+\.\d+(?:-dev)?$').hasMatch(failure.bridgeVersion))
+        'arch': Abi.current().toString().split('_').last,
+        if (RegExp(r'^\d+\.\d+\.\d+(?:-dev|\+\d+)?$')
+            .hasMatch(failure.bridgeVersion))
           'bridgeVersion': failure.bridgeVersion,
         if (app != null) 'app': '${app.version}+${app.buildNumber}',
         'target': target.id,
@@ -211,6 +214,9 @@ class LocalCodingTrace {
         if (RegExp(r'^LCT-[A-Z_]+-[A-Z_]+-[A-Z_]+$').hasMatch(code))
           'code': code,
         if (localDetection) 'detail': detail,
+        if (kind == 'install' &&
+            RegExp(r'^Windows HRESULT 0x[0-9a-fA-F]{8}$').hasMatch(detail))
+          'nativeError': detail,
         if (localCodingRelayStatus(detail).isNotEmpty)
           'httpStatus': localCodingRelayStatus(detail),
         if (tool != null && tool.target == target)

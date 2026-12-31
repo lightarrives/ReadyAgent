@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestStagedMSIXDirectoryAllowsAnotherUserToInstall(t *testing.T) {
@@ -150,5 +152,54 @@ func TestAppxManifestDetectsServiceElevation(t *testing.T) {
 				t.Fatalf("identity changed: %+v", identity)
 			}
 		})
+	}
+}
+
+func TestSlowDownloadCleanupDoesNotBlockInstallResult(t *testing.T) {
+	unblock, returned, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(unblock)
+	go func() {
+		waitForDownloadCleanup("scratch", func(string) error {
+			defer close(finished)
+			<-unblock
+			return nil
+		}, 20*time.Millisecond)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("installer would remain stuck detecting after slow cleanup")
+	}
+	select {
+	case <-finished:
+		t.Fatal("cleanup unexpectedly completed")
+	default:
+	}
+}
+
+func TestWindowsInstallationDenialAndSharingViolation(t *testing.T) {
+	m := &Manager{platform: PlatformWindows}
+	if !isCode(m.downloadLocationError(TargetCodexDesktop, syscall.ERROR_ACCESS_DENIED), "LCT-CODEX_DESKTOP-INSTALL-ACCESS_DENIED") {
+		t.Fatal("directory denial reported as network failure")
+	}
+	for _, tc := range []struct {
+		err  error
+		hr   registrationHRESULT
+		want string
+	}{
+		{syscall.ERROR_ACCESS_DENIED, "0x80070005", "ACCESS_DENIED"},
+		{errSharingViolation, "0x80070020", "TARGET_IN_USE"},
+		{errSharingViolation, "0x80073d02", "TARGET_IN_USE"},
+	} {
+		for _, target := range []string{TargetClaudeDesktop, TargetCodexDesktop, TargetCodexCLI, TargetClaudeCLI} {
+			err := m.mapPlaceError(target, &os.PathError{Op: "rename", Path: "private", Err: tc.err})
+			if !isCode(err, installCode(target, tc.want)) || tc.hr.reason() != tc.want {
+				t.Errorf("%s %s: wanted %s, got %v / %s", target, tc.hr, tc.want, err, tc.hr.reason())
+			}
+		}
+	}
+	if registrationHRESULT("0x80073CF6").reason() != "REGISTRATION_FAILED" {
+		t.Fatal("unrecognized HRESULT misclassified")
 	}
 }
