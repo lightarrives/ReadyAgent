@@ -235,6 +235,8 @@ Release archive 会在 CocoaPods 嵌入 framework 之后执行 `macos/SparkleSig
 - 本次确认适用于 macOS 的更新要点
 ```
 
+如果本机已经有可用的公证配置，可以在当前仓库执行 `git config --local readyagent.notaryProfile "已有配置名"`。打包脚本优先使用环境变量 `NOTARY_PROFILE`，其次使用本仓库的本机设置，两者均未设置时使用 `ReadyAgentCommunity`。这里只保存配置名，密码和私钥保留在钥匙串。
+
 **正式发布**
 
 ```sh

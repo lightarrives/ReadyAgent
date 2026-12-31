@@ -11,7 +11,9 @@ case "$arch" in
 esac
 grep -Fxq "version: $version+$build" pubspec.yaml
 team=NUHSLZ4RU4
-notary=${NOTARY_PROFILE:-ReadyAgentCommunity}
+# The local Git setting holds only a profile name. Credentials stay in Keychain.
+notary=${NOTARY_PROFILE:-$(git config --local --get readyagent.notaryProfile || true)}
+notary=${notary:-ReadyAgentCommunity}
 work="$out/.work-$arch"
 dmg="$out/ReadyAgent_${version}_macos_$arch.dmg"
 mkdir -p "$work"
